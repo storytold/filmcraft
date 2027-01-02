@@ -19,6 +19,7 @@ use filmcraft_project::{ItemId, Project, TrackItem, marked_end};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 use serde_json::{Value, json};
 
+use crate::media_pool::{combined_audio, mxf_layout, read_file_audio};
 use crate::{EngineError, Result, Session};
 
 /// Sample rate audio is analysed at.
@@ -144,12 +145,14 @@ pub fn clip_audio(s: &Session, c: &SyncClip) -> Option<Vec<f32>> {
     // Read in short chunks and mix each down to mono: one read of the whole range is a planar
     // buffer of channels x length, which for stereo over ~23 minutes exceeds the audio buffer
     // limit and failed as "no audio" (#3554).
-    let chunk = chunk_frames(src.info().audio());
+    // a multi-track MXF is heard whole: size the reads for all its channels
+    let combined = (!mxf_layout(src.info()).is_empty()).then(|| combined_audio(src.info()));
+    let chunk = chunk_frames(combined.as_ref().unwrap_or(src.info()).audio());
     let mut mono: Vec<f32> = Vec::with_capacity(len);
     let mut done = 0usize;
     while done < len {
         let n = chunk.min(len - done);
-        let buf = src.audio(start.checked_add(done as i64)?, n, ANALYSIS_RATE).ok()?;
+        let buf = read_file_audio(&*src, start.checked_add(done as i64)?, n, ANALYSIS_RATE).ok()?;
         let chans: Vec<&[f32]> = buf.channels.iter().map(|c| c.as_slice()).collect();
         let part = mixdown(&chans);
         let short = part.len() < n;

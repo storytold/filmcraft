@@ -43,6 +43,9 @@ const VERSION: u32 = 1;
 pub struct Key {
     /// The file's size and content fingerprint when it was transcribed.
     pub identity: MediaIdentity,
+    /// MXF channel counts in stream order, before or after legacy restoration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mxf_channels: Vec<u32>,
     /// The media item's duration in ticks: the length of audio that was transcribed.
     pub duration: i64,
     /// The recogniser's model id ([`craft_asr::transcribe::Transcriber::id`]).

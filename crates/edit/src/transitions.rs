@@ -10,7 +10,12 @@
 //!
 //! Premiere limits a transition by the media its clips have beyond the cut (handles). FilmCraft
 //! does not check handles when applying one, so here a transition may cover at most the clips it
-//! joins: from the outgoing clip's start to the incoming clip's end.
+//! joins: from the outgoing clip's start to the incoming clip's end. Where a neighbour is a through
+//! edit of one of them (what Add Edit leaves behind, and continuing it in media time), the limit
+//! extends across it, so a razor through a clip does not shrink the room of its transition. It does
+//! not extend where one piece cannot play what the other did: remixed audio, graphics or effects
+//! timed from the clip's start, or pieces that look or sound different. That limits dragging and
+//! resizing only: a change to how a piece looks does not move a transition already over such a cut.
 
 use filmcraft_project::{Sequence, Track, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::Tick;
@@ -54,20 +59,18 @@ impl Alignment {
     }
 }
 
-/// Where a transition may be: `(earliest start, cut, latest end)`. Between two clips that is the
-/// outgoing clip's start, the cut and the incoming clip's end; for a fade to or from nothing the cut
-/// is its clip's edge. `None` when its clips are gone.
+/// Where a transition may be moved or resized to: `(earliest start, cut, latest end)`. Through
+/// edits whose pieces can stand in for each other remain usable on either side. A fade to or from
+/// nothing stays on its clip edge. Returns `None` when a referenced clip is gone.
 pub fn bounds(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
     if let Some(span) = track.multicam_fade_span(tr) {
         let cut = if tr.to.is_some() { span.start } else { span.end() };
         return Some((span.start, cut, span.end()));
     }
-    let from = tr.from.and_then(|c| track.item(c));
-    let to = tr.to.and_then(|c| track.item(c));
-    match (from, to) {
-        (Some(f), Some(t)) => Some((f.start, t.start, t.end())),
-        (None, Some(t)) => Some((t.start, t.start, t.end())),
-        (Some(f), None) => Some((f.start, f.end(), f.end())),
+    match (tr.from, tr.to) {
+        (Some(_), Some(_)) => crate::clips_span(track, tr, crate::continuous, crate::continuous),
+        (None, Some(id)) => track.item(id).map(|t| (t.start, t.start, t.end())),
+        (Some(id), None) => track.item(id).map(|f| (f.start, f.end(), f.end())),
         (None, None) => None,
     }
 }

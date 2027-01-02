@@ -848,7 +848,8 @@ fn media_browser_navigation_import_and_columns() {
     d.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "command": true}));
     d.frames(2);
     assert_eq!(d.app().session.browser.selection.len(), 2);
-    assert!(d.label("mediaBrowser.count").starts_with("2 of 2"));
+    // two files selected of the three rows: the Selects folder counts too
+    assert!(d.label("mediaBrowser.count").starts_with("2 of 3"));
     d.snapshot("media-browser-list", Some("panel.MediaBrowser"));
     d.click("panel.menu.MediaBrowser");
     d.frames(4);
@@ -881,6 +882,66 @@ fn media_browser_navigation_import_and_columns() {
     d.exec("mediaBrowser.settings", json!({"fileTypes": "image", "view": "list"}));
     d.frames(3);
     assert!(!d.has("mediaBrowser.entry.b-roll.wav") && d.has("mediaBrowser.entry.Selects"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Media Browser opened on `folder` (whose `last` file shows once it is listed): its count line's numbers, and its
+/// words with the numbers taken out.
+fn media_browser_count_in(d: &mut Driver, folder: &std::path::Path, last: &str) -> (Vec<usize>, String) {
+    d.exec("mediaBrowser.navigate", json!({"path": folder.to_string_lossy()}));
+    d.frames(3);
+    d.wait_for(&format!("mediaBrowser.entry.{last}"));
+    let label = d.label("mediaBrowser.count");
+    let numbers = label.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+    (numbers, label.chars().filter(|c| !c.is_ascii_digit()).collect())
+}
+
+/// One listed file is counted in the singular: the words of the count line for one file differ from those for two.
+#[test]
+fn media_browser_count_of_one_file_is_singular() {
+    let dir = std::env::temp_dir().join(format!("fc-mb-ui-singular-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (one, two) = (dir.join("One"), dir.join("Two"));
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 9600], 2, 48_000);
+    for (folder, names) in [(&one, &["a-take.wav"][..]), (&two, &["a-take.wav", "b-take.wav"][..])] {
+        std::fs::create_dir_all(folder).unwrap();
+        for name in names {
+            std::fs::write(folder.join(name), &wav).unwrap();
+        }
+    }
+    // the count line's words are English, whatever the host's language
+    let mut session = Session::default();
+    session.prefs.general.interface_language = "en".into();
+    let mut d = Driver::with(session);
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.ok("ui.set", json!({"focused": "MediaBrowser"}));
+    let (single, single_words) = media_browser_count_in(&mut d, &one, "a-take.wav");
+    let (double, double_words) = media_browser_count_in(&mut d, &two, "b-take.wav");
+    assert_eq!(single, [1], "nothing selected: one file listed");
+    assert_eq!(double, [2], "nothing selected: two files listed");
+    assert_ne!(single_words, double_words, "one file is not counted as several: {single_words:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A listed folder can be selected, so it is in the total too.
+#[test]
+fn media_browser_count_includes_folders() {
+    let dir = std::env::temp_dir().join(format!("fc-mb-ui-folders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Selects")).unwrap();
+    std::fs::write(dir.join("a-take.wav"), filmcraft_media::wav::write_wav16(&[0.0; 9600], 2, 48_000)).unwrap();
+    let mut session = Session::default();
+    session.prefs.general.interface_language = "en".into();
+    let mut d = Driver::with(session);
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.ok("ui.set", json!({"focused": "MediaBrowser"}));
+    let (listed, _) = media_browser_count_in(&mut d, &dir, "a-take.wav");
+    assert_eq!(listed, [2], "a folder and a file are listed");
+    d.click("mediaBrowser.entry.Selects");
+    d.frames(3);
+    let label = d.label("mediaBrowser.count");
+    let selected: Vec<usize> = label.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+    assert_eq!(selected, [1, 2], "the selected folder is one of the two: {label:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1844,10 +1905,10 @@ fn new_items_land_in_the_bin_the_panel_shows() {
     assert_eq!(in_root(&mut d), root_children, "nothing new in the root");
 }
 
-/// A bin opened in a new window comes to the front and leaves key focus where it was: as production's, no control of
-/// the window takes it, so the window shows no focus ring and no keyboard tooltip.
+/// A bin opened in a new window takes key focus onto the window's tab, its first control, and gives it back to the
+/// control that had it when the window closes.
 #[test]
-fn a_bin_opened_in_a_window_leaves_key_focus_where_it_was() {
+fn a_bin_opened_in_a_window_takes_key_focus_and_gives_it_back() {
     let mut d = project_driver();
     let (footage, _) = d.footage();
     d.frames(2);
@@ -1859,8 +1920,13 @@ fn a_bin_opened_in_a_window_leaves_key_focus_where_it_was() {
     d.frames(3);
     let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).expect("floating bin panel");
     assert!(matches!(d.app().ui.dock.place(&panel), Some(craft_behavior::dock::PanelPlace::Floating { .. })));
-    let after = d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"].clone();
-    assert_eq!(after, before, "opening the window moves no key focus");
+    let tab = d.find_element(&format!("panel.tab.{}", panel.id())).expect("the window's tab")["widgetId"].clone();
+    assert_eq!(d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"], tab, "the window's tab has key focus");
+    let focused = d.harness.query_by(|node| node.is_focused()).expect("a focused control").accesskit_node();
+    assert_eq!((focused.label().as_deref(), focused.role()), (Some("Bin: Footage"), egui::accesskit::Role::Tab));
+    d.ok("ui.panel.close", json!({"panel": panel.id()}));
+    d.frames(3);
+    assert_eq!(d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"], before, "the search field has key focus again");
 }
 
 #[test]

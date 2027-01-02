@@ -217,6 +217,28 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   `audio(start, frames, rate)` in media time. Sources are `Send + Sync` and shared by monitors,
   thumbnails, playback and export. The engine's `MediaPool` creates one per project item, lazily,
   through registered openers (`codecs::openers()`: MP4/MOV, MKV/WebM, audio files).
+  New MXF imports expose each PCM track at the first track's sample rate as an independent
+  `audio_stream`, keeping stereo channels together. Older projects that stored one combined
+  stream retain its channel order and stop at the shortest track, including on proxy fallback.
+  Timeline documents (XML, AAF, …) number channels across a file's tracks, so the media they link
+  is read that way too, as is an item with one stream that is relinked to a file whose first track
+  holds fewer channels. Read that way for a document, and by the items Breakout to Mono makes,
+  each track keeps its own length, and the stream's codec name ends in `(all tracks)`; a saved
+  project keeps that, while an older one, without it, still stops at the shortest track.
+  Modify ▸ Audio Channels numbers such a file's channels through all its tracks. A project item's
+  map of one clip per track changes nothing; any other map reads the item as one stream, and the
+  clips already made from it keep the channels they play. On timeline clips a pick that one track
+  holds moves the clip to that track's stream, and a pick across tracks reads the item as one
+  stream too. Panels show the channels of all the tracks, and Get Media File Properties also
+  lists each stream (`audioStreams`). XML,
+  FCPXML and OTIO exports write such a file as one stream with the summed channel count and
+  number each clip's channels through the whole file, so a re-import
+  plays the same track. OTIO carries an MXF clip's channels in FilmCraft's clip metadata. Where
+  FCPXML (no channel choice) or FCP7 XML (one channel per clip) cannot hold them, the export puts
+  them in a `FilmCraft Source Channels` audio filter: FilmCraft reads it back, and the export
+  report says that other applications do not. A linked AAF source names one channel of the file,
+  so unless audio is broken out to mono a later track that plays two or more channels needs
+  embedded or separate audio. OMF needs one of those for every later track.
 - **Pixel aspect ratio.** Demuxers report it in `VideoStreamInfo::par` (MP4/MOV `pasp`, Matroska
   display size, MXF aspect ratio, AVI OpenDML `vprp`, MPEG sequence header / VUI); Interpret Footage's
   `Interpretation::par` overrides it (`clip.interpretFootage {pixelAspect}`), and
@@ -760,6 +782,9 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   it first. Through edits inside the
   recorded range are healed, so pressing the angle already showing adds no edit. Flatten replaces
   a clip by the clip(s) its angle shows (outer effects carried over; linked pairs stay linked).
+  When the sound comes from several audio tracks of the source, the first takes the clip's track
+  and each further one goes to a track below that is free there (unlocked, muted and soloed like the
+  clip's track), or to a new track, so the further tracks overwrite nothing.
 
 ## 6. Export jobs (`filmcraft-export`)
 

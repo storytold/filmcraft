@@ -297,6 +297,8 @@ impl<'a> SequenceModel<'a> {
             enabled: shown.enabled,
             source: self.media_span(shown, start),
             copy,
+            handles: None,
+            custom: None,
         })
     }
 
@@ -380,6 +382,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         source_patch: None,
                         actions,
                         detail,
+                        custom: None,
                     }
                 }
                 kind => {
@@ -403,6 +406,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         source_patch: Some(ct::SourcePatch::new(&row.name, dest == Some(pid))),
                         actions,
                         detail,
+                        custom: None,
                     }
                 }
             };

@@ -45,12 +45,16 @@ impl FilmcraftApp {
         if quitting && !self.os_files.is_empty() {
             ctx.request_repaint(); // they open once it's over, if the app stays
         }
-        while !quitting
-            && self.save_prompt.is_none()
-            && let Some(paths) = self.os_files.pop_front()
-        {
-            self.open_from_os(ctx, &paths);
-        }
+        // the caption files of every request in this pass are listed together, so that two of the same name are told
+        // apart in whichever order they came
+        panels::caption_import::collect_documents(self, |app| {
+            while !quitting
+                && app.save_prompt.is_none()
+                && let Some(paths) = app.os_files.pop_front()
+            {
+                app.open_from_os(ctx, &paths);
+            }
+        });
     }
 
     /// Open the first project in `paths` as Home's Recent list does, and import the media beside it. A project that
@@ -89,7 +93,7 @@ impl FilmcraftApp {
         let (by_reference, with_path): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.window_files).into_iter().partition(|file| file.path.is_none() && file.bytes.is_none() && file.handle.is_some());
         let paths: Vec<String> = with_path.into_iter().filter_map(|file| file.path).map(|path| path.to_string_lossy().to_string()).collect();
-        if !paths.is_empty() {
+        if !paths.is_empty() && !panels::timeline::numbered::defer(self, ctx, &paths, panels::timeline::numbered::Destination::Bin) {
             self.import_paths(ctx, paths);
         }
         if let Some(intake) = &self.intake {
@@ -109,7 +113,10 @@ impl FilmcraftApp {
     pub(crate) fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>) -> Vec<ItemId> {
         // a project opened since the last pass shows its top
         self.ui.project_panel.sync_project(&self.session.project_instance);
-        let bin = self.import_bin();
+        self.import_paths_as(ctx, paths, false, self.import_bin())
+    }
+
+    pub(crate) fn import_paths_as(&mut self, ctx: &egui::Context, paths: Vec<String>, image_sequence: bool, bin: filmcraft_project::BinId) -> Vec<ItemId> {
         let paths: Vec<String> = paths.into_iter().filter(|p| std::path::Path::new(p).exists()).collect();
         if let Some(project) = paths.iter().find(|p| is_project_file(p)) {
             // one project is open at a time: the rest of the drop is not imported into either
@@ -121,9 +128,8 @@ impl FilmcraftApp {
         }
         // A dropped folder becomes a bin named after it, with its sub-folders as bins inside it
         // (Premiere's behaviour): `mediaBrowser.import` walks it with the Media Browser's depth and
-        // folder budgets. Plain files import exactly as before: `imageSequence: false` keeps
-        // `file.import`'s single-file behaviour.
-        let imported = self.session.execute("mediaBrowser.import", json!({"paths": paths, "bin": bin.0, "imageSequence": false}));
+        // folder budgets. Only an explicit sequence choice overrides the import preference.
+        let imported = self.session.execute("mediaBrowser.import", json!({"paths": paths, "bin": bin.0, "imageSequence": image_sequence}));
         // Say why a drop did not fully import (a folder without media, an unsupported file), as the
         // Import dialog does.
         match imported {
@@ -137,6 +143,8 @@ impl FilmcraftApp {
                     }
                     self.ui.status = tlf!("Imported {n} preset(s)", n = presets.len());
                 }
+                // what the reader skipped in each dropped caption file
+                crate::panels::caption_import::show_documents(self, &v);
                 v["items"].as_array().map(|a| a.iter().filter_map(|i| i.as_u64()).map(ItemId).collect()).unwrap_or_default()
             }
             Err(e) => {

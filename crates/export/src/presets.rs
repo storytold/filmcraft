@@ -140,6 +140,11 @@ fn p(name: &str, category: &str, description: &str, settings: ExportSettings) ->
 
 /// Every built-in preset, in browser order.
 pub fn builtin_presets() -> Vec<ExportPreset> {
+    presets_for(crate::available(Format::Av1))
+}
+
+/// The built-in presets of a machine that can (`with_av1`) or cannot encode AV1.
+fn presets_for(with_av1: bool) -> Vec<ExportPreset> {
     let ms = "Match Source";
     let web = "Web & Social";
     let bc = "Broadcast";
@@ -277,9 +282,14 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
         ),
         p("FLAC 48 kHz 24-bit", "Audio Only", "FLAC, stereo 48 kHz 24-bit, lossless", audio_only(Format::Flac, 24)),
     ];
-    if crate::available(Format::Av1) {
-        presets.push(p("AV1 1080p Full HD", web, "AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps", av1(Some((1920, 1080)), 14_000, 18_000)));
-        presets.push(p("AV1 2160p 4K Ultra HD", web, "AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps", av1(Some((3840, 2160)), 35_000, 45_000)));
+    if with_av1 {
+        // beside their group: a group is listed once
+        let at = presets.iter().rposition(|preset| preset.category == web).map_or(presets.len(), |last| last + 1);
+        let av1 = [
+            p("AV1 1080p Full HD", web, "AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps", av1(Some((1920, 1080)), 14_000, 18_000)),
+            p("AV1 2160p 4K Ultra HD", web, "AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps", av1(Some((3840, 2160)), 35_000, 45_000)),
+        ];
+        presets.splice(at..at, av1);
     }
     presets
 }
@@ -288,4 +298,21 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
 pub fn find_builtin(name: &str) -> Option<ExportPreset> {
     let k = preset_key(name);
     builtin_presets().into_iter().find(|p| preset_key(&p.name) == k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A group is one run of presets: a group listed twice repeats its id in the preset browser.
+    #[test]
+    fn each_preset_group_is_listed_once_with_and_without_av1() {
+        for with_av1 in [false, true] {
+            let mut groups: Vec<String> = presets_for(with_av1).into_iter().map(|preset| preset.category).collect();
+            groups.dedup();
+            let mut seen = std::collections::HashSet::new();
+            let twice: Vec<&String> = groups.iter().filter(|group| !seen.insert(group.as_str())).collect();
+            assert!(twice.is_empty(), "AV1 {with_av1}: listed twice: {twice:?}");
+        }
+    }
 }

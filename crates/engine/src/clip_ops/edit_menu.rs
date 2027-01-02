@@ -105,7 +105,9 @@ pub(super) fn consolidate_duplicates(s: &mut Session, _: &Value) -> Result<Value
             } else {
                 None
             };
-            let shape = (m.info.video.is_some(), m.info.has_audio(), m.info.duration, generator_rate, m.info.start_timecode, m.info.drop_frame_timecode);
+            // clips name a stream and a channel in it, so items that split their channels differently stay apart
+            let layout: Vec<u32> = m.info.audio_streams.iter().map(|a| a.channels).collect();
+            let shape = (m.info.video.is_some(), layout, m.info.duration, generator_rate, m.info.start_timecode, m.info.drop_frame_timecode);
             let key = serde_json::to_string(&(&m.media, &m.interpret, m.offline, shape)).unwrap_or_default();
             groups.entry(key).or_default().push(it.id);
         }
