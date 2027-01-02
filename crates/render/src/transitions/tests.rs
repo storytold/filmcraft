@@ -685,6 +685,9 @@ fn every_parameter_changes_the_picture() {
                     base.param_mut("roundness").unwrap().value = ParamValue::Float(0.);
                 }
             }
+            if d.id == "glass" && !matches!(pd.id, "layout" | "cell_size" | "refraction" | "seed") {
+                base.param_mut("layout").unwrap().value = ParamValue::Choice(1);
+            }
             if d.id == "mosaic_transition" && !matches!(pd.id, "grid" | "block_size" | "dissolve") {
                 base.param_mut("grid").unwrap().value = ParamValue::Choice(1);
                 match pd.id {
@@ -783,6 +786,51 @@ fn wipe_border_and_centre() {
     // half-resolution parameters scale with the image
     let half = apply_scaled(&def.instance(), &a, &b, 0.5, 0.5);
     assert!(half.px.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn glass_preserves_saved_shards_and_sweeps_single_rows_and_columns() {
+    let mut glass = filmcraft_project::find_effect("glass").unwrap().instance();
+    let mut saved = glass.clone();
+    saved.params.retain(|id, _| matches!(id.as_str(), "cell_size" | "refraction" | "seed"));
+    let (a, b) = (frame_a(), frame_b());
+    for p in [0.25, 0.5, 0.75] {
+        assert!(apply(&saved, &a, &b, p).px == apply(&glass, &a, &b, p).px);
+    }
+
+    let a = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);
+    glass.param_mut("layout").unwrap().value = ParamValue::Choice(1);
+    for (columns, rows, angle) in [(16.0, 1.0, 0.0), (1.0, 9.0, 90.0)] {
+        glass.param_mut("columns").unwrap().value = ParamValue::Float(columns);
+        glass.param_mut("rows").unwrap().value = ParamValue::Float(rows);
+        glass.param_mut("angle").unwrap().value = ParamValue::Float(angle);
+        for reverse in [false, true] {
+            glass.param_mut("reverse_sweep").unwrap().value = ParamValue::Bool(reverse);
+            let mid = apply(&glass, &a, &b, 0.5);
+            assert_eq!(mid.get(0, 0)[2] > mid.get(W - 1, H - 1)[2], !reverse);
+            assert!(apply(&glass, &a, &b, 0.0).px == a.px);
+            assert!(apply(&glass, &a, &b, 1.0).px == b.px);
+        }
+    }
+}
+
+#[test]
+fn radial_glass_sweeps_ignore_linear_controls() {
+    let mut glass = filmcraft_project::find_effect("glass").unwrap().instance();
+    glass.param_mut("layout").unwrap().value = ParamValue::Choice(1);
+    let a = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);
+    for sweep in [1, 2] {
+        glass.param_mut("sweep").unwrap().value = ParamValue::Choice(sweep);
+        glass.param_mut("angle").unwrap().value = ParamValue::Float(0.0);
+        glass.param_mut("reverse_sweep").unwrap().value = ParamValue::Bool(false);
+        let mid = apply(&glass, &a, &b, 0.5);
+        assert_eq!(mid.get(W / 2, H / 2)[2] > mid.get(0, 0)[2], sweep == 1);
+        glass.param_mut("angle").unwrap().value = ParamValue::Float(57.0);
+        glass.param_mut("reverse_sweep").unwrap().value = ParamValue::Bool(true);
+        assert!(mid.px == apply(&glass, &a, &b, 0.5).px);
+    }
 }
 
 #[test]

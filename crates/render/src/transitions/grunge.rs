@@ -31,6 +31,42 @@ fn split(t: &Tx, x: f32, y: f32, d: f32, k: f32) -> [f32; 4] {
     [r[0], c[1], b[2], c[3].max(r[3]).max(b[3])]
 }
 
+/// Each pane refracts toward its centre. Feathering brings the two centres
+/// together at a shared edge without changing the duration of the reveal.
+fn glass_panes(t: &Tx) -> Image {
+    let width = t.wf / t.num("columns").round().clamp(1.0, 192.0);
+    let height = t.hf / t.num("rows").round().clamp(1.0, 108.0);
+    let feather = 0.5 * t.frac("edge_feather").clamp(0.0, 1.0);
+    let centre = |pos: f32, pitch: f32| {
+        let cell = pos / pitch;
+        let mid = cell.floor() + 0.5;
+        let delta = cell - mid;
+        let offset = if feather > 0.0 { 0.5 * delta.signum() * smoothstep(0.5 - feather, 0.5, delta.abs()) } else { 0.0 };
+        (mid + offset) * pitch
+    };
+    let sweep = t.choice("sweep");
+    let (sin, cos) = (t.num("angle") % 360.0).to_radians().sin_cos();
+    let linear = t.linear_sweep((cos, sin));
+    let radial = t.radial_sweep((t.wf * 0.5, t.hf * 0.5));
+    let reverse = t.flag("reverse_sweep");
+    let softness = t.frac("softness").clamp(0.0, 1.0);
+    let strength = bell(t.p);
+    let distortion = t.frac("distortion").clamp(0.0, 1.0) * strength;
+    let fringe = t.px("fringing").min(t.wf) * strength;
+    paint(t.w, t.h, |x, y| {
+        let (cx, cy) = (centre(x, width), centre(y, height));
+        let rank = match sweep {
+            1 => radial(cx, cy),
+            2 => 1.0 - radial(cx, cy),
+            _ if reverse => 1.0 - linear(cx, cy),
+            _ => linear(cx, cy),
+        };
+        let start = rank.clamp(0.0, 1.0) * (1.0 - softness);
+        let k = smoothstep(start, start + softness, t.p);
+        split(t, x + (cx - x) * distortion, y + (cy - y) * distortion, fringe, k)
+    })
+}
+
 pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
@@ -95,6 +131,7 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
                 [c[0] * gain, c[1] * gain, c[2] * gain, c[3]]
             })
         }
+        "glass" if t.choice("layout") == 1 => glass_panes(t),
         "glass" => {
             let cell = t.px("cell_size").max(4.0);
             let refr = t.px("refraction");
