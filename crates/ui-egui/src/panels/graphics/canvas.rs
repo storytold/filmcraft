@@ -11,15 +11,16 @@ pub(super) fn screen_scale(a: &Affine) -> f32 {
     (a.a * a.d - a.b * a.c).abs().sqrt() as f32
 }
 
-/// Layers of the graphic clips visible at the playhead, front-most first. A layer whose
-/// visibility is off is not in the picture, so it has no box and cannot be clicked either.
 /// Sequence pixels → screen points on the monitor picture `pic`. The picture shows the frame at its
 /// display aspect, so with non-square sequence pixels the two axes scale differently.
-pub(crate) fn frame_to_screen(pic: Rect, frame: (u32, u32)) -> Affine {
+fn frame_to_screen(pic: Rect, frame: (u32, u32)) -> Affine {
     let (kx, ky) = (pic.width() as f64 / frame.0.max(1) as f64, pic.height() as f64 / frame.1.max(1) as f64);
     Affine::translate(pic.min.x as f64, pic.min.y as f64).then_apply(&Affine::scale(kx, ky))
 }
 
+/// Layers of the graphic clips visible at the playhead, front-most first, mapped onto `pic`. A
+/// layer whose visibility is off is not in the picture, so it has no box and cannot be clicked
+/// either.
 pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<LayerView> {
     let Some(seq) = app.session.active_sequence() else { return Vec::new() };
     let t = app.session.playhead();
@@ -66,11 +67,6 @@ pub(super) fn canvas_target(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) ->
 
 pub(super) fn to_canvas(m: &Affine, p: Pos2) -> Vec2 {
     m.inverse().map(|i| i.apply(Vec2::new(p.x as f64, p.y as f64))).unwrap_or_default()
-}
-
-/// The layer's anchor point on screen.
-pub(super) fn anchor_screen(v: &LayerView) -> Pos2 {
-    sp(&v.to_screen, v.spec.transform.anchor.x as f32, v.spec.transform.anchor.y as f32)
 }
 
 /// A screen offset in the units `m` maps to the screen (its translation left out).

@@ -1,77 +1,14 @@
-//! The Text panel's Captions list keeps the caption under the playhead in view as the playhead
-//! moves, so it stays lined up with the Timeline. The real `FilmcraftApp` under `egui_kittest`
-//! with the demo project.
+//! The Text panel's Captions list follows the playhead and edits caption timing.
+//! The real `FilmcraftApp` under `egui_kittest` with the demo project.
 
-use std::sync::mpsc::{Sender, channel};
-
-use egui::{Rect, pos2};
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
-use serde_json::{Value, json};
-
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
-
-impl Driver {
-    /// The demo project with snapping off, so drags land where the pointer goes; frames 1/60 s
-    /// apart, as on a display.
-    fn demo() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
-        session.execute("sequence.snap", json!({"on": false})).expect("snapping off");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d.ok("ui.elements", json!({"prefix": "timeline.clip."}));
-        d
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).expect("control channel");
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-                return v["result"].clone();
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
-
-    fn rect(&mut self, id: &str) -> Option<Rect> {
-        self.frames(2);
-        let els = self.ok("ui.elements", json!({"prefix": id}));
-        let el = els.as_array()?.iter().find(|e| e["id"] == id)?.clone();
-        let r: Vec<f32> = el["rect"].as_array()?.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect();
-        Some(Rect::from_min_size(pos2(*r.first()?, *r.get(1)?), egui::vec2(*r.get(2)?, *r.get(3)?)))
-    }
-}
+use super::caption_option_drag_ui::Driver;
+use crate::support::{Drive, Launch};
+use serde_json::json;
 
 /// The Captions list keeps the caption under the playhead in view as the playhead moves on.
 #[test]
 fn captions_list_follows_the_playhead() {
-    let mut d = Driver::demo();
+    let mut d = Driver::demo_snap_off();
     let mut last = 0;
     for i in 0..30 {
         last = d.exec("captions.add", json!({"seconds": i as f64, "durationSeconds": 0.5, "text": format!("word {i}")}))["caption"].as_u64().expect("id");
@@ -88,4 +25,64 @@ fn captions_list_follows_the_playhead() {
     d.frames(30);
     let after = d.rect(&row).expect("last row");
     assert!(after.center().y > top && after.center().y < bottom, "the playhead's caption is in view: {after:?} in {top}..{bottom}");
+}
+
+#[test]
+fn caption_rows_edit_both_edges_in_the_sequence_display_format() {
+    for (display, start_label, end_label, original_end_label) in [
+        ("timecode", "00:00:02:04", "00:00:03:05", "00:00:04:00"),
+        ("frames", "52", "77", "96"),
+        ("feet35", "3+04", "4+13", "6+00"),
+        ("feet16", "1+12", "1+37", "2+16"),
+    ] {
+        let mut d = Driver::demo_snap_off();
+        d.exec("sequence.settings", json!({"fps": 24, "dropFrame": false, "videoDisplay": display}));
+        let rate = d.harness.state().session.sequence_rate();
+        let tick = |frame| rate.tick_of(frame).0;
+        let id = d.exec("captions.add", json!({"time": tick(24), "durationSeconds": 3, "text": "Title"}))["caption"].as_u64().unwrap();
+        d.ok("ui.panel.show", json!({"panel": "Text"}));
+        d.click("text.tab.Captions");
+        let start = format!("text.captions.{id}.in");
+        let end = format!("text.captions.{id}.out");
+        let span = |d: &mut Driver| {
+            let captions = d.captions();
+            (captions[0].0, captions[0].1)
+        };
+        let history = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+        let type_edge = |d: &mut Driver, field: &str, text: &str, key: &str| {
+            d.click(field);
+            d.ok("ui.key", json!({"key": "A", "command": true}));
+            d.ok("ui.type", json!({"text": text}));
+            d.ok("ui.key", json!({"key": key}));
+            d.frames(3);
+        };
+        let before = history(&mut d);
+        assert_eq!(span(&mut d), (tick(24), tick(96)), "{display}: original span");
+        type_edge(&mut d, &start, start_label, "Enter");
+        assert_eq!(span(&mut d), (tick(52), tick(96)), "{display}: editing Start leaves End alone");
+        type_edge(&mut d, &end, end_label, "Enter");
+        assert_eq!(span(&mut d), (tick(52), tick(77)), "{display}: editing End leaves Start alone");
+        assert_eq!(history(&mut d), before + 2);
+
+        type_edge(&mut d, &end, original_end_label, "Escape");
+        assert_eq!(span(&mut d), (tick(52), tick(77)), "{display}: Escape discards a valid draft");
+        assert_eq!(history(&mut d), before + 2);
+        if display == "feet16" {
+            type_edge(&mut d, &end, start_label, "Enter");
+            assert_eq!(span(&mut d), (tick(52), tick(77)), "the range cannot have zero length");
+            assert_eq!(history(&mut d), before + 2);
+        }
+
+        d.click("text.tab.Graphics");
+        d.click("text.tab.Captions");
+        for (field, label) in [(&start, start_label), (&end, end_label)] {
+            let elements = d.ok("ui.elements", json!({"prefix": field}));
+            let edge = elements.as_array().unwrap().iter().find(|element| element["id"].as_str() == Some(field.as_str())).expect("caption edge field");
+            assert_eq!(edge["value"].as_str(), Some(label), "{display}: reopened {field}");
+        }
+        d.exec("edit.undo", json!({}));
+        assert_eq!(span(&mut d), (tick(52), tick(96)), "{display}: Undo reverts only End");
+        d.exec("edit.undo", json!({}));
+        assert_eq!(span(&mut d), (tick(24), tick(96)), "{display}: Undo restores Start");
+    }
 }

@@ -18,6 +18,17 @@ file. Buffered writes are flushed before reads through that same handle. In-memo
 sinks use their existing seekable byte buffer. Read, write and seek failures propagate as export
 errors.
 
+## Threads
+
+`export` renders on the rayon pool it is called in, so the determinism tests can run it on pools
+of any size and get the same file. Background jobs (exports, the export queue, Render Previews and
+proxies) call it through `on_own_threads`, which runs them on the background pool: one thread per
+core, shared by every background job, so an export and Render Previews at once split the cores
+rather than each taking them all. A job capped below the cores (`max_threads`) gets a pool of
+that many threads of its own. From a plain thread they would otherwise render on the global pool,
+where the monitors render their frames, and those frames would queue behind the export's work
+for as long as it ran.
+
 ## Animated GIF transparency
 
 Animated GIF supports the existing `ExportSettings::alpha` option (#3396). In Export mode,
@@ -50,3 +61,45 @@ Run all export unit tests with `cargo test -p filmcraft-export --lib`.
 `filmcraft-ui-egui`'s `export_ui::gif_export_exposes_binary_alpha_option` uses the control
 channel to select GIF, toggle alpha and inspect the explanatory label. Set
 `FILMCRAFT_UI_SNAPSHOT_DIR` to render its Export-mode screenshot.
+
+## Which encoder wrote the file (#3952, #4339)
+
+The export result says which encoder wrote the stream, and why a hardware encoder did not.
+Two fields, both absent from the JSON when they are empty:
+
+```json
+"encoder":    "NVENC"            // the encoder that ran: "NVENC", "VideoToolbox", or "software"
+"encoder_id": "nvenc"            // stable identifier
+```
+
+and when a hardware encoder declined and the software one ran instead:
+
+```json
+"encoder":    "software"
+"encoder_id": "software"
+"warnings":   ["hardware encoding declined (NVENC: two-pass VBR); the software H.264 encoder ran"]
+```
+
+`encoder` is for people: it is `VideoEncoder::hardware`'s name, or `software` when the encoder
+reports none, and it may be reworded. `encoder_id` is for programs, and its vocabulary is
+fixed: `software`, `nvenc`, `videotoolbox`, `media_foundation`. `VideoEncoder::id` supplies it and
+defaults to `software`, so an encoder that overrides `hardware` must override `id` too, or its
+hardware export would report the identifier of a software one. The Media Foundation encoder is not in
+this tree; it lives on #2488's branch.
+
+A hardware encoder that declines is not an error for a format the software encoder can also write:
+the software encoder runs instead, and the reason is a warning. H.265 is the exception - there is no
+software H.265 encoder - so an H.265 decline fails the export with the factory's own message. The
+warnings belong to the export that produced them, and a later decline replaces an earlier one, so the
+reason a report carries belongs to the hardware attempt that was most recently refused. No warning is
+written when nothing was declined, including when Hardware encoding is **Off**, where nothing was
+asked - but H.264 with Hardware encoding **Auto** on a machine with no hardware encoder does warn,
+because something was asked for and not found.
+
+An image sequence writes stills, and so does every report that is not an export (masks, narration,
+previews, proxies, scene detection): they name no encoder and leave the encoder fields out.
+
+`encoder_name_tests` covers the part main does not: that `VideoEncoder::id` defaults to `software`,
+that an empty `Report` serialises without the fields, and that `note_hw_encode_declined_by` / `take_hw_encode_decline` belong to one export and
+that a later decline replaces an earlier one.
+

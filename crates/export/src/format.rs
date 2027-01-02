@@ -2,7 +2,7 @@ use super::output::OutputSink;
 use super::run::validate_range;
 use super::{
     Arc, AudioCodec, AudioSettings, BitrateMode, Deserialize, ExportEffects, ExportError, ExportMetadata, ExrCompression, FieldOrder, FrameRate, GpuRendering,
-    H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec, Result, SampleEntry, Scaling, Serialize, Tick, TimeRange,
+    H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec, Result, SampleEntry, Scaling, Serialize, Tick, TimeRange, UncompressedPixelFormat,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -12,10 +12,10 @@ pub enum Format {
     #[serde(rename = "h264", alias = "H264")]
     H264,
     /// MPEG-4 (or QuickTime, see [`Multiplexer`]), H.265 / HEVC Main (8-bit) video + AAC audio. There is no
-    /// built-in encoder: a platform hardware encoder registers one ([`register_encoder`]) and says so
-    /// with [`register_format_probe`]; [`available`] is false without it. HDR sequences export as HDR
-    /// (Main 10, PQ / HLG) only where an encoder also says so with [`register_hdr_probe`]
-    /// ([`hdr_available`]); elsewhere they are tone-mapped to SDR.
+    /// built-in encoder: a platform hardware encoder registers one ([`register_encoder`](crate::register_encoder)) and says so
+    /// with [`register_format_probe`](crate::register_format_probe); [`available`](crate::available) is false without it. HDR sequences export as HDR
+    /// (Main 10, PQ / HLG) only where an encoder also says so with [`register_hdr_probe`](crate::register_hdr_probe)
+    /// ([`hdr_available`](crate::hdr_available)); elsewhere they are tone-mapped to SDR.
     #[serde(rename = "hevc", alias = "Hevc")]
     Hevc,
     /// MPEG-4, AV1 Main (8-bit) video + AAC audio. Like H.265 it has no built-in encoder: offered
@@ -35,7 +35,7 @@ pub enum Format {
     /// QuickTime, Motion-JPEG + PCM.
     #[serde(rename = "mjpeg", alias = "Mjpeg")]
     Mjpeg,
-    /// Numbered PNG stills ([`image_sequence_path`]).
+    /// Numbered PNG stills ([`image_sequence_path`](crate::image_sequence_path)).
     #[serde(rename = "png", alias = "PngSequence")]
     PngSequence,
     /// Numbered TIFF stills.
@@ -77,9 +77,15 @@ pub enum Format {
     #[serde(rename = "mxf-op1a", alias = "MxfOp1a")]
     MxfOp1a,
     /// MXF OP-Atom (SMPTE ST 390, Avid style): the picture in one file, one mono PCM file per
-    /// audio channel ([`opatom_audio_paths`]).
+    /// audio channel ([`opatom_audio_paths`](crate::opatom_audio_paths)).
     #[serde(rename = "mxf-opatom", alias = "MxfOpAtom")]
     MxfOpAtom,
+    /// QuickTime, uncompressed video ([`ExportSettings::uncompressed_pixel_format`]: 8-bit 4:2:2
+    /// `2vuy`, 10-bit 4:2:2 `v210`, or 24-bit RGB `raw `) + PCM. All three use an 8-bit SDR render.
+    /// The sample entry's `colr` box signals limited-range BT.709 for `2vuy` and
+    /// `v210`, or full-range sRGB for RGB24.
+    #[serde(rename = "uncompressed", alias = "Uncompressed")]
+    Uncompressed,
 }
 
 impl Format {
@@ -94,6 +100,10 @@ impl Format {
             "mxf" | "mxfop1a" | "op1a" => Format::MxfOp1a,
             "mxfopatom" | "opatom" | "mxfatom" | "avidmxf" => Format::MxfOpAtom,
             "mjpeg" | "motionjpeg" | "jpeg" => Format::Mjpeg,
+            // `v210` is deliberately not an alias: it names a pixel layout, and `from_name` cannot
+            // set one, so it would silently export 8-bit `2vuy`. Ask for `uncompressed` with
+            // `uncompressedPixelFormat` instead.
+            "uncompressed" | "rawvideo" | "2vuy" | "uyvy" => Format::Uncompressed,
             "png" | "pngsequence" => Format::PngSequence,
             "tif" | "tiff" | "tiffsequence" => Format::TiffSequence,
             "bmp" | "bmpsequence" => Format::BmpSequence,
@@ -121,6 +131,7 @@ impl Format {
             Format::DnxHr => "dnxhr",
             Format::Apv => "apv",
             Format::Mjpeg => "mjpeg",
+            Format::Uncompressed => "uncompressed",
             Format::PngSequence => "png",
             Format::TiffSequence => "tiff",
             Format::BmpSequence => "bmp",
@@ -141,7 +152,7 @@ impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Format::H264 | Format::Hevc | Format::Av1 => "mp4",
-            Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg => "mov",
+            Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Uncompressed => "mov",
             Format::PngSequence => "png",
             Format::TiffSequence => "tif",
             Format::BmpSequence => "bmp",
@@ -167,6 +178,7 @@ impl Format {
             Format::DnxHr => "Avid DNxHR",
             Format::Apv => "APV",
             Format::Mjpeg => "QuickTime (Motion JPEG)",
+            Format::Uncompressed => "QuickTime (Uncompressed)",
             Format::PngSequence => "PNG",
             Format::TiffSequence => "TIFF",
             Format::BmpSequence => "BMP",
@@ -184,7 +196,7 @@ impl Format {
             Format::MxfOpAtom => "MXF OP-Atom",
         }
     }
-    /// Numbered stills, one per frame ([`image_sequence_path`]).
+    /// Numbered stills, one per frame ([`image_sequence_path`](crate::image_sequence_path)).
     pub fn is_image_sequence(self) -> bool {
         matches!(
             self,
@@ -202,7 +214,7 @@ impl Format {
         matches!(self, Format::MxfOp1a | Format::MxfOpAtom)
     }
     /// Whether the crate carries an encoder for the format; the others need one registered at runtime
-    /// ([`register_format_probe`]).
+    /// ([`register_format_probe`](crate::register_format_probe)).
     pub fn has_builtin_encoder(self) -> bool {
         !matches!(self, Format::Hevc | Format::Av1)
     }
@@ -220,9 +232,12 @@ impl Format {
     }
     /// Whether the file is MPEG-4 rather than QuickTime for `mux`.
     pub fn is_mp4_with(self, mux: Multiplexer) -> bool {
+        if mux == Multiplexer::Mkv {
+            return false;
+        }
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
-    pub const ALL: [Format; 22] = [
+    pub const ALL: [Format; 23] = [
         Format::H264,
         Format::Hevc,
         Format::Av1,
@@ -230,6 +245,7 @@ impl Format {
         Format::DnxHr,
         Format::Apv,
         Format::Mjpeg,
+        Format::Uncompressed,
         Format::PngSequence,
         Format::TiffSequence,
         Format::BmpSequence,
@@ -292,6 +308,9 @@ pub struct ExportSettings {
     /// DNxHR profile: `lb`, `sq`, `hq` or `hqx` (empty = HQ).
     #[serde(default)]
     pub dnx_profile: String,
+    /// Uncompressed QuickTime pixel layout ([`Format::Uncompressed`]).
+    #[serde(default)]
+    pub uncompressed_pixel_format: UncompressedPixelFormat,
     /// APV profile: `422-10`, `422-12`, `444-10` or `444-12` (empty = `422-10`).
     #[serde(default)]
     pub apv_profile: String,
@@ -335,6 +354,18 @@ pub struct ExportSettings {
     /// 18 is visually near-lossless.
     #[serde(default = "default_crf")]
     pub crf: f32,
+    /// Constant QP parameter of [`BitrateMode::Cqp`], 0 (best) to 51 (smallest); None = default (23).
+    #[serde(default)]
+    pub qp: Option<u32>,
+    /// Lookahead frames for rate control (hardware encoders).
+    #[serde(default)]
+    pub lookahead: Option<u32>,
+    /// Multipass rate control for hardware encoders (e.g. NVENC two-pass quarter/full res, AMF two-pass).
+    #[serde(default)]
+    pub multipass: bool,
+    /// Spatial Adaptive Quantization for hardware encoders.
+    #[serde(default)]
+    pub spatial_aq: bool,
     /// May H.264 be encoded by the system's hardware encoder (VideoToolbox on macOS, NVENC on
     /// Windows)? Off unless asked for: hardware output depends on the machine, so it is not
     /// byte-reproducible like the built-in encoder's (`determinism_tests`).
@@ -360,12 +391,22 @@ pub struct ExportSettings {
     pub multiplexer: Multiplexer,
     /// Captions ▸ Create Sidecar File: `srt` or `vtt` next to the output (written by the engine).
     pub caption_sidecar: Option<String>,
+    /// An MCC sidecar has a packet on every frame of the export, as SDI and frame-wrapped MXF
+    /// carry them, rather than only on the frames with caption data (needs 29.97 fps output).
+    pub caption_sidecar_every_frame: bool,
     pub effects: ExportEffects,
     pub metadata: ExportMetadata,
+    /// QuickTime and MP4 movies: write a timecode track (`tmcd`) that starts at the sequence's
+    /// Start Time, as MXF files always do. Off unless asked for.
+    #[serde(default)]
+    pub timecode_track: bool,
+    /// Reel (tape) name stored in that timecode track; empty for none.
+    #[serde(default)]
+    pub reel_name: String,
     /// Two-pass state (set by the exporter).
     #[serde(skip)]
     pub h264_pass: H264Pass,
-    /// Colour signalling chosen by [`export`] for the encoders (not set by callers).
+    /// Colour signalling chosen by [`export`](crate::export) for the encoders (not set by callers).
     #[serde(skip)]
     pub signal: ColorSignal,
     /// Encode into memory and hand each finished file (path, bytes) to this sink instead of
@@ -377,6 +418,9 @@ pub struct ExportSettings {
     /// MP4 video outputs require read and write access for fast-start finalization.
     #[serde(skip)]
     pub output_file: Option<Arc<std::fs::File>>,
+    /// Generated names must claim each file at creation, including numbered stills and MXF audio.
+    #[serde(skip)]
+    pub exclusive_output: bool,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -445,6 +489,7 @@ impl Default for ExportSettings {
             prores_profile: String::new(),
             dnx_profile: String::new(),
             apv_profile: String::new(),
+            uncompressed_pixel_format: UncompressedPixelFormat::default(),
             mxf_video_codec: MxfVideoCodec::default(),
             sdr: false,
             alpha: false,
@@ -459,6 +504,10 @@ impl Default for ExportSettings {
             h264_level: None,
             bitrate_mode: BitrateMode::default(),
             crf: DEFAULT_CRF,
+            qp: default_qp(),
+            lookahead: None,
+            multipass: false,
+            spatial_aq: false,
             hardware_encoding: HardwareEncoding::default(),
             gpu_rendering: GpuRendering::Off,
             max_bitrate_kbps: None,
@@ -469,12 +518,16 @@ impl Default for ExportSettings {
             audio: AudioSettings::default(),
             multiplexer: Multiplexer::Mp4,
             caption_sidecar: None,
+            caption_sidecar_every_frame: false,
             effects: ExportEffects::default(),
             metadata: ExportMetadata::default(),
+            timecode_track: false,
+            reel_name: String::new(),
             h264_pass: H264Pass::Single,
             signal: ColorSignal::default(),
             sink: None,
             output_file: None,
+            exclusive_output: false,
         }
     }
 }
@@ -484,6 +537,10 @@ pub const DEFAULT_CRF: f32 = 23.0;
 
 fn default_crf() -> f32 {
     DEFAULT_CRF
+}
+
+fn default_qp() -> Option<u32> {
+    Some(23)
 }
 
 impl ExportSettings {
@@ -505,6 +562,25 @@ impl ExportSettings {
         Ok(())
     }
 
+    /// Matroska carries the video codecs FilmCraft writes for it, and AAC, FLAC or PCM audio. A
+    /// Matroska request on any other format is refused (not turned into another container); MP3
+    /// has no Matroska mapping here. Both are found before any file is created.
+    fn validate_multiplexer(&self) -> Result<()> {
+        if self.multiplexer != Multiplexer::Mkv {
+            return Ok(());
+        }
+        if !matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
+            return Err(ExportError::Unsupported(format!(
+                "{} cannot be written in Matroska: choose H.264, H.265, AV1, ProRes or Motion JPEG",
+                self.format.label()
+            )));
+        }
+        if self.has_audio() && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Flac | AudioCodec::Pcm) {
+            return Err(ExportError::Unsupported("MP3 audio cannot be written in Matroska: choose AAC, FLAC or PCM".into()));
+        }
+        Ok(())
+    }
+
     fn validate_bitrate_mode(&self) -> Result<()> {
         if self.format == Format::Hevc && self.bitrate_mode == BitrateMode::Vbr2Pass {
             return Err(ExportError::Unsupported("H.265 export has no two-pass mode: choose CBR or VBR, 1 pass".into()));
@@ -514,13 +590,29 @@ impl ExportSettings {
         }
         if self.bitrate_mode == BitrateMode::Crf {
             if self.format == Format::Hevc {
-                return Err(ExportError::Unsupported("H.265 export has no CRF mode: choose CBR or VBR, 1 pass".into()));
+                return Err(ExportError::Unsupported("H.265 export has no CRF mode: choose CBR, VBR or CQP".into()));
             }
             if self.format == Format::Av1 {
-                return Err(ExportError::Unsupported("AV1 export has no CRF mode: choose CBR or VBR, 1 pass".into()));
+                return Err(ExportError::Unsupported("AV1 export has no CRF mode: choose CBR, VBR or CQP".into()));
             }
             if !self.crf.is_finite() || !(0.0..=51.0).contains(&self.crf) {
                 return Err(ExportError::Unsupported("CRF must be between 0 and 51".into()));
+            }
+        }
+        if self.bitrate_mode == BitrateMode::Cqp {
+            if (self.format == Format::H264 && self.hardware_encoding == HardwareEncoding::Off) || !crate::cqp_available(self.format) {
+                return Err(ExportError::Unsupported(format!(
+                    "{} export does not support CQP (constant quantizer) without an active hardware encoder: choose CBR or VBR",
+                    self.format.label()
+                )));
+            }
+            if self.format == Format::H264 && (self.h264_profile == H264Profile::High10 || self.h264_intra_only) {
+                return Err(ExportError::Unsupported("H.264 High 10 and all-intra exports do not support CQP: choose CBR, VBR or CRF".into()));
+            }
+            if let Some(qp) = self.qp
+                && qp > 51
+            {
+                return Err(ExportError::Unsupported("QP must be between 0 and 51".into()));
             }
         }
         Ok(())
@@ -548,6 +640,7 @@ impl ExportSettings {
             return Err(ExportError::Unsupported("output frame rate must be positive and at most 1000 fps".into()));
         }
         self.validate_audio_settings()?;
+        self.validate_multiplexer()?;
         if self.field_order != FieldOrder::Progressive && self.has_video() {
             return Err(ExportError::Unsupported(format!("{} field order: FilmCraft's encoders write progressive frames", self.field_order.label())));
         }

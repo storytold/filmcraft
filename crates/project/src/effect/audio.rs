@@ -93,8 +93,8 @@ fn multiband() -> Vec<ParamDef> {
             vec![
                 db(i[0], "Threshold", -18.0, -60.0, 0.0),
                 num(i[1], "Ratio", 3.0, 1.0, 30.0, ":1", 1),
-                ms(i[2], "Attack", 10.0, 0.1, 500.0),
-                ms(i[3], "Release", 100.0, 1.0, 5000.0),
+                ms(i[2], "Attack", 10.0, 0.0, 500.0),
+                ms(i[3], "Release", 100.0, 0.0, 5000.0),
                 db(i[4], "Gain", 0.0, -18.0, 18.0),
                 b(i[5], "Solo", false),
                 b(i[6], "Bypass", false),
@@ -119,27 +119,27 @@ fn dynamics() -> Vec<ParamDef> {
         "Auto Gate",
         vec![
             b("gate_on", "Auto Gate", false),
-            db("gate_threshold", "Threshold", -50.0, -80.0, 0.0),
-            ms("gate_attack", "Attack", 2.0, 0.1, 100.0),
+            db("gate_threshold", "Threshold", -20.0, -80.0, 0.0),
+            ms("gate_attack", "Attack", 1.0, 0.1, 100.0),
             ms("gate_release", "Release", 100.0, 1.0, 3000.0),
-            ms("gate_hold", "Hold", 50.0, 0.0, 1000.0),
+            ms("gate_hold", "Hold", 1.0, 0.0, 1000.0),
         ],
     );
     v.extend(group(
         "Compressor",
         vec![
-            b("comp_on", "Compressor", true),
+            b("comp_on", "Compressor", false),
             db("comp_threshold", "Threshold", -20.0, -60.0, 0.0),
-            num("comp_ratio", "Ratio", 2.0, 1.0, 30.0, ":1", 1),
-            ms("comp_attack", "Attack", 10.0, 0.1, 300.0),
-            ms("comp_release", "Release", 100.0, 1.0, 3000.0),
+            num("comp_ratio", "Ratio", 1.0, 1.0, 30.0, ":1", 1),
+            ms("comp_attack", "Attack", 1.0, 0.1, 300.0),
+            ms("comp_release", "Release", 50.0, 1.0, 3000.0),
             b("comp_auto", "Auto Makeup", false),
             db("comp_makeup", "Makeup", 0.0, 0.0, 30.0),
         ],
     ));
     v.extend(group(
         "Expander",
-        vec![b("exp_on", "Expander", false), db("exp_threshold", "Threshold", -60.0, -80.0, 0.0), num("exp_ratio", "Ratio", 2.0, 1.0, 30.0, ":1", 1)],
+        vec![b("exp_on", "Expander", false), db("exp_threshold", "Threshold", -20.0, -80.0, 0.0), num("exp_ratio", "Ratio", 1.0, 1.0, 30.0, ":1", 1)],
     ));
     v.extend(group(
         "Limiter",
@@ -163,10 +163,16 @@ fn notch_filter() -> Vec<ParamDef> {
         ["n5_on", "n5_freq", "n5_gain"],
         ["n6_on", "n6_freq", "n6_gain"],
     ];
+    // #6500: defaults read from the reference's panel, all six on at the odd harmonics of 60 Hz hum
+    // (`EffectInstance::missing_value` keeps a saved instance without `n*_on` off)
+    let gains = [-25.0, -18.0, -12.0, -8.0, -3.0, -2.0];
     let mut v = Vec::new();
     for (k, i) in ids.iter().enumerate() {
         let name = ["Notch 1", "Notch 2", "Notch 3", "Notch 4", "Notch 5", "Notch 6"][k];
-        v.extend(group(name, vec![b(i[0], "On", false), hz(i[1], "Frequency", 60.0 * (k + 1) as f64, 20.0, 20000.0), db(i[2], "Gain", -30.0, -90.0, 0.0)]));
+        v.extend(group(
+            name,
+            vec![b(i[0], "On", true), hz(i[1], "Frequency", 60.0 * (2 * k + 1) as f64, 20.0, 20000.0), db(i[2], "Gain", gains[k], -90.0, 0.0)],
+        ));
     }
     v.push(ch("width", "Notch Width", &["Narrow", "Very Narrow", "Super Narrow"], 0));
     v
@@ -189,7 +195,7 @@ fn fft_filter() -> Vec<ParamDef> {
         let name = ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5", "Point 6", "Point 7", "Point 8"][k];
         v.extend(group(name, vec![hz(i[0], "Frequency", freqs[k], 20.0, 20000.0), db(i[1], "Gain", 0.0, -60.0, 20.0)]));
     }
-    v.push(ch("interp", "Interpolation", &["Linear", "Smooth"], 1));
+    v.push(ch("interp", "Interpolation", &["Linear", "Smooth"], 0));
     v
 }
 
@@ -222,7 +228,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "DeEsser",
             A_AMP,
             vec![
-                hz("frequency", "Frequency", 6000.0, 2000.0, 12000.0),
+                hz("frequency", "Frequency", 5000.0, 2000.0, 12000.0),
                 db("threshold", "Threshold", -12.0, -40.0, 0.0),
                 db("reduction", "Maximum Reduction", 8.0, 0.0, 24.0),
             ],
@@ -248,6 +254,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 db("boost", "Input Boost", 0.0, -30.0, 30.0),
                 db_ms_lookahead(),
                 fs("release", "Release Time", 100.0, (1.0, 1000.0), (1.0, 1000.0), "ms", 0),
+                b("link", "Link Channels", true),
             ],
         ),
         audio("multiband_compressor", "Multiband Compressor", A_AMP, multiband()),
@@ -270,8 +277,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 db("threshold", "Threshold", -20.0, -60.0, 0.0),
                 num("ratio", "Ratio", 4.0, 1.0, 30.0, ":1", 1),
-                ms("attack", "Attack", 10.0, 0.1, 500.0),
-                ms("release", "Release", 100.0, 1.0, 5000.0),
+                ms("attack", "Attack", 10.0, 0.0, 500.0),
+                ms("release", "Release", 100.0, 0.0, 5000.0),
                 db("output", "Output Gain", 0.0, -30.0, 30.0),
             ],
         ),
@@ -327,8 +334,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
         audio("graphic_eq", "Graphic Equalizer (10 Bands)", A_FILTER, geq(&GEQ10_LABELS)),
         audio("graphic_eq_20", "Graphic Equalizer (20 Bands)", A_FILTER, geq(&GEQ20_LABELS)),
         audio("graphic_eq_30", "Graphic Equalizer (30 Bands)", A_FILTER, geq(&GEQ30_LABELS)),
-        audio("highpass", "Highpass", A_FILTER, vec![fs("cutoff", "Cutoff", 80.0, (20.0, 20000.0), (20.0, 2000.0), "Hz", 0)]),
-        audio("lowpass", "Lowpass", A_FILTER, vec![fs("cutoff", "Cutoff", 8000.0, (20.0, 20000.0), (500.0, 20000.0), "Hz", 0)]),
+        audio("highpass", "Highpass", A_FILTER, vec![fs("cutoff", "Cutoff", 1495.0, (20.0, 20000.0), (20.0, 2000.0), "Hz", 0)]),
+        audio("lowpass", "Lowpass", A_FILTER, vec![fs("cutoff", "Cutoff", 1495.0, (20.0, 20000.0), (500.0, 20000.0), "Hz", 0)]),
         audio("notch", "Notch Filter", A_FILTER, notch_filter()),
         audio("parametric_eq", "Parametric Equalizer", A_FILTER, parametric_eq()),
         audio(
@@ -338,12 +345,12 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 ch("type", "Type", &["Bessel", "Butterworth", "Chebyshev", "Elliptical"], 1),
                 ch("mode", "Mode", &["Low Pass", "High Pass", "Band Pass", "Band Stop"], 0),
-                fixed(num("order", "Order", 6.0, 1.0, 12.0, "", 0)),
-                hz("cutoff", "Cutoff", 1000.0, 20.0, 20000.0),
+                fixed(num("order", "Order", 10.0, 1.0, 12.0, "", 0)),
+                hz("cutoff", "Cutoff", 1323.0, 20.0, 20000.0),
                 hz("high_cutoff", "High Cutoff", 4000.0, 20.0, 20000.0),
                 fixed(num("ripple", "Passband Ripple", 1.0, 0.01, 6.0, "dB", 2)),
                 fixed(db("stop_atten", "Stopband Attenuation", 60.0, 20.0, 120.0)),
-                db("gain", "Master Gain", 0.0, -30.0, 30.0),
+                db("gain", "Master Gain", 1.0, -30.0, 30.0),
             ],
         ),
         audio("simple_notch", "Simple Notch Filter", A_FILTER, vec![hz("center", "Center", 1000.0, 20.0, 20000.0), num("q", "Q", 10.0, 0.1, 100.0, "", 1)]),
@@ -361,10 +368,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             A_MOD,
             vec![
                 ch("mode", "Mode", &["Chorus", "Flanger"], 0),
-                num("speed", "Speed", 0.8, 0.05, 10.0, "Hz", 2),
-                pct("width", "Width", 50.0, 0.0, 100.0),
-                pct("intensity", "Intensity", 30.0, 0.0, 100.0),
-                pct("transience", "Transience", 0.0, 0.0, 100.0),
+                num("speed", "Speed", 2.0, 0.05, 10.0, "Hz", 2),
+                pct("width", "Width", 65.0, 0.0, 100.0),
+                pct("intensity", "Intensity", 50.0, 0.0, 100.0),
+                pct("transience", "Transience", 20.0, 0.0, 100.0),
                 pct("mix", "Mix", 50.0, 0.0, 100.0),
             ],
         ),
@@ -373,15 +380,15 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Flanger",
             A_MOD,
             vec![
-                ms("initial_delay", "Initial Delay", 1.0, 0.1, 20.0),
-                ms("final_delay", "Final Delay", 5.0, 0.1, 20.0),
-                num("stereo_phasing", "Stereo Phasing", 90.0, 0.0, 180.0, "°", 0),
-                pct("feedback", "Feedback", 50.0, -100.0, 100.0),
-                num("rate", "Modulation Rate", 0.5, 0.01, 10.0, "Hz", 2),
+                ms("initial_delay", "Initial Delay", 0.1, 0.1, 20.0),
+                ms("final_delay", "Final Delay", 4.16, 0.1, 20.0),
+                num("stereo_phasing", "Stereo Phasing", 28.0, 0.0, 180.0, "°", 0),
+                pct("feedback", "Feedback", 60.0, -100.0, 100.0),
+                num("rate", "Modulation Rate", 0.23, 0.01, 10.0, "Hz", 2),
                 b("inverted", "Inverted", false),
                 b("special", "Special Effects", false),
-                b("sinusoidal", "Sinusoidal", true),
-                pct("mix", "Mix", 50.0, 0.0, 100.0),
+                b("sinusoidal", "Sinusoidal", false),
+                pct("mix", "Mix", 40.0, 0.0, 100.0),
             ],
         ),
         audio(
@@ -389,12 +396,12 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Phaser",
             A_MOD,
             vec![
-                fixed(num("stages", "Stages", 4.0, 2.0, 12.0, "", 0)),
-                pct("intensity", "Intensity", 100.0, 0.0, 100.0),
+                fixed(num("stages", "Stages", 2.0, 2.0, 12.0, "", 0)),
+                pct("intensity", "Intensity", 95.0, 0.0, 100.0),
                 pct("depth", "Depth", 70.0, 0.0, 100.0),
-                num("rate", "Modulation Rate", 0.5, 0.01, 10.0, "Hz", 2),
-                num("phase_diff", "Phase Difference", 90.0, 0.0, 180.0, "°", 0),
-                hz("upper_freq", "Upper Frequency", 2500.0, 100.0, 20000.0),
+                num("rate", "Modulation Rate", 0.25, 0.01, 10.0, "Hz", 2),
+                num("phase_diff", "Phase Difference", 0.0, 0.0, 180.0, "°", 0),
+                hz("upper_freq", "Upper Frequency", 14000.0, 100.0, 20000.0),
                 pct("feedback", "Feedback", 0.0, -100.0, 100.0),
                 pct("mix", "Mix", 50.0, 0.0, 100.0),
                 db("output", "Output Gain", 0.0, -24.0, 24.0),
@@ -503,10 +510,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "GuitarSuite",
             A_SPECIAL,
             vec![
-                pct("compressor", "Compressor", 30.0, 0.0, 100.0),
-                pct("distortion", "Distortion", 40.0, 0.0, 100.0),
+                pct("compressor", "Compressor", 0.0, 0.0, 100.0),
+                pct("distortion", "Distortion", 0.0, 0.0, 100.0),
                 ch("dist_type", "Distortion Type", &["Soft", "Hard", "Fuzz"], 0),
-                ch("amp", "Amplifier", &["None", "Clean Combo", "British Stack", "Tweed", "Modern High Gain"], 1),
+                ch("amp", "Amplifier", &["None", "Clean Combo", "British Stack", "Tweed", "Modern High Gain"], 0),
                 ch("filter", "Filter", &["None", "Low Pass", "High Pass", "Band Pass"], 0),
                 hz("filter_freq", "Filter Frequency", 2000.0, 100.0, 10000.0),
                 pct("filter_res", "Filter Resonance", 20.0, 0.0, 100.0),
@@ -515,7 +522,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             ],
         ),
         audio("invert_a", "Invert", A_SPECIAL, vec![]),
-        audio("loudness_radar", "Loudness Meter", A_SPECIAL, vec![num("target", "Target Loudness", -23.0, -36.0, -5.0, "LUFS", 1)]),
+        audio("loudness_radar", "Loudness Meter", A_SPECIAL, vec![num("target", "Target Loudness", -24.0, -36.0, -5.0, "LUFS", 1)]),
         audio(
             "mastering",
             "Mastering",

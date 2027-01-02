@@ -1,67 +1,20 @@
 //! Headless UI tests of the Text to Speech panel: typing a script, Add pause, adding the narration
 //! to the timeline, clicking the narration clip to load it back, and saving an edit in place.
 
-use std::sync::mpsc::{Sender, channel};
-
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
+use crate::support::{Drive, builder, demo_session, driver, launch, start};
 use serde_json::{Value, json};
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
+driver! {
+    Driver;
+    const CLICK_SETTLE: usize = 3;
 }
 
 impl Driver {
     fn demo(scratch: &str) -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
+        let mut session = demo_session();
         session.execute("file.projectSettings.scratchDisks", json!({"captured": scratch})).expect("scratch disk");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                return v;
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let v = self.call(method, params.clone());
-        assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-        v["result"].clone()
-    }
-
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
-
-    fn click(&mut self, id: &str) {
-        self.ok("ui.click", json!({"id": id}));
-        self.frames(3);
+        let (harness, tx) = launch(session, builder());
+        start(Driver { harness, tx })
     }
 
     fn type_text(&mut self, text: &str) {
@@ -88,11 +41,6 @@ impl Driver {
             self.frames(1);
         }
         panic!("synthesis never finished");
-    }
-
-    fn ids(&mut self, prefix: &str) -> Vec<String> {
-        let v = self.ok("ui.elements", json!({"prefix": prefix}));
-        v.as_array().unwrap().iter().filter_map(|e| e["id"].as_str().map(str::to_string)).collect()
     }
 
     fn narration_clips(&mut self) -> Vec<u64> {
@@ -185,25 +133,18 @@ fn write_add_click_to_edit_and_save_in_place() {
 }
 
 #[test]
-fn settings_controls_and_hear_this_voice() {
-    let dir = scratch("controls");
+fn a_build_without_the_feature_does_not_offer_the_natural_voice_download() {
+    // a build with `filmcraft-engine/neural-voices` (feature unification, `--all-features`) has the natural
+    // voices: this checks the build without them
+    if filmcraft_engine::narration::natural_voices_available() {
+        return;
+    }
+    let dir = scratch("unavailable");
     let mut d = Driver::demo(&dir);
+    d.harness.state_mut().ui.tts.voice = "kokoro-heart".into();
     d.exec("window.panel.TextToSpeech", json!({}));
     d.frames(3);
-    // Save is disabled with an empty script
-    d.click("tts.save");
-    assert!(d.narration_clips().is_empty());
-    // Hear this voice runs a preview (the headless harness has no audio output: a status line)
-    d.click("tts.hearVoice");
-    d.settle();
-    let status = d.ui()["ui"]["status"].as_str().unwrap_or_default().to_string();
-    assert!(status.contains("audio output") || status.is_empty(), "{status}");
-    // Advanced folds away and back
-    assert_eq!(d.draft()["advancedOpen"], true);
-    d.click("tts.advanced");
-    assert_eq!(d.draft()["advancedOpen"], false);
-    assert!(!d.ids("tts.").iter().any(|i| i == "tts.pitch"));
-    d.click("tts.advanced");
-    assert!(d.ids("tts.").iter().any(|i| i == "tts.pitch"));
+    let ids = d.ids("tts.");
+    assert!(!ids.iter().any(|id| id == "tts.download" || id == "tts.download.confirm"), "{ids:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

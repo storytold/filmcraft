@@ -51,7 +51,9 @@ fn generated_fixture(secs: u32) -> Option<PathBuf> {
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);
     let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: rate, ..Default::default() }, 1, 1, None);

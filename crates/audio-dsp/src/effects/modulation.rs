@@ -27,10 +27,10 @@ pub struct ChorusFlanger {
 impl ChorusFlanger {
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::choice("mode", "Mode", &["Chorus", "Flanger"], 0),
-        ParamSpec::log("speed", "Speed", 0.05, 10.0, 0.8, Unit::Hertz),
-        ParamSpec::new("width", "Width", 0.0, 100.0, 50.0, Unit::Percent),
-        ParamSpec::new("intensity", "Intensity", 0.0, 100.0, 30.0, Unit::Percent),
-        ParamSpec::new("transience", "Transience", 0.0, 100.0, 0.0, Unit::Percent),
+        ParamSpec::log("speed", "Speed", 0.05, 10.0, 2.0, Unit::Hertz),
+        ParamSpec::new("width", "Width", 0.0, 100.0, 65.0, Unit::Percent),
+        ParamSpec::new("intensity", "Intensity", 0.0, 100.0, 50.0, Unit::Percent),
+        ParamSpec::new("transience", "Transience", 0.0, 100.0, 20.0, Unit::Percent),
         ParamSpec::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
     ];
 
@@ -144,15 +144,15 @@ pub struct Flanger {
 
 impl Flanger {
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::log("initial_delay", "Initial Delay", 0.1, 20.0, 1.0, Unit::Milliseconds),
-        ParamSpec::log("final_delay", "Final Delay", 0.1, 20.0, 5.0, Unit::Milliseconds),
-        ParamSpec::new("stereo_phasing", "Stereo Phasing", 0.0, 180.0, 90.0, Unit::None),
-        ParamSpec::new("feedback", "Feedback", -100.0, 100.0, 50.0, Unit::Percent),
-        ParamSpec::log("rate", "Modulation Rate", 0.01, 10.0, 0.5, Unit::Hertz),
+        ParamSpec::log("initial_delay", "Initial Delay", 0.1, 20.0, 0.1, Unit::Milliseconds),
+        ParamSpec::log("final_delay", "Final Delay", 0.1, 20.0, 4.16, Unit::Milliseconds),
+        ParamSpec::new("stereo_phasing", "Stereo Phasing", 0.0, 180.0, 28.0, Unit::None),
+        ParamSpec::new("feedback", "Feedback", -100.0, 100.0, 60.0, Unit::Percent),
+        ParamSpec::log("rate", "Modulation Rate", 0.01, 10.0, 0.23, Unit::Hertz),
         ParamSpec::toggle("inverted", "Inverted", false),
         ParamSpec::toggle("special", "Special Effects", false),
-        ParamSpec::toggle("sinusoidal", "Sinusoidal", true),
-        ParamSpec::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
+        ParamSpec::toggle("sinusoidal", "Sinusoidal", false),
+        ParamSpec::new("mix", "Mix", 0.0, 100.0, 40.0, Unit::Percent),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -246,12 +246,12 @@ pub struct Phaser {
 
 impl Phaser {
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::new("stages", "Stages", 2.0, MAX_STAGES as f32, 4.0, Unit::None),
-        ParamSpec::new("intensity", "Intensity", 0.0, 100.0, 100.0, Unit::Percent),
+        ParamSpec::new("stages", "Stages", 2.0, MAX_STAGES as f32, 2.0, Unit::None),
+        ParamSpec::new("intensity", "Intensity", 0.0, 100.0, 95.0, Unit::Percent),
         ParamSpec::new("depth", "Depth", 0.0, 100.0, 70.0, Unit::Percent),
-        ParamSpec::log("rate", "Modulation Rate", 0.01, 10.0, 0.5, Unit::Hertz),
-        ParamSpec::new("phase_diff", "Phase Difference", 0.0, 180.0, 90.0, Unit::None),
-        ParamSpec::log("upper_freq", "Upper Frequency", 100.0, 20000.0, 2500.0, Unit::Hertz),
+        ParamSpec::log("rate", "Modulation Rate", 0.01, 10.0, 0.25, Unit::Hertz),
+        ParamSpec::new("phase_diff", "Phase Difference", 0.0, 180.0, 0.0, Unit::None),
+        ParamSpec::log("upper_freq", "Upper Frequency", 100.0, 20000.0, 14000.0, Unit::Hertz),
         ParamSpec::new("feedback", "Feedback", -100.0, 100.0, 0.0, Unit::Percent),
         ParamSpec::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
         ParamSpec::new("output", "Output Gain", -24.0, 24.0, 0.0, Unit::Decibels),

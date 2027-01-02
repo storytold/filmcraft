@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use filmcraft_engine::Session;
 use filmcraft_project::{ItemId, ParamValue, Project, SequenceSettings, TrackKind, find_effect, resolve_auto_points};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
-use filmcraft_ui_egui::frames::{FrameKey, FrameServer, JobRecord, PREROLL_TIMEOUT_S, PlaybackMeter, Target, process_cpu_time, thread_cpu_time};
+use filmcraft_ui_egui::frames::{FrameKey, FrameServer, JobRecord, Lookback, PlaybackMeter, Target, process_cpu_time, thread_cpu_time};
 use serde_json::{Value, json};
 
 use crate::fixtures::fixture;
@@ -151,7 +151,7 @@ impl Display {
         if let Some((comp, dev)) = self.gpu.as_mut() {
             let plan = server.get_plan(&key).map(|p| (key, p));
             exact = plan.is_some();
-            if let Some((k, plan)) = plan.or_else(|| server.nearest_plan(key, 6))
+            if let Some((k, plan)) = plan.or_else(|| server.nearest_plan(key, Lookback::backward(6)))
                 && self.last != Some(k)
             {
                 let before = comp.uploaded_bytes;
@@ -165,7 +165,14 @@ impl Display {
         } else {
             let img = server.get(&key).map(|i| (key, i));
             exact = img.is_some();
-            let near = img.or_else(|| server.nearest(key.target, key.frame, key.size, key.revision, 6).map(|i| (FrameKey { frame: key.frame - 1, ..key }, i)));
+            // Preserve the actual frame identity. Fabricating frame-1 here
+            // could suppress the first exact upload or re-upload a held picture.
+            let near = img.or_else(|| {
+                (1..=6).find_map(|delta| {
+                    let k = FrameKey { frame: key.frame - delta, ..key };
+                    server.get(&k).map(|image| (k, image))
+                })
+            });
             if let Some((k, img)) = near
                 && self.last != Some(k)
             {
@@ -279,7 +286,7 @@ impl Bench {
             self.server.schedule_playback(key, rate, scale, &project, 1.0, true);
             let exact = display.refresh(&self.server, key);
             meter.refresh(first, exact);
-            if self.server.preroll_ready(key, 1.0, last_frame) || t_pre.elapsed().as_secs_f64() >= PREROLL_TIMEOUT_S {
+            if self.server.preroll_ready(key, 1.0, last_frame) || t_pre.elapsed().as_secs_f64() >= s.prefs.playback.start_wait() {
                 break;
             }
             std::thread::sleep(period);
@@ -473,7 +480,14 @@ impl Bench {
         for _ in 0..seeks {
             let frame = (next() % frames as u64) as i64;
             let key = FrameKey { target, frame, size, revision: s.revision, draft: false };
-            match wait(display, key, Instant::now()) {
+            let latency = wait(display, key, Instant::now());
+            if std::env::var("FILMCRAFT_SCRUB_DETAIL").as_deref() == Ok("1") {
+                eprintln!("seek requested={} shown={:?} exact_ms={latency:?}", key.frame, display.last.map(|k| k.frame));
+                if latency.is_some() {
+                    assert_eq!(display.last, Some(key), "scrub returned a different frame");
+                }
+            }
+            match latency {
                 Some(l) => rep.seek_ms.push(l),
                 None => rep.timeouts += 1,
             }
@@ -490,7 +504,14 @@ impl Bench {
                 std::thread::sleep(period);
             }
             let key = FrameKey { target, frame: (from + drag_frames).min(frames - 1), size, revision: s.revision, draft: false };
-            match wait(display, key, Instant::now()) {
+            let latency = wait(display, key, Instant::now());
+            if std::env::var("FILMCRAFT_SCRUB_DETAIL").as_deref() == Ok("1") {
+                eprintln!("settle requested={} shown={:?} exact_ms={latency:?}", key.frame, display.last.map(|k| k.frame));
+                if latency.is_some() {
+                    assert_eq!(display.last, Some(key), "scrub returned a different frame");
+                }
+            }
+            match latency {
                 Some(l) => rep.settle_ms.push(l),
                 None => rep.timeouts += 1,
             }
@@ -499,6 +520,59 @@ impl Bench {
         std::thread::sleep(Duration::from_millis(50));
         rep.process_cpu_ms = ms(process_cpu_time().unwrap_or_default().saturating_sub(p0));
         rep.gop = filmcraft_codecs::gop_stats() - gop0;
+        // A separate deterministic pass after capturing the original GOP counters.
+        // Include display conversion in latencies, exclude it from enqueue cost.
+        if std::env::var("FILMCRAFT_SCRUB_DETAIL").as_deref() == Ok("1") && frames > 60 {
+            let at = frames / 2;
+            let make_key = |frame| FrameKey { target, frame, size, revision: s.revision, draft: false };
+            let mut measure = |frame, kind| {
+                let key = make_key(frame);
+                let cached = self.server.is_ready(&key);
+                let t = Instant::now();
+                self.server.request(key, rate.tick_of(frame), scale, &project, 0);
+                let enqueue = ms(t.elapsed());
+                let elapsed = wait(display, key, t);
+                rep.detail.push(serde_json::json!({"frame":frame,"kind":kind,"cached":cached,
+                    "enqueue_ms":enqueue,"exact_ms":elapsed,"shown":display.last.map(|k|k.frame)}));
+            };
+            for (offset, kind) in
+                [(0, "start"), (1, "forward"), (2, "forward"), (0, "warm"), (-1, "reverse"), (-2, "reverse"), (2, "warm"), (25, "jump"), (23, "reverse")]
+            {
+                measure(at + offset, kind);
+            }
+            for (start, dir) in [(at - 24, 1), (at + 12, -1)] {
+                let t = Instant::now();
+                let mut first = None;
+                let mut changes = 0;
+                let mut last = display.last;
+                let mut queue_us = Vec::new();
+                for n in 0..24 {
+                    let frame = start + n * dir;
+                    let key = make_key(frame);
+                    let q = Instant::now();
+                    self.server.request(key, rate.tick_of(frame), scale, &project, 0);
+                    queue_us.push(q.elapsed().as_micros() as u64);
+                    for age in 0..=n {
+                        let k = make_key(frame - age * dir);
+                        if self.server.is_ready(&k) {
+                            display.refresh(&self.server, k);
+                            if display.last != last {
+                                first.get_or_insert(ms(t.elapsed()));
+                                changes += 1;
+                                last = display.last;
+                            }
+                            break;
+                        }
+                    }
+                    std::thread::sleep(period.saturating_sub(q.elapsed()));
+                }
+                let end = make_key(start + 23 * dir);
+                let settle = wait(display, end, Instant::now());
+                rep.detail.push(serde_json::json!({"kind":"drag","direction":dir,"changes":changes,
+                    "first_picture_ms":first,"release_ms":settle,"max_enqueue_us":queue_us.iter().max(),
+                    "frame":end.frame,"shown":display.last.map(|k|k.frame)}));
+            }
+        }
         rep
     }
 }
@@ -515,6 +589,7 @@ pub struct ScrubPlan {
 /// Result of [`Bench::scrub`].
 #[derive(Default)]
 pub struct ScrubReport {
+    pub detail: Vec<serde_json::Value>,
     pub seek_ms: Vec<f64>,
     pub settle_ms: Vec<f64>,
     pub timeouts: usize,
@@ -645,7 +720,14 @@ fn parse_args() -> Args {
             "--gpu" => a.gpu = true,
             "--seconds" => a.seconds = it.next().and_then(|v| v.parse().ok()).unwrap_or(8.0),
             "--refresh" => a.refresh = it.next().and_then(|v| v.parse().ok()).unwrap_or(60.0),
-            "--workers" => a.workers = it.next().and_then(|v| v.parse().ok()).unwrap_or(a.workers),
+            "--workers" => {
+                a.workers = it.next().and_then(|v| v.parse().ok()).unwrap_or(a.workers);
+                // a server of no workers starts no render threads (the backlog tests' mode): nothing would render
+                if a.workers == 0 {
+                    eprintln!("--workers 0 renders nothing; using 1 worker");
+                    a.workers = 1;
+                }
+            }
             "--repeat" => a.repeat = it.next().and_then(|v| v.parse().ok()).unwrap_or(1),
             "--json" => a.json = it.next(),
             "--help" | "-h" => {

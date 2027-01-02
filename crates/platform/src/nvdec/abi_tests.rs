@@ -169,6 +169,7 @@ fn videosignal_layout_matches_the_header() {
 fn constants_match_the_header() {
     assert_eq!(cudaVideoCodec_H264 as i64, 4);
     assert_eq!(cudaVideoCodec_HEVC as i64, 8);
+    assert_eq!(cudaVideoCodec_VP8 as i64, 9);
     assert_eq!(cudaVideoChromaFormat_420 as i64, 1);
     assert_eq!(cudaVideoSurfaceFormat_NV12 as i64, 0);
     assert_eq!(cudaVideoSurfaceFormat_P016 as i64, 1);

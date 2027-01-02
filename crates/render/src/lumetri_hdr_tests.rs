@@ -89,6 +89,50 @@ fn whites_and_contrast_scale_with_hdr_white() {
     assert!((got[0] - 1000.0).abs() < 4.0, "{got:?}");
 }
 
+/// Negative Contrast moves HDR White down; speculars above it move with it (keeping their distance
+/// from white in the graded signal), so a gradient across HDR White never falls and has no step,
+/// in PQ and HLG (at -100 everything up to white is flat).
+#[test]
+fn negative_contrast_is_continuous_across_hdr_white() {
+    for working in [WorkingSpace::Rec2100Pq, WorkingSpace::Rec2100Hlg] {
+        let gs = GradeSpace::new(working, 1000.0);
+        // signal 0.8 … 1.2 of HDR White, in fine steps
+        let nits: Vec<f32> = (0..81).map(|i| gs.nits_of_signal(0.8 + 0.4 * i as f32 / 80.0)).collect();
+        for c in [-100.0, -50.0] {
+            let got = grade(working, &nits, &lumetri(&[("contrast", F(c))]));
+            let sig: Vec<f32> = got.iter().map(|n| gs.signal_of_nits(*n)).collect();
+            let steps: Vec<f32> = sig.windows(2).map(|w| w[1] - w[0]).collect();
+            let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+            for (i, d) in steps.iter().enumerate() {
+                assert!(*d >= -1e-5 && *d <= 3.0 * mean, "{working:?} contrast {c}: step {i} is {d} (mean {mean})");
+            }
+            // a specular keeps its distance from the graded HDR White
+            let k = 1.0 + c as f32 / 100.0;
+            let white = 0.5 + 0.5 * k;
+            let spec = gs.signal_of_nits(grade(working, &[gs.nits_of_signal(1.15)], &lumetri(&[("contrast", F(c))]))[0]);
+            assert!((spec - (white + 0.15)).abs() < 3e-3, "{working:?} contrast {c}: specular at {spec}, want {}", white + 0.15);
+        }
+    }
+}
+
+/// HDR Specular still scales speculars after negative Contrast has moved them down with HDR White:
+/// it works on their distance from the graded white.
+#[test]
+fn hdr_specular_follows_negative_contrast() {
+    for working in [WorkingSpace::Rec2100Pq, WorkingSpace::Rec2100Hlg] {
+        let gs = GradeSpace::new(working, 1000.0);
+        let src = gs.nits_of_signal(1.15);
+        for c in [-100.0, -50.0] {
+            let white = 0.5 + 0.5 * (1.0 + c as f32 / 100.0);
+            let spec = |s: f64| gs.signal_of_nits(grade(working, &[src], &lumetri(&[("contrast", F(c)), ("hdr_specular", F(s))]))[0]);
+            for (s, want) in [(0.0, white + 0.15), (-100.0, white), (100.0, white + 0.3)] {
+                let got = spec(s);
+                assert!((got - want).abs() < 3e-3, "{working:?} contrast {c}, specular {s}: {got}, want {want}");
+            }
+        }
+    }
+}
+
 #[test]
 fn hdr_specular_sets_highlights_above_hdr_white() {
     let e = lumetri(&[("hdr_specular", F(-100.0))]);
@@ -180,4 +224,41 @@ fn hsl_refine_blur_softens_the_key() {
     assert!(inside[1] > inside[0], "red turned green inside: {inside:?}");
     let speck = img.get(3, 3);
     assert!(speck[0] > speck[1], "speckle left alone after denoise: {speck:?}");
+}
+
+/// #5204: a key limit at the end of its range includes that end. Saturation Min 0 keys greys,
+/// Luma Min 0 keys black and the darkest greys fully, and Luma Max 100 keys white; a limit inside
+/// the range still leaves the other side out.
+#[test]
+fn hsl_key_limits_at_the_range_ends_include_the_ends() {
+    // greys (hue 0, saturation 0) at these display levels
+    let levels = [0.0f32, 0.02, 0.05, 0.10, 0.5, 0.98, 1.0];
+    let key = |sat_min: f64, luma_min: f64, luma_max: f64| {
+        let mut img = Image::new(levels.len(), 1);
+        for (i, v) in levels.iter().enumerate() {
+            let l = filmcraft_color::srgb_to_linear(*v);
+            img.px[i * 4..i * 4 + 4].copy_from_slice(&[l, l, l, 1.0]);
+        }
+        let e = lumetri(&[
+            ("hsl_on", ParamValue::Bool(true)),
+            ("hsl_hue", F(0.0)),
+            ("hsl_sat_min", F(sat_min)),
+            ("hsl_luma_min", F(luma_min)),
+            ("hsl_luma_max", F(luma_max)),
+            ("hsl_show_mask", ParamValue::Choice(3)),
+        ]);
+        apply(&mut img, &e, &cx(WorkingSpace::Rec709));
+        (0..levels.len()).map(|i| filmcraft_color::linear_to_srgb(img.get(i, 0)[1])).collect::<Vec<f32>>()
+    };
+    // the darks: black and the darkest greys are in, mid grey is out
+    let dark = key(0.0, 0.0, 20.0);
+    assert!(dark[..4].iter().all(|m| *m > 0.99), "black and dark greys keyed: {dark:?}");
+    assert!(dark[4] < 0.01, "mid grey out: {dark:?}");
+    // the lights: white and near white are in
+    let light = key(0.0, 80.0, 100.0);
+    assert!(light[5] > 0.99 && light[6] > 0.99 && light[4] < 0.01, "white keyed, mid grey out: {light:?}");
+    // limits inside the range still exclude: a Saturation Min above 0 leaves greys out, a Luma
+    // Min above 0 leaves black out
+    assert!(key(10.0, 0.0, 20.0).iter().all(|m| *m < 0.01), "greys out above Saturation Min 0");
+    assert!(key(0.0, 5.0, 20.0)[0] < 0.01, "black out above Luma Min 0");
 }

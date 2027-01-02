@@ -388,14 +388,22 @@ pub fn base64_encode(data: &[u8]) -> String {
 }
 
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    // Strict standard base64: four characters per group, padding only at the very end (one or
+    // two `=`), and no data after it. A stray `=` used to stop the decoder early and return a
+    // truncated payload, which for a packed analysis reads as a valid shorter path.
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = clean.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 || clean[..clean.len() - pad].contains(&b'=') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
     let mut acc = 0u32;
     let mut bits = 0;
-    for b in s.bytes().filter(|b| !b.is_ascii_whitespace()) {
-        if b == b'=' {
-            break;
-        }
-        let v = B64.iter().position(|&x| x == b)? as u32;
+    for b in &clean[..clean.len() - pad] {
+        let v = B64.iter().position(|&x| x == *b)? as u32;
         acc = acc << 6 | v;
         bits += 6;
         if bits >= 8 {
@@ -537,6 +545,25 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
                 ctl("rule_color", "Rule Color", 2, "fill_color"),
                 ctl("font", "Font", 1, "font"),
                 slider("name_size", "Name Size", 1, "size", 24.0, 140.0),
+            ],
+        ));
+    }
+    // A single text layer for a plain title.
+    {
+        let mut title = text(1, "Title", "Title", (960.0, 540.0), 156.0, "Regular");
+        set(&mut title, "align", ParamValue::Choice(1));
+        v.push(builtin(
+            "title-basic",
+            "Title – Basic",
+            "Titles",
+            "A centered title with a single editable text layer.",
+            5,
+            vec![title],
+            vec![
+                ctl("title", "Title", 1, "text"),
+                ctl("font", "Font", 1, "font"),
+                slider("title_size", "Title Size", 1, "size", 24.0, 240.0),
+                ctl("text_color", "Text Color", 1, "fill_color"),
             ],
         ));
     }

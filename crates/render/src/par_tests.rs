@@ -49,10 +49,13 @@ fn halves(w: u32, h: u32, par: (u32, u32)) -> Halves {
             bitrate: None,
             hdr: None,
             color_assumed: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
         }),
         audio_streams: Vec::new(),
         container: "test".into(),
         start_timecode: None,
+        drop_frame_timecode: false,
         file_size: None,
     };
     Halves { info, frame }
@@ -72,7 +75,9 @@ fn project(src: (u32, u32), src_par: (u32, u32), seq: (u32, u32), seq_par: (u32,
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let item = p.add_item("halves", Label::Iris, ItemKind::Media(Box::new(clip)), None);
     let settings = SequenceSettings { width: seq.0, height: seq.1, par: seq_par, frame_rate: FPS, ..Default::default() };

@@ -7,7 +7,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::media_test_util::tmp_dir;
+use crate::media_test_util::{tmp_dir, write_wav};
 
 fn demo() -> Session {
     let mut s = Session::default();
@@ -17,11 +17,6 @@ fn demo() -> Session {
 
 fn write_png(path: &Path) -> String {
     image::RgbaImage::from_pixel(64, 36, image::Rgba([40, 120, 200, 255])).save(path).unwrap();
-    path.to_string_lossy().into_owned()
-}
-
-fn write_wav(path: &Path, seconds: f32) -> String {
-    std::fs::write(path, crate::voiceover::write_wav_f32(&vec![0.0; (48_000.0 * seconds) as usize], 48_000)).unwrap();
     path.to_string_lossy().into_owned()
 }
 

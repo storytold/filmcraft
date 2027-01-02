@@ -6,6 +6,8 @@ use filmcraft_geom::Affine;
 use filmcraft_project::{EffectInstance, ParamValue};
 use rayon::prelude::*;
 
+use super::wipe::{WipeStyle, wipe_px};
+use super::{Tx, paint};
 use crate::image::Image;
 
 fn dir(e: &EffectInstance) -> u32 {
@@ -49,8 +51,16 @@ fn step(edge: f32, x: f32) -> f32 {
 }
 
 /// Render `e` if it is one of the legacy implementations; `None` for every other id.
-pub(super) fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Option<Image> {
+pub(super) fn apply(t: &Tx) -> Option<Image> {
+    let e = t.e;
     let id = e.effect.as_str();
+    // Keep the original renderers for saved projects and untouched defaults.
+    if id == "clock_wipe_legacy" && (t.choice("direction") != 0 || t.choice("antialias") != 3 || t.px("border_width") > 0.0) {
+        return Some(clock(t));
+    }
+    if id == "push_legacy" && (t.choice("antialias") != 0 || t.px("border_width") > 0.0) {
+        return Some(push(t));
+    }
     let base = id.strip_suffix("_legacy").unwrap_or(id);
     let known = matches!(
         id,
@@ -84,7 +94,45 @@ pub(super) fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Option<
     if !known {
         return None;
     }
-    Some(legacy(base, e, a, b, p))
+    Some(legacy(base, e, t.a, t.b, t.p))
+}
+
+fn clock(t: &Tx) -> Image {
+    let style = WipeStyle::of(t);
+    let start = t.choice("direction") as f32 * std::f32::consts::FRAC_PI_4;
+    let (sx, sy) = start.sin_cos();
+    let (ex, ey) = (start + t.p * std::f32::consts::TAU).sin_cos();
+    paint(t.w, t.h, |x, y| {
+        // Distances from the two rays in pixels. A sector wider than half
+        // a turn is the union of the two half-planes, otherwise their intersection.
+        let (u, v) = (x - t.wf * 0.5, y - t.hf * 0.5);
+        let a = -(sy * u + sx * v);
+        let b = ey * u + ex * v;
+        let d = if t.p <= 0.5 { a.max(b) } else { a.min(b) };
+        wipe_px(&style, t.pa(x, y), t.pb(x, y), d)
+    })
+}
+
+fn push(t: &Tx) -> Image {
+    let style = WipeStyle::of(t);
+    let dir = dir(t.e);
+    let (dx, dy) = match dir {
+        0 => (0.0, t.hf),
+        1 => (-t.wf, 0.0),
+        2 => (0.0, -t.hf),
+        _ => (t.wf, 0.0),
+    };
+    paint(t.w, t.h, |x, y| {
+        let (ax, ay) = (x - t.p * dx, y - t.p * dy);
+        let d = match dir {
+            0 => ay,
+            1 => t.wf - ax,
+            2 => t.hf - ay,
+            _ => ax,
+        };
+        // Extend the two moving edges underneath the seam to avoid transparent gaps.
+        wipe_px(&style, t.sac(ax, ay), t.sbc(ax + dx, ay + dy), d)
+    })
 }
 
 fn legacy(id: &str, e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
@@ -127,11 +175,30 @@ fn legacy(id: &str, e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
                 _ => 1.0 - step(p, u),
             })
         }
-        "clock_wipe" | "radial_wipe" => masked(a, b, |u, v| {
-            let ang = ((u - 0.5) * aspect).atan2(-(v - 0.5)) / std::f32::consts::TAU;
-            let ang = ang.rem_euclid(1.0);
-            1.0 - step(p, ang)
-        }),
+        "clock_wipe" | "radial_wipe" => {
+            if id == "radial_wipe"
+                && let Some(ParamValue::Choice(corner @ 0..=3)) = e.param("direction").map(|param| &param.value)
+            {
+                // Use frame-relative coordinates so the ray crosses the opposite
+                // corner halfway through the sweep, regardless of the frame aspect.
+                let (sin, cos) = (p * std::f32::consts::FRAC_PI_2).sin_cos();
+                return masked(a, b, move |u, v| {
+                    let (x, y) = match corner {
+                        1 => (v, 1.0 - u),
+                        2 => (1.0 - u, 1.0 - v),
+                        3 => (1.0 - v, u),
+                        _ => (u, v),
+                    };
+                    step(0.0, x * sin - y * cos)
+                });
+            }
+            // Old radial wipes have no direction. Keep their original full turn.
+            masked(a, b, |u, v| {
+                let ang = ((u - 0.5) * aspect).atan2(-(v - 0.5)) / std::f32::consts::TAU;
+                let ang = ang.rem_euclid(1.0);
+                1.0 - step(p, ang)
+            })
+        }
         "venetian_blinds" => masked(a, b, |_, v| 1.0 - step(p, (v * 10.0).fract())),
         "checker_wipe" => masked(a, b, |u, v| {
             let cxv = (u * 8.0).floor() as i32 + (v * 8.0).floor() as i32;

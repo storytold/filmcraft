@@ -182,10 +182,10 @@ fn set_params(base: &EffectInstance, x: &[f32; 10]) -> EffectInstance {
     e
 }
 
-fn graded_stats(img: &Image, base: &EffectInstance, x: &[f32; 10], skin_protect: bool) -> Stats {
+fn graded_stats(img: &Image, base: &EffectInstance, t: Tick, x: &[f32; 10], skin_protect: bool) -> Stats {
     let mut g = img.clone();
     let cx = FxCtx {
-        t: Tick::ZERO,
+        t,
         px_scale: g.w as f32 / 1920.0,
         mask_scale: g.w as f32 / 1920.0,
         seconds: 0.0,
@@ -201,14 +201,16 @@ fn graded_stats(img: &Image, base: &EffectInstance, x: &[f32; 10], skin_protect:
 }
 
 /// Solve the grade that matches `current` (the clip before its wheels) to `reference`. `base` is
-/// the clip's Color Grading instance (its other settings are kept; wheels and saturation are solved).
-pub fn solve(current: &Image, reference: &Image, base: &EffectInstance, skin_protect: bool) -> Match {
+/// the clip's Color Grading instance (its other settings are kept; wheels and saturation are solved),
+/// evaluated at `t`, the effect-local time of `current`, so keyframed settings such as curves grade
+/// the frame as the preview shows it.
+pub fn solve(current: &Image, reference: &Image, base: &EffectInstance, t: Tick, skin_protect: bool) -> Match {
     let cur = shrink(current, 96);
     let refs = stats(&shrink(reference, 96), skin_protect);
     let mut x = [0f32; 10];
     let lambda_reg = 0.02f32;
     let cost = |x: &[f32; 10]| -> (Vec<f32>, f32) {
-        let r = residuals(&graded_stats(&cur, base, x, skin_protect), &refs);
+        let r = residuals(&graded_stats(&cur, base, t, x, skin_protect), &refs);
         let c = r.iter().map(|v| v * v).sum::<f32>() + lambda_reg * lambda_reg * x.iter().map(|v| v * v).sum::<f32>();
         (r, c)
     };
@@ -273,7 +275,7 @@ pub fn solve(current: &Image, reference: &Image, base: &EffectInstance, skin_pro
             let mut k = 1.0f32;
             for _ in 0..8 {
                 let xs: [f32; 10] = std::array::from_fn(|i| if i < 6 { x[i] * k } else { x[i] });
-                let s1 = graded_stats(&cur, base, &xs, true);
+                let s1 = graded_stats(&cur, base, t, &xs, true);
                 let mut d = (hue(&s1) - h0).abs();
                 if d > 180.0 {
                     d = 360.0 - d;
@@ -388,7 +390,7 @@ mod tests {
     fn matching_a_frame_to_itself_changes_nothing() {
         let base = find_effect("lumetri").unwrap().instance();
         let f = frame(false);
-        let m = solve(&f, &f, &base, false);
+        let m = solve(&f, &f, &base, Tick::ZERO, false);
         assert!(m.before < 1e-4, "{m:?}");
         for v in m.shadows.iter().chain(&m.midtones).chain(&m.highlights) {
             assert!(v.abs() < 0.02, "{m:?}");
@@ -403,7 +405,7 @@ mod tests {
         // reference = the frame with a warm-highlights / cool-shadows grade and lifted shadows
         let truth = [-0.3, -0.2, 0.0, 0.1, 0.35, 0.15, 0.1, 0.0, -0.05, 0.2];
         let reference = graded(&f, &base, truth);
-        let m = solve(&f, &reference, &base, false);
+        let m = solve(&f, &reference, &base, Tick::ZERO, false);
         eprintln!("known grade: {m:?}");
         assert!(m.after < m.before * 0.15, "{m:?}");
         // the matched render's statistics are close to the reference's
@@ -455,11 +457,36 @@ mod tests {
             let d = (hue(&graded(&f, &base, x)) - h0).abs();
             if d > 180.0 { 360.0 - d } else { d }
         };
-        let free = solve(&f, &reference, &base, false);
-        let protected = solve(&f, &reference, &base, true);
+        let free = solve(&f, &reference, &base, Tick::ZERO, false);
+        let protected = solve(&f, &reference, &base, Tick::ZERO, true);
         let (a, b) = (shift(&free), shift(&protected));
         eprintln!("skin hue shift: free {a:.1}°, protected {b:.1}°");
         assert!(b <= 8.5, "protected skin hue shift {b}° (unprotected {a}°)");
         assert!(a > b, "protection reduces the skin shift: {a}° vs {b}°");
+    }
+
+    /// PR #5253 review: Apply Match grades the frame with the curves keyframed at the playhead.
+    /// Matching at the second key must solve the same grade as that curve left static, and a
+    /// different one from the first key's curve.
+    #[test]
+    fn matching_uses_the_curve_keyframed_at_the_frame_time() {
+        let lumetri = find_effect("lumetri").unwrap();
+        let later = Tick(4 * filmcraft_time::TICKS_PER_SECOND);
+        let (first, second) = (vec![[0.0, 0.0], [0.5, 0.85], [1.0, 1.0]], vec![[0.0, 0.0], [0.5, 0.15], [1.0, 1.0]]);
+        let with_curve = |curve: &[[f32; 2]]| {
+            let mut e = lumetri.instance();
+            e.params.get_mut("curve_luma").unwrap().value = ParamValue::Curve(curve.to_vec());
+            e
+        };
+        let mut animated = lumetri.instance();
+        let p = animated.params.get_mut("curve_luma").unwrap();
+        p.toggle_animation(Tick::ZERO);
+        p.set_at(Tick::ZERO, ParamValue::Curve(first.clone()));
+        p.set_at(later, ParamValue::Curve(second.clone()));
+        let f = frame(false);
+        let reference = graded(&f, &lumetri.instance(), [-0.2, -0.1, 0.0, 0.1, 0.25, 0.1, 0.1, 0.0, -0.05, 0.1]);
+        let at_later = solve(&f, &reference, &animated, later, false);
+        assert_eq!(at_later, solve(&f, &reference, &with_curve(&second), later, false), "the keyframed curve at 4 s grades as that curve left static");
+        assert_ne!(at_later, solve(&f, &reference, &with_curve(&first), later, false), "the first key's curve solves a different grade");
     }
 }

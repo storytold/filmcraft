@@ -127,6 +127,50 @@ fn undo_steps_keep_the_command_that_made_them() {
     assert_eq!(s.history.undo.last().map(|h| h.0.as_str()), Some("Group"));
 }
 
+/// `one_undo_step` holds one copy of the project however many edits it makes, also with groups
+/// inside it, and keeps what was done when part of it panics.
+#[test]
+fn one_undo_step_keeps_only_the_project_from_before_it() {
+    let mut s = Session::default();
+    s.history.limit = 2;
+    for name in ["Older", "Newer"] {
+        rename(&mut s, name).unwrap();
+    }
+    s.one_undo_step("Many", |s| {
+        for n in 0..5 {
+            rename(s, &format!("G{n}")).unwrap();
+            s.edit_group("Group", |s| {
+                rename(s, "in a group")?;
+                rename(s, "in a group too")
+            })
+            .unwrap();
+            s.edit_group::<()>("Fails", |s| {
+                rename(s, "rolled back")?;
+                Err(crate::EngineError::NoSequence)
+            })
+            .unwrap_err();
+            assert_eq!(s.project.root.name, "in a group too");
+            s.one_undo_step("Inner", |s| rename(s, "inner")).unwrap();
+            assert_eq!(s.history.undo.len(), 3);
+        }
+    });
+    let steps = |s: &Session| -> Vec<(String, String)> { s.history.undo.iter().map(|h| (h.0.clone(), h.1.root.name.clone())).collect() };
+    let step = |label: &str, before: &str| (label.to_string(), before.to_string());
+    assert_eq!(steps(&s), [step("Rename", "Older"), step("Many", "Newer")]);
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.one_undo_step("Panics", |s| {
+            rename(s, "kept").unwrap();
+            panic!("a bad file");
+        })
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(s.project.root.name, "kept");
+    assert_eq!(steps(&s), [step("Many", "Newer"), step("Panics", "inner")]);
+    rename(&mut s, "Next").unwrap();
+    assert_eq!(steps(&s), [step("Panics", "inner"), step("Rename", "kept")], "edits are steps of their own again");
+}
+
 #[test]
 fn history_commands_ignore_unexpected_parameters() {
     for p in [json!(null), json!([1, 2]), json!({"deleted": -1}), json!("x")] {

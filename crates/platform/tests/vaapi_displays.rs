@@ -27,8 +27,19 @@ fn hardware(s: &Stream) -> Option<Box<dyn VideoDecoder>> {
 #[test]
 fn decoders_share_one_display() {
     let ff = filmcraft_testkit::require_ffmpeg!();
-    let paths: Vec<_> = FIXTURES.iter().filter_map(|(name, _)| named(&ff, name)).collect();
-    let streams: Vec<_> = paths.iter().map(|p| read_stream(p)).collect();
+    // VA-API here decodes NAL codecs only; the VP9 / AV1 fixtures belong to the other backends and
+    // would make the serial loop below return before the display assertions and the threaded phase.
+    let mut paths = Vec::new();
+    let mut streams = Vec::new();
+    for (name, _) in FIXTURES {
+        let Some(path) = named(&ff, name) else { continue };
+        let s = read_stream(&path);
+        if !matches!(s.entry.codec, filmcraft_isobmff::CodecConfig::Avc(_) | filmcraft_isobmff::CodecConfig::Hevc(_)) {
+            continue;
+        }
+        paths.push(path);
+        streams.push(s);
+    }
     let Some(first) = streams.first() else { return };
     let Some(hw) = hardware(first) else { return };
     drop(hw);

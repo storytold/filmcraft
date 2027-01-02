@@ -5,7 +5,9 @@
 use filmcraft_time::FrameRate;
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{AudioCodec, AudioSettings, BitrateMode, ExportEffects, H264Profile, LoudnessNormalization, MxfVideoCodec, Scaling};
+use crate::settings::{
+    AudioCodec, AudioSettings, BitrateMode, ExportEffects, H264Profile, LoudnessNormalization, MxfVideoCodec, Scaling, UncompressedPixelFormat,
+};
 use crate::{ExportSettings, Format};
 
 /// A named set of export settings (`path` and `range` are left empty).
@@ -37,6 +39,18 @@ pub const DEFAULT_PRESET: &str = "Match Source – Adaptive High Bitrate";
 fn h264(size: Option<(u32, u32)>, kbps: u32, max_kbps: u32) -> ExportSettings {
     ExportSettings {
         format: Format::H264,
+        frame_size: size,
+        bitrate_kbps: kbps,
+        max_bitrate_kbps: Some(max_kbps),
+        bitrate_mode: BitrateMode::Vbr1Pass,
+        audio: AudioSettings { codec: AudioCodec::Aac, sample_rate: Some(48_000), channels: 2, bitrate_kbps: 320, bits: 16, ..Default::default() },
+        ..Default::default()
+    }
+}
+
+fn av1(size: Option<(u32, u32)>, kbps: u32, max_kbps: u32) -> ExportSettings {
+    ExportSettings {
+        format: Format::Av1,
         frame_size: size,
         bitrate_kbps: kbps,
         max_bitrate_kbps: Some(max_kbps),
@@ -86,9 +100,16 @@ fn mov(format: Format, profile: &str) -> ExportSettings {
     match format {
         Format::ProRes => s.prores_profile = profile.into(),
         Format::Apv => s.apv_profile = profile.into(),
+        // uncompressed has no profile: its pixel layout is [`UncompressedPixelFormat`]
+        Format::Uncompressed => {}
         _ => s.dnx_profile = profile.into(),
     }
     s
+}
+
+/// An uncompressed QuickTime movie in the given pixel layout, 24-bit 48 kHz PCM.
+fn uncompressed(layout: UncompressedPixelFormat) -> ExportSettings {
+    ExportSettings { uncompressed_pixel_format: layout, ..mov(Format::Uncompressed, "") }
 }
 
 fn mxf(format: Format, codec: MxfVideoCodec, profile: &str) -> ExportSettings {
@@ -123,7 +144,7 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
     let web = "Web & Social";
     let bc = "Broadcast";
     let vertical = ExportSettings { scaling: Scaling::ScaleToFill, ..h264(Some((1080, 1920)), 12_000, 16_000) };
-    vec![
+    let mut presets = vec![
         p(DEFAULT_PRESET, ms, "H.264 at the sequence's frame size and rate; bitrate adapts to the frame size (0.2 bits per pixel)", adaptive(0.2)),
         p("Match Source – Adaptive Medium Bitrate", ms, "H.264 at the sequence's frame size and rate; 0.1 bits per pixel", adaptive(0.1)),
         p("Match Source – Adaptive Low Bitrate", ms, "H.264 at the sequence's frame size and rate; 0.05 bits per pixel", adaptive(0.05)),
@@ -184,6 +205,14 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
             "H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate",
             high10(12.0, true),
         ),
+        p("Uncompressed 8-bit 4:2:2 (UYVY)", bc, "QuickTime, uncompressed 8-bit 4:2:2 (2vuy), 24-bit 48 kHz PCM", uncompressed(UncompressedPixelFormat::Uyvy8)),
+        p(
+            "Uncompressed 10-bit 4:2:2 (v210)",
+            bc,
+            "QuickTime, uncompressed 10-bit 4:2:2 (v210) from an 8-bit SDR render, 24-bit 48 kHz PCM",
+            uncompressed(UncompressedPixelFormat::V210),
+        ),
+        p("Uncompressed 8-bit RGB", bc, "QuickTime, uncompressed 24-bit RGB (raw), 24-bit 48 kHz PCM", uncompressed(UncompressedPixelFormat::Rgb24)),
         p("APV 422-10", bc, "QuickTime, APV 422-10 (10-bit 4:2:2), 24-bit 48 kHz PCM", mov(Format::Apv, "422-10")),
         p("APV 422-12", bc, "QuickTime, APV 422-12 (12-bit 4:2:2), 24-bit 48 kHz PCM", mov(Format::Apv, "422-12")),
         p("MXF OP1a DNxHR HQ", bc, "MXF OP1a, DNxHR HQ (8-bit 4:2:2), 24-bit 48 kHz PCM, start timecode", mxf(Format::MxfOp1a, MxfVideoCodec::Dnxhr, "hq")),
@@ -247,7 +276,12 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
             },
         ),
         p("FLAC 48 kHz 24-bit", "Audio Only", "FLAC, stereo 48 kHz 24-bit, lossless", audio_only(Format::Flac, 24)),
-    ]
+    ];
+    if crate::available(Format::Av1) {
+        presets.push(p("AV1 1080p Full HD", web, "AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps", av1(Some((1920, 1080)), 14_000, 18_000)));
+        presets.push(p("AV1 2160p 4K Ultra HD", web, "AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps", av1(Some((3840, 2160)), 35_000, 45_000)));
+    }
+    presets
 }
 
 /// A built-in preset by name ([`preset_key`] comparison).

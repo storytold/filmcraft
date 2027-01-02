@@ -25,8 +25,6 @@ pub struct Element {
     pub window: Option<usize>,
     #[serde(skip)]
     pub(crate) response_id: Option<egui::Id>,
-    #[serde(skip)]
-    pub(crate) viewport: egui::ViewportId,
 }
 
 #[derive(Default)]
@@ -56,14 +54,19 @@ impl Registry {
             focusable: None,
             window,
             response_id: None,
-            viewport,
         });
     }
     /// Observe the widget without changing its accessibility role or input behavior.
     pub fn add_response(&mut self, id: &str, response: &egui::Response, label: &str) {
         // The automation label is also the name a screen reader and kittest use. Keep an
         // existing visible label/placeholder; this only fills a missing name.
-        crate::widgets::accessible_name(response.clone(), label);
+        if response.ctx.has_accesskit_node(response.id) {
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                if node.label().is_none_or(|current| current.trim().is_empty()) {
+                    node.set_label(label);
+                }
+            });
+        }
         self.add_in(response.ctx.viewport_id(), id, response.rect, label);
         if let Some(element) = self.elements.last_mut() {
             element.widget_id = Some(format!("{:016x}", response.id.value()));
@@ -94,6 +97,23 @@ impl Registry {
     pub fn query(&self, prefix: &str) -> Vec<&Element> {
         self.all().iter().filter(|e| e.id.starts_with(prefix)).collect()
     }
+}
+
+/// An automation id over `rect` with no widget of its own (a painted mark, a region of a component): an access node
+/// that `ui.click {id}` and `ui.elements` find, as they find a widget's automation key.
+pub(crate) fn access_region(ui: &egui::Ui, id: &str, rect: Rect, label: &str) {
+    let node = ui.scope_id().with(("access-region", id));
+    ui.ctx().accesskit_node_builder(node, |builder| {
+        builder.set_role(egui::accesskit::Role::GenericContainer);
+        builder.set_author_id(id.to_owned());
+        builder.set_label(label.to_owned());
+        builder.set_bounds(egui::accesskit::Rect {
+            x0: f64::from(rect.min.x),
+            y0: f64::from(rect.min.y),
+            x1: f64::from(rect.max.x),
+            y1: f64::from(rect.max.y),
+        });
+    });
 }
 
 #[cfg(test)]

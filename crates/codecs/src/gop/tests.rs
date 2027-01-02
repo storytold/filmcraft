@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 
 /// `n` samples, a sync sample every `gop`, pts = 1000 · index (no reordering).
 struct Samples {
+    cancel_on_read: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
     n: usize,
     gop: usize,
     delay: usize,
@@ -95,6 +96,11 @@ impl VideoSamples for Samples {
         (i < self.n).then_some(i)
     }
     fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        if let Some((at, flag)) = &self.cancel_on_read
+            && i == *at
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
         Ok(vec![i as u8])
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
@@ -111,7 +117,7 @@ impl VideoSamples for Samples {
 }
 
 fn samples(n: usize, gop: usize, delay: usize, intra: bool) -> Samples {
-    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default() }
+    Samples { n, gop, delay, intra, cancel_on_read: None, resets: Default::default(), decodes: Default::default() }
 }
 
 fn index_of(f: &VideoFrame) -> usize {
@@ -216,17 +222,30 @@ fn rayon_frame_requests_while_decoding_on_rayon_never_deadlock() {
 /// Waits for `rx` while `done` keeps growing. Returns `Err` with the count in `done` once
 /// `limit` has passed since the count last grew (or since the call, before it grows).
 fn wait_while_answered(rx: &std::sync::mpsc::Receiver<()>, done: &AtomicUsize, limit: Duration) -> Result<(), usize> {
+    let start = Instant::now();
+    wait_while_answered_on(|timeout| rx.recv_timeout(timeout), || start.elapsed(), done, limit)
+}
+
+/// The loop of [`wait_while_answered`]. `recv` waits up to the given time for the end, and
+/// `elapsed` returns the time since the call started.
+fn wait_while_answered_on(
+    mut recv: impl FnMut(Duration) -> Result<(), std::sync::mpsc::RecvTimeoutError>,
+    elapsed: impl Fn() -> Duration,
+    done: &AtomicUsize,
+    limit: Duration,
+) -> Result<(), usize> {
     let mut answered = done.load(Ordering::Relaxed);
-    let mut last_answer = Instant::now();
+    let mut last_answer = elapsed();
     loop {
-        match rx.recv_timeout(limit / 120) {
+        match recv(limit / 120) {
             Ok(()) => return Ok(()),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 let now = done.load(Ordering::Relaxed);
+                let at = elapsed();
                 if now > answered {
                     answered = now;
-                    last_answer = Instant::now();
-                } else if last_answer.elapsed() >= limit {
+                    last_answer = at;
+                } else if at.saturating_sub(last_answer) >= limit {
                     return Err(now);
                 }
             }
@@ -237,20 +256,27 @@ fn wait_while_answered(rx: &std::sync::mpsc::Receiver<()>, done: &AtomicUsize, l
 
 #[test]
 fn a_stall_right_after_an_answer_is_reported_once_the_limit_has_passed() {
-    let (_tx, rx) = std::sync::mpsc::channel();
-    let done = Arc::new(AtomicUsize::new(0));
-    let answering = done.clone();
-    let (answer_tx, answer_rx) = std::sync::mpsc::channel();
-    let limit = Duration::from_secs(2);
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        let answer = Instant::now();
-        answering.fetch_add(1, Ordering::Relaxed);
-        let _ = answer_tx.send(answer);
-    });
-    assert_eq!(wait_while_answered(&rx, &done, limit), Err(1));
-    let waited = answer_rx.recv().expect("answer time").elapsed();
-    assert!(waited >= limit && waited < limit * 3 / 2, "the stall was reported {waited:?} after the answer");
+    let limit = Duration::from_secs(120);
+    let poll = limit / 120;
+    let clock = std::cell::Cell::new(Duration::ZERO);
+    let done = AtomicUsize::new(0);
+    let answer = std::cell::Cell::new(None);
+    let mut waits = 0;
+    // Each wait times out and moves the clock on by its timeout. The one answer arrives at the
+    // start of the third wait, while the helper is running, right after it last looked at `done`.
+    let recv = |timeout: Duration| {
+        waits += 1;
+        if waits == 3 {
+            answer.set(Some(clock.get()));
+            done.fetch_add(1, Ordering::Relaxed);
+        }
+        clock.set(clock.get() + timeout);
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    };
+    assert_eq!(wait_while_answered_on(recv, || clock.get(), &done, limit), Err(1));
+    let answered_at = answer.get().expect("the answer arrived");
+    let waited = clock.get() - answered_at;
+    assert!(waited >= limit && waited <= limit + poll, "the stall was reported {waited:?} after the answer");
 }
 
 #[test]
@@ -336,6 +362,210 @@ fn is_draft(f: &VideoFrame) -> bool {
     }
 }
 
+/// A decoder admitted with a tolerance, as the registry hands one out: [`Dec`], its pictures
+/// marked in alpha.
+struct Marked(Dec);
+
+impl VideoDecoder for Marked {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        self.0.decode(sample, pts).map(|out| out.into_iter().map(marked).collect())
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.0.flush().into_iter().map(marked).collect()
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn name(&self) -> &str {
+        "marked"
+    }
+    fn intra_only(&self) -> bool {
+        self.0.intra_only()
+    }
+    fn tolerance(&self) -> bool {
+        true
+    }
+}
+
+fn marked(mut d: DecodedFrame) -> DecodedFrame {
+    if let filmcraft_frame::PixelData::Rgba8(px) = &mut d.frame.data {
+        Arc::make_mut(px)[3] = 7;
+    }
+    d
+}
+
+fn is_marked(f: &VideoFrame) -> bool {
+    match &f.data {
+        filmcraft_frame::PixelData::Rgba8(d) => d[3] == 7,
+        _ => unreachable!(),
+    }
+}
+
+/// A track of a format with two decoders: playback gets the one with a tolerance ([`Marked`]),
+/// and `exact` says whether the reader also offers the exact one ([`Dec`]).
+struct TwoDecoders {
+    samples: Samples,
+    exact: bool,
+}
+
+impl TwoDecoders {
+    fn dec(&self) -> Dec {
+        let s = &self.samples;
+        Dec { delay: s.delay, intra: s.intra, held: VecDeque::new(), draft: false, limited: false, resets: s.resets.clone(), decodes: s.decodes.clone() }
+    }
+}
+
+impl VideoSamples for TwoDecoders {
+    fn count(&self) -> usize {
+        self.samples.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.samples.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        self.samples.sync_before(i)
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.samples.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        self.samples.read(i)
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        Ok(Box::new(Marked(self.dec())))
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        if self.exact { Ok(Box::new(self.dec())) } else { self.make_decoder() }
+    }
+}
+
+fn exactly<T>(f: impl FnOnce() -> T) -> T {
+    filmcraft_media::cancel::with_exact(true, f)
+}
+
+#[test]
+fn exact_requests_never_take_a_picture_from_a_decoder_with_a_tolerance() {
+    for intra in [false, true] {
+        let s = TwoDecoders { samples: samples(300, 250, if intra { 0 } else { 3 }, intra), exact: true };
+        let c = GopCache::new(None);
+        // playback: the decoder with a tolerance is the one it gets
+        for i in 3..9usize {
+            let f = c.frame(&s, i as i64 * 1000).expect("frame");
+            assert!(is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        // an export of the source playback has open: a picture playback cached, one further on
+        // that its decoder would decode next, and one before them
+        for i in [5usize, 12, 1] {
+            let f = exactly(|| c.frame(&s, i as i64 * 1000)).expect("frame");
+            assert!(!is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        // every picture the export may still find cached is exact: none of playback's is left
+        for i in 0..14usize {
+            let f = exactly(|| c.frame(&s, i as i64 * 1000)).expect("frame");
+            assert!(!is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        // playback takes an exact picture that is cached, without decoding
+        let decodes = s.samples.decodes.load(Ordering::Relaxed);
+        let f = c.frame(&s, 13_000).expect("frame");
+        assert!(!is_marked(&f) && index_of(&f) == 13, "intra {intra}");
+        assert_eq!(s.samples.decodes.load(Ordering::Relaxed), decodes, "served from the cache, intra {intra}");
+        // and gets its own decoder back as soon as it has to decode: the export's is not left
+        // to play the clip
+        for i in 15..19usize {
+            let f = c.frame(&s, i as i64 * 1000).expect("frame");
+            assert!(is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        // which changes nothing for the export's next picture
+        let f = exactly(|| c.frame(&s, 16_000)).expect("frame");
+        assert!(!is_marked(&f) && index_of(&f) == 16, "intra {intra}");
+    }
+}
+
+#[test]
+fn a_monitor_gets_its_decoder_when_an_export_decoded_the_source_first() {
+    // An exported frame of a clip nothing has shown yet: the cache has not learned what the
+    // monitors decode with, and must not leave them the export's decoder.
+    for intra in [false, true] {
+        let s = TwoDecoders { samples: samples(300, 250, if intra { 0 } else { 3 }, intra), exact: true };
+        let c = GopCache::new(None);
+        let f = exactly(|| c.frame(&s, 4_000)).expect("frame");
+        assert!(!is_marked(&f) && index_of(&f) == 4, "intra {intra}");
+        for i in 6..12usize {
+            let f = c.frame(&s, i as i64 * 1000).expect("frame");
+            assert!(is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        let f = exactly(|| c.frame(&s, 8_000)).expect("frame");
+        assert!(!is_marked(&f) && index_of(&f) == 8, "intra {intra}");
+    }
+}
+
+#[test]
+fn exact_requests_share_the_decoder_of_a_format_that_has_only_exact_ones() {
+    // H.264, HEVC and every other format without a decoder with a tolerance: an export of the
+    // source a monitor has open decodes on with the monitor's decoder, and the monitor with it.
+    let mixed = |s: &Samples, c: &GopCache, frames: std::ops::Range<usize>| {
+        for i in frames {
+            let f = if i % 3 == 0 { exactly(|| c.frame(s, i as i64 * 1000)) } else { c.frame(s, i as i64 * 1000) }.expect("frame");
+            assert_eq!(index_of(&f), i);
+        }
+    };
+    let s = samples(300, 250, 3, false);
+    let c = GopCache::new(None);
+    c.frame(&s, 0).expect("frame");
+    mixed(&s, &c, 1..40);
+    assert_eq!(s.resets.load(Ordering::Relaxed), 1, "one decoder, one seek");
+    // When the export decodes first, the first monitor request makes the decoder a monitor gets,
+    // which is how the cache learns it is an exact one. Nothing is replaced after that.
+    let s = samples(300, 250, 3, false);
+    let c = GopCache::new(None);
+    mixed(&s, &c, 0..3);
+    let learned = s.resets.load(Ordering::Relaxed);
+    mixed(&s, &c, 3..40);
+    assert_eq!(s.resets.load(Ordering::Relaxed), learned, "the decoder stays once a monitor has asked");
+}
+
+#[test]
+fn exact_requests_beside_playback_of_the_same_intra_source_stay_exact() {
+    // Intra pictures decode off the cache's lock, each request on a decoder of its own, so
+    // playback makes decoders with a tolerance and caches their pictures while an export of the
+    // same source decodes.
+    let s = TwoDecoders { samples: samples(64, 1, 0, true), exact: true };
+    let c = GopCache::new(None);
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for t in 0..4usize {
+            let (s, c, start) = (&s, &c, &start);
+            scope.spawn(move || {
+                start.wait();
+                for k in 0..256usize {
+                    let i = (k * 7 + t * 16) % 64;
+                    if t % 2 == 0 {
+                        let f = exactly(|| c.frame(s, i as i64 * 1000)).expect("frame");
+                        assert!(!is_marked(&f) && index_of(&f) == i, "frame {i}");
+                    } else {
+                        assert_eq!(index_of(&c.frame(s, i as i64 * 1000).expect("frame")), i);
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_reader_with_no_exact_decoder_to_offer_refuses_exact_requests() {
+    for intra in [false, true] {
+        let s = TwoDecoders { samples: samples(300, 250, 0, intra), exact: false };
+        let c = GopCache::new(None);
+        assert!(is_marked(&c.frame(&s, 4_000).expect("frame")));
+        // refused, cached or not: a picture with a tolerance is never passed off as exact
+        assert!(exactly(|| c.frame(&s, 4_000)).is_err(), "intra {intra}");
+        assert!(exactly(|| c.frame(&s, 9_000)).is_err(), "intra {intra}");
+        // and playback is none the worse for it
+        let f = c.frame(&s, 5_000).expect("frame");
+        assert!(is_marked(&f) && index_of(&f) == 5, "intra {intra}");
+    }
+}
+
 #[test]
 fn draft_frames_are_served_to_draft_requests_only() {
     let s = samples(300, 250, 3, false);
@@ -364,6 +594,27 @@ fn draft_frames_are_served_to_draft_requests_only() {
     let s2 = samples(300, 250, 3, false);
     let c2 = GopCache::new(None);
     assert!((0..12).all(|i| !is_draft(&c2.frame(&s2, i * 1000).expect("frame"))));
+}
+
+#[test]
+fn cancelled_catch_up_does_not_wait_for_a_skipped_picture() {
+    // Cancel after reading disposable sample 5 but before the delayed decoder
+    // has output a frame. A scrub back to 5 must feed it, not wait for it.
+    let mut s = samples(300, 250, 4, false);
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    s.cancel_on_read = Some((5, flag.clone()));
+    let c = GopCache::new(None);
+    let r = filmcraft_media::cancel::with_cancel(&flag, || c.frame_late(&s, 41_000, Some(41_000)));
+    assert!(matches!(r, Err(CodecError::Cancelled)));
+    assert_eq!(s.decodes.load(Ordering::Relaxed), 3);
+    // Already submitted picture 4 is still in flight and can be retrieved
+    // without restarting. Picture 5 was not submitted and still needs a seek.
+    assert_eq!(index_of(&c.frame(&s, 4_000).expect("pending picture")), 4);
+    assert_eq!(s.resets.load(Ordering::Relaxed), 1);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), 3 + 4);
+    assert_eq!(index_of(&c.frame(&s, 5_000).expect("skipped picture")), 5);
+    assert_eq!(s.resets.load(Ordering::Relaxed), 2);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), 3 + 4 + 6 + 4);
 }
 
 #[test]
@@ -1043,6 +1294,42 @@ fn release_idle_empties_idle_caches_and_leaves_one_in_use_alone() {
 }
 
 #[test]
+fn frame_budget_clamping_logic() {
+    let (pool, per_cache) = clamp_frame_budgets(FRAME_BUDGET);
+    assert_eq!(pool, 1 << 30);
+    assert_eq!(per_cache, 384 << 20); // exactly 3/8 of 1 GiB, matching FRAME_CACHE_CEILING
+
+    let (small_pool, small_cache) = clamp_frame_budgets(100);
+    assert_eq!(small_pool, 256 << 20);
+    assert_eq!(small_cache, (256 << 20) * 3 / 8);
+
+    let (large_pool, large_cache) = clamp_frame_budgets(usize::MAX);
+    assert_eq!(large_pool, (4u64 << 30).min(usize::MAX as u64) as usize);
+    assert_eq!(large_cache, 384 << 20); // capped at FRAME_CACHE_CEILING (384 MiB)
+
+    // active_frame_budget returns a valid non-zero budget without modifying global state
+    assert!(active_frame_budget() >= 256 << 20);
+}
+
+#[test]
+fn pool_with_updated_budget_trims_at_new_budget_not_at_base() {
+    // Start with a large budget: 44 bytes held does NOT exceed it.
+    let pool = Arc::new(Pool::new(usize::MAX, Duration::ZERO, 1 << 30));
+    let (a, b) = (samples(300, 250, 0, false), samples(300, 250, 0, false));
+    let (ca, cb) = (GopCache::in_pool(None, pool.clone()), GopCache::in_pool(None, pool.clone()));
+
+    assert_eq!(index_of(&ca.frame(&a, 10_000).expect("frame")), 10);
+    assert_eq!(pool.bytes.load(Ordering::Relaxed), 44);
+
+    // Update pool's budget to 40 bytes (smaller than 44).
+    pool.budget_val.store(40, Ordering::Relaxed);
+
+    // Requesting frame on cb must trigger trim_frames and trim idle ca down to 40 bytes.
+    assert_eq!(index_of(&cb.frame(&b, 5_000).expect("frame")), 5);
+    assert_eq!(pool.bytes.load(Ordering::Relaxed), 40);
+}
+
+#[test]
 fn eviction_reaches_interior_frames_when_both_ends_are_protected() {
     // 1×1 RGBA pictures (4 bytes): the budget is the 64-frame playback reserve
     let mut c = GopCache::new(None);
@@ -1182,4 +1469,229 @@ fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let r = filmcraft_media::cancel::with_cancel(&flag, || random_access_at_or_before(&s, 0, |_| Some(true)));
     assert!(matches!(r, Err(CodecError::Cancelled)));
+}
+
+/// A decoder whose GPU frame cannot be downloaded and whose GPU or CPU decode omits sample 2.
+fn recovery_samples(omit_on_gpu: bool) -> impl VideoSamples {
+    // A device picture whose download fails, as after the GPU went away.
+    #[derive(Debug)]
+    struct Lost;
+    impl filmcraft_frame::Nv12Surface for Lost {
+        fn textures(&self) -> &dyn std::any::Any {
+            &()
+        }
+        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+            Err("device lost".into())
+        }
+    }
+    struct Resident {
+        decoder: Box<dyn VideoDecoder>,
+        omit_on_gpu: bool,
+    }
+    impl VideoDecoder for Resident {
+        fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+            let resident = filmcraft_frame::wants_resident_nv12();
+            let mut out = self.decoder.decode(sample, pts)?;
+            if resident == self.omit_on_gpu {
+                out.retain(|d| d.pts != 2000);
+            }
+            if resident {
+                for picture in &mut out {
+                    picture.frame.data = filmcraft_frame::PixelData::Nv12(Arc::new(Lost));
+                }
+            }
+            Ok(out)
+        }
+        fn flush(&mut self) -> Vec<DecodedFrame> {
+            self.decoder.flush()
+        }
+        fn reset(&mut self) {
+            self.decoder.reset()
+        }
+        fn name(&self) -> &str {
+            "resident"
+        }
+    }
+    struct Gpu(Samples, bool);
+    impl VideoSamples for Gpu {
+        fn count(&self) -> usize {
+            self.0.count()
+        }
+        fn pts(&self, i: usize) -> i64 {
+            self.0.pts(i)
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            self.0.sync_before(i)
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            self.0.sample_at(t)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            self.0.read(i)
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            Ok(Box::new(Resident { decoder: self.0.make_decoder()?, omit_on_gpu: self.1 }))
+        }
+    }
+    Gpu(samples(4, 4, 0, false), omit_on_gpu)
+}
+
+#[test]
+fn recovered_picture_is_not_cached_under_an_earlier_stand_in() {
+    let s = recovery_samples(true);
+    let c = GopCache::new(None);
+    let asked = filmcraft_frame::with_resident_nv12(true, || c.frame(&s, 2000)).expect("recovered frame");
+    assert_eq!(index_of(&asked), 2, "the CPU decode recovers the requested picture");
+    assert_eq!(index_of(&c.frame(&s, 1000).expect("frame 1")), 1, "frame 1 keeps its own picture");
+}
+
+#[test]
+fn a_nested_request_recovers_a_lost_device_picture_on_the_cpu() {
+    let s = recovery_samples(true);
+    let c = GopCache::new(None);
+    let i = s.sample_at(2000).unwrap();
+    let t = filmcraft_frame::with_resident_nv12(true, || c.private_frame(&s, i, s.pts(i), s.count())).expect("recovered frame");
+    assert_eq!(index_of(&t.frame), 2, "the CPU decode recovers the requested picture");
+}
+
+#[test]
+fn an_earlier_cpu_recovery_is_not_cached_as_the_exact_picture() {
+    let samples = recovery_samples(false);
+    let cache = GopCache::new(None);
+    let resident = || filmcraft_frame::with_resident_nv12(true, || cache.frame_late_unturned(&samples, 2000, None)).unwrap().0;
+    let original = resident();
+    assert!(matches!(original.data, filmcraft_frame::PixelData::Nv12(_)));
+
+    let recovered = cache.frame(&samples, 2000).unwrap();
+    assert_eq!(index_of(&recovered), 1, "CPU recovery may return the earlier picture");
+    assert!(Arc::ptr_eq(&resident(), &original), "the earlier picture must never replace the exact entry");
+}
+
+#[test]
+fn low_configured_budget_is_not_enlarged_by_large_frame_reserve() {
+    let mut c = GopCache::new(None);
+    let low_budget = 32 << 20;
+    c.budget = low_budget;
+    let eight_mib = 8 << 20;
+    assert!(c.cache_budget(eight_mib) <= low_budget);
+    assert_eq!(c.cache_budget(eight_mib), low_budget);
+}
+
+#[test]
+fn inherited_budget_tracks_global_updates_while_explicit_limit_is_preserved() {
+    let pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET));
+    pool.cache_budget_val.store(64 << 20, Ordering::Relaxed);
+    let inherited = GopCache::in_pool(None, pool.clone());
+    let mut explicit = GopCache::in_pool(None, pool.clone());
+    explicit.budget = 32 << 20;
+
+    // Increase pool's per-cache budget: inherited cache tracks it (up to FRAME_CACHE_CEILING), explicit stays at 32 MiB.
+    pool.cache_budget_val.store(128 << 20, Ordering::Relaxed);
+    assert_eq!(inherited.cache_budget(4 << 20), 128 << 20);
+    assert_eq!(explicit.cache_budget(4 << 20), 32 << 20);
+
+    // Above FRAME_CACHE_CEILING: inherited cache is still capped at FRAME_CACHE_CEILING.
+    pool.cache_budget_val.store(FRAME_CACHE_CEILING * 2, Ordering::Relaxed);
+    assert_eq!(inherited.cache_budget(4 << 20), FRAME_CACHE_CEILING);
+    assert_eq!(explicit.cache_budget(4 << 20), 32 << 20);
+}
+
+#[test]
+#[ignore = "allocates ~2.1 GiB of 4K RGBA8 frames to benchmark 1.0 / 1.5 / 2.5 GiB pool tiers"]
+fn bench_4k_multi_clip_scrub_across_ram_tiers() {
+    struct FourKSamples {
+        gop: usize,
+        resets: Arc<AtomicUsize>,
+        decodes: Arc<AtomicUsize>,
+    }
+    struct FourKDec {
+        resets: Arc<AtomicUsize>,
+        decodes: Arc<AtomicUsize>,
+    }
+    impl VideoDecoder for FourKDec {
+        fn decode(&mut self, _sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+            self.decodes.fetch_add(1, Ordering::Relaxed);
+            // 3840x2160 RGBA8 frame = 33,177,600 bytes (~31.64 MiB), non-zero to fault physical pages
+            let frame = VideoFrame::rgba8(3840, 2160, vec![16u8; 3840 * 2160 * 4]);
+            Ok(vec![DecodedFrame { pts, frame, draft: false }])
+        }
+        fn flush(&mut self) -> Vec<DecodedFrame> {
+            Vec::new()
+        }
+        fn reset(&mut self) {
+            self.resets.fetch_add(1, Ordering::Relaxed);
+        }
+        fn name(&self) -> &str {
+            "4k-test"
+        }
+    }
+    impl VideoSamples for FourKSamples {
+        fn count(&self) -> usize {
+            self.gop
+        }
+        fn pts(&self, i: usize) -> i64 {
+            i as i64 * 1000
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            i / self.gop * self.gop
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            let i = (t / 1000) as usize;
+            (i < self.gop).then_some(i)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            Ok(vec![i as u8])
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            Ok(Box::new(FourKDec { resets: self.resets.clone(), decodes: self.decodes.clone() }))
+        }
+    }
+
+    for (label, budget) in [("1.0 GiB (main / <16 GiB)", 1024 << 20), ("1.5 GiB (16 GiB tier)", 1536 << 20), ("2.5 GiB (32 GiB tier)", 2560 << 20)] {
+        let pool = Arc::new(Pool::new(HARD_DECODERS, Duration::ZERO, budget));
+        let clips = 6usize;
+        let gop = 11usize; // 11 * 31.64 MiB = 348.05 MiB per clip (within 384 MiB ceiling)
+        let s: Vec<FourKSamples> = (0..clips).map(|_| FourKSamples { gop, resets: Default::default(), decodes: Default::default() }).collect();
+        let c: Vec<GopCache> = (0..clips).map(|_| GopCache::in_pool(None, pool.clone())).collect();
+
+        let before = gop_stats();
+        let t0 = Instant::now();
+        // Forward scrub across 6 clips (end of each 11-frame GOP)
+        for k in 0..clips {
+            let _ = c[k].frame(&s[k], 10_000).expect("forward frame");
+        }
+        let t_fwd = t0.elapsed();
+        let t1 = Instant::now();
+        // Scrub back one frame earlier on each clip (most recently visited back to earliest)
+        for k in (0..clips).rev() {
+            let _ = c[k].frame(&s[k], 9_000).expect("reverse scrub frame");
+        }
+        let t_rev = t1.elapsed();
+        let delta = gop_stats() - before;
+        let total_resets: usize = s.iter().map(|x| x.resets.load(Ordering::Relaxed)).sum();
+        let total_decodes: usize = s.iter().map(|x| x.decodes.load(Ordering::Relaxed)).sum();
+        let resident_mib = pool.bytes.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
+        println!(
+            "{label}: hits={} misses={} seeks={} decoded={total_decodes} resets={total_resets} evicted={} resident={resident_mib:.1} MiB fwd_ms={:.1} rev_scrub_ms={:.1}",
+            delta.hits,
+            delta.misses,
+            delta.seeks,
+            delta.evicted,
+            t_fwd.as_secs_f64() * 1e3,
+            t_rev.as_secs_f64() * 1e3,
+        );
+        match budget {
+            b if b == 1024 << 20 => {
+                assert_eq!((delta.hits, delta.misses, total_resets, total_decodes, delta.evicted), (3, 9, 9, 96, 64));
+            }
+            b if b == 1536 << 20 => {
+                assert_eq!((delta.hits, delta.misses, total_resets, total_decodes, delta.evicted), (5, 7, 7, 76, 28));
+            }
+            b if b == 2560 << 20 => {
+                assert_eq!((delta.hits, delta.misses, total_resets, total_decodes, delta.evicted), (6, 6, 6, 66, 0));
+            }
+            _ => {}
+        }
+        drop(c);
+    }
 }

@@ -1,315 +1,93 @@
-use super::canvas::{anchor_screen, screen_scale, sp, unscale};
-use super::text_edit::text_of;
-use super::{ClipId, LayerContent, LayerView, Pos2, Value, json};
+use super::canvas::unscale;
+use super::text_of;
+use super::{LayerContent, LayerView, Value, Vec2, json};
+use craft::behavior::geometry::BoxState;
+use craft::behavior::kurbo::Point;
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum DragKind {
-    Move,
-    /// Handle `n` of the layer's box (see [`handle_points`] and `HandleDrag`).
-    Handle(usize),
-    /// The layer's anchor point: it moves, the layer stays where it is.
-    Anchor,
-    /// Corner-radius handle `n` of a rectangle (see [`corner_handles`]).
-    Corner(usize),
-    NewShape,
-    /// The Type tool dragging out the box of a new paragraph-text layer.
-    NewTextBox,
-    TextSelect,
-}
+/// The `graphics.set` properties that turn the layer's box `before` into `after`, both in the
+/// units `v.to_screen` maps the layer to, as Premiere Pro edits a graphic layer through its box:
+///
+/// - the anchor point moved alone: the anchor and the Position move together, so the layer stays;
+/// - the box moved: the Position follows;
+/// - point text scales (Scale and Scale Width), the anchor point staying where the box puts it;
+/// - a paragraph-text box is resized (its text re-wraps at the same size): its top-left corner is
+///   the layer's origin, so when it moves the anchor point is renumbered to stay on the same spot;
+///   a box without a height gets one only when a drag changes its height;
+/// - a shape's Size follows the box (Scale untouched), the anchor point renumbered so that it and
+///   the Position stay where they are;
+/// - a path, and any other layer, stretches: Scale and Scale Width, with the Position moved to keep
+///   the anchor point where the box puts it.
+///
+/// No rotation or skew: the box keeps the layer's axes, so in the layer's pixels both boxes are
+/// rectangles from corner 0 to corner 2.
+pub(super) fn props_for(v: &LayerView, before: &BoxState, after: &BoxState) -> Value {
+    let Some(inverse) = v.to_screen.inverse() else { return json!({}) };
+    let local = |p: Point| inverse.apply(Vec2::new(p.x, p.y));
+    let tr = &v.spec.transform;
+    // a move on the view's units, in the graphic canvas's units
+    let on_canvas = |from: Vec2, to: Vec2| unscale(&v.canvas_to_screen, egui::vec2((to.x - from.x) as f32, (to.y - from.y) as f32));
+    if before.quad == after.quad {
+        let (from, to) = (local(before.pivot), local(after.pivot));
+        let delta = on_canvas(Vec2::new(before.pivot.x, before.pivot.y), Vec2::new(after.pivot.x, after.pivot.y));
+        return json!({
+            "anchor": [tr.anchor.x + to.x - from.x, tr.anchor.y + to.y - from.y],
+            "position": [tr.position.x + delta.x, tr.position.y + delta.y],
+        });
+    }
+    let (o0, o2, n0, n2) = (local(before.quad[0]), local(before.quad[2]), local(after.quad[0]), local(after.quad[2]));
+    let (width, height, new_width, new_height) = (o2.x - o0.x, o2.y - o0.y, n2.x - n0.x, n2.y - n0.y);
+    let ratio = |a: f64, b: f64| if b.abs() > f64::EPSILON { a / b } else { 1.0 };
+    let (fx, fy) = (ratio(new_width, width), ratio(new_height, height));
+    // where the change takes the anchor point, and the Position that keeps it there
+    let anchor = Vec2::new(tr.anchor.x, tr.anchor.y);
+    let carried = Vec2::new(n0.x + (anchor.x - o0.x) * fx, n0.y + (anchor.y - o0.y) * fy);
+    // an anchor the box keeps in place moves by the rounding of the screen's f32 corners only
+    let kept = (carried.x - anchor.x).abs() < 1e-3 && (carried.y - anchor.y).abs() < 1e-3;
+    let delta = if kept { Vec2::new(0.0, 0.0) } else { on_canvas(v.to_screen.apply(anchor), v.to_screen.apply(carried)) };
+    let position = json!([tr.position.x + delta.x, tr.position.y + delta.y]);
+    if (fx - 1.0).abs() < 1e-9 && (fy - 1.0).abs() < 1e-9 {
+        return json!({"position": position});
+    }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct DragState {
-    pub(super) kind: DragKind,
-    pub(super) clip: ClipId,
-    pub(super) layer: usize,
-    pub(super) start: Pos2,
-}
-
-/// The eight handles of a layer's box `quad` (TL, TR, BR, BL): the corners (0–3), then the middles
-/// of the top, right, bottom and left edges (4–7).
-pub(crate) fn handle_points(quad: &[Pos2; 4]) -> [Pos2; 8] {
-    let mid = |i: usize| quad[i] + (quad[(i + 1) % 4] - quad[i]) * 0.5;
-    [quad[0], quad[1], quad[2], quad[3], mid(0), mid(1), mid(2), mid(3)]
-}
-
-/// Resize cursor for a selected graphics-box handle, following the handle's screen-space axis.
-pub(super) fn resize_handle_cursor(v: &LayerView, at: Pos2) -> Option<egui::CursorIcon> {
-    let quad = v.quad();
-    let centre = quad[0] + (quad[2] - quad[0]) * 0.5;
-    handle_points(&quad).into_iter().find(|point| (*point - at).length() <= 7.0).map(|point| crate::panels::transform_handles::resize_cursor(point - centre))
-}
-
-/// Dragging handle `n` of `quad` from `start` to `cur`: the box grows towards the pointer while
-/// the opposite corner / edge stays put. A corner scales each axis by the pointer's travel along
-/// it (both alike with `keep_ratio`, Shift); an edge scales only its own.
-pub(super) struct HandleScale {
-    /// The handle opposite the dragged one, which does not move.
-    pin: Pos2,
-    /// Unit vectors along the box's width and height on screen.
-    ux: egui::Vec2,
-    uy: egui::Vec2,
-    fx: f32,
-    fy: f32,
-    /// Width and height scale apart (an edge, or a corner without Shift).
-    apart: bool,
-}
-
-impl HandleScale {
-    fn new(quad: &[Pos2; 4], n: usize, start: Pos2, cur: Pos2, keep_ratio: bool) -> Self {
-        let pts = handle_points(quad);
-        let n = n.min(7);
-        let pin = if n < 4 { pts[(n + 2) % 4] } else { pts[4 + (n - 4 + 2) % 4] };
-        let (ux, uy) = ((quad[1] - quad[0]).normalized(), (quad[3] - quad[0]).normalized());
-        // the factor along `dir`: how far the pointer is from the pinned side, relative to the start
-        let along = |dir: egui::Vec2| {
-            let from = (start - pin).dot(dir);
-            if from.abs() < 1.0 { 1.0 } else { ((cur - pin).dot(dir) / from).max(0.01) }
-        };
-        let (fx, fy) = match n {
-            0..=3 if keep_ratio => {
-                let f = along((start - pin).normalized());
-                (f, f)
+    if let Some(text) = text_of(&v.spec) {
+        if !is_paragraph(text) {
+            let mut props = json!({"scale": tr.scale.y * 100.0 * fy, "scale_width": tr.scale.x * 100.0 * fx, "position": position});
+            if (fx - fy).abs() > 1e-6 {
+                props["uniform_scale"] = json!(false);
             }
-            0..=3 => (along(ux), along(uy)),
-            4 | 6 => (1.0, along(uy)),
-            _ => (along(ux), 1.0),
-        };
-        Self { pin, ux, uy, fx, fy, apart: n >= 4 || !keep_ratio }
-    }
-
-    /// Where a screen point of the layer ends up.
-    fn apply(&self, p: Pos2) -> Pos2 {
-        let w = p - self.pin;
-        self.pin + self.ux * (w.dot(self.ux) * self.fx) + self.uy * (w.dot(self.uy) * self.fy)
-    }
-}
-
-/// A handle closer than this (in points) to the anchor point scales point text as if it were this
-/// much further away, so that a handle on the anchor does not scale without bound. Measured in
-/// Premiere Pro 26 with the Program monitor at Fit.
-const NEAR_ANCHOR: f32 = 60.0;
-
-/// Box `from` (`[x0, y0, x1, y1]`) with handle `n` moved by (`dx`, `dy`): that side or corner
-/// follows, the opposite one stays, and the box keeps at least `min` across instead of flipping.
-fn drag_sides(from: [f32; 4], n: usize, dx: f32, dy: f32, min: f32) -> [f32; 4] {
-    let [mut x0, mut y0, mut x1, mut y1] = from;
-    if matches!(n, 0 | 3 | 7) {
-        x0 = (x0 + dx).min(x1 - min);
-    }
-    if matches!(n, 1 | 2 | 5) {
-        x1 = (x1 + dx).max(x0 + min);
-    }
-    if matches!(n, 0 | 1 | 4) {
-        y0 = (y0 + dy).min(y1 - min);
-    }
-    if matches!(n, 2 | 3 | 6) {
-        y1 = (y1 + dy).max(y0 + min);
-    }
-    [x0, y0, x1, y1]
-}
-
-/// What dragging handle `n` of a layer from `start` to `cur` does, as Premiere Pro does it: point
-/// text scales about its anchor point, a paragraph-text box is resized (its text re-wraps at the
-/// same size), a shape's Size follows the handle (Scale untouched), and a path stretches away from
-/// its opposite side.
-pub(super) enum HandleDrag {
-    Stretch(HandleScale),
-    /// Scale both axes by `f` about the anchor point, which is at `anchor` on screen.
-    Scale {
-        anchor: Pos2,
-        f: f32,
-    },
-    /// The text box becomes `rect` (`[x0, y0, x1, y1]` in the layer's pixels; it was `from`).
-    /// `tall`: the drag sets the box's height too.
-    Resize {
-        rect: [f32; 4],
-        from: [f32; 4],
-        tall: bool,
-    },
-    /// The shape's box becomes `rect` (in the layer's pixels; it was `from`, with Size `size`).
-    Size {
-        rect: [f32; 4],
-        from: [f32; 4],
-        size: (f32, f32),
-    },
-}
-
-impl HandleDrag {
-    pub(super) fn new(v: &LayerView, n: usize, start: Pos2, cur: Pos2, keep_ratio: bool) -> Self {
-        let n = n.min(7);
-        let quad = v.quad();
-        let (dx, dy) = match (v.to_local(start), v.to_local(cur)) {
-            (Some(a), Some(b)) => (b.0 - a.0, b.1 - a.1),
-            _ => (0.0, 0.0),
-        };
-        let Some(t) = text_of(&v.spec) else {
-            let LayerContent::Shape(s) = &v.spec.content else { return Self::Stretch(HandleScale::new(&quad, n, start, cur, keep_ratio)) };
-            // a path is its points, so it stretches; the other shapes are drawn from their Size
-            if s.shape == 3 {
-                return Self::Stretch(HandleScale::new(&quad, n, start, cur, keep_ratio));
-            }
-            let from = v.local;
-            let mut rect = drag_sides(from, n, dx, dy, 1.0);
-            let (w, h) = (from[2] - from[0], from[3] - from[1]);
-            if keep_ratio && n < 4 && w > 0.0 && h > 0.0 {
-                // Shift: the side that moved further sets the scale of both; the opposite corner stays
-                let (fw, fh) = ((rect[2] - rect[0]) / w, (rect[3] - rect[1]) / h);
-                let f = if (fw - 1.0).abs() >= (fh - 1.0).abs() { fw } else { fh };
-                let f = f.max(1.0 / w).max(1.0 / h);
-                if matches!(n, 0 | 3) {
-                    rect[0] = rect[2] - w * f;
-                } else {
-                    rect[2] = rect[0] + w * f;
-                }
-                if matches!(n, 0 | 1) {
-                    rect[1] = rect[3] - h * f;
-                } else {
-                    rect[3] = rect[1] + h * f;
-                }
-            }
-            return Self::Size { rect, from, size: s.size };
-        };
-        if is_paragraph(t) {
-            // a box without a height is as tall as its text
-            let from = if t.box_height > 0.0 { [0.0, 0.0, t.box_width, t.box_height] } else { [0.0, v.local[1], t.box_width, v.local[3]] };
-            let rect = drag_sides(from, n, dx, dy, (t.size * 0.5).max(1.0));
-            return Self::Resize { rect, from, tall: t.box_height > 0.0 || !matches!(n, 5 | 7) };
+            return props;
         }
-        // Every handle scales both axes alike. Only the pointer's travel along one side of the box
-        // counts: along its width for the two side handles, along its height for all the others.
-        let anchor = anchor_screen(v);
-        let axis = if matches!(n, 5 | 7) { (quad[1] - quad[0]).normalized() } else { (quad[3] - quad[0]).normalized() };
-        let handle = handle_points(&quad)[n];
-        let from = (handle - anchor).dot(axis);
-        // Away from the anchor grows. A handle sitting on the anchor counts as just inside the box
-        // (where a letter's side bearing puts it in Premiere), so dragging it into the box grows.
-        let centre = quad[0] + (quad[2] - quad[0]) * 0.5;
-        let away = if from.abs() > 0.5 {
-            from.signum()
-        } else if (centre - handle).dot(axis) < 0.0 {
-            -1.0
-        } else {
-            1.0
-        };
-        let reach = from.abs() + if from.abs() < NEAR_ANCHOR { NEAR_ANCHOR } else { 0.0 };
-        let f = 1.0 + (cur - start).dot(axis) * away / reach;
-        Self::Scale { anchor, f: if f.is_finite() { f.max(0.01) } else { 1.0 } }
+        let mut props = json!({
+            "box_width": f64::from(text.box_width) + new_width - width,
+            "anchor": [tr.anchor.x - (n0.x - o0.x), tr.anchor.y - (n0.y - o0.y)],
+        });
+        if text.box_height > 0.0 {
+            props["box_height"] = json!(f64::from(text.box_height) + new_height - height);
+        } else if (new_height - height).abs() > 1e-4 {
+            props["box_height"] = json!(new_height);
+        }
+        return props;
     }
 
-    /// The layer's box on screen as the drag leaves it.
-    pub(super) fn quad(&self, v: &LayerView) -> [Pos2; 4] {
-        match self {
-            Self::Stretch(h) => v.quad().map(|q| h.apply(q)),
-            Self::Scale { anchor, f } => v.quad().map(|q| *anchor + (q - *anchor) * *f),
-            Self::Resize { rect: b, .. } | Self::Size { rect: b, .. } => {
-                [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])].map(|(x, y)| sp(&v.to_screen, x, y))
-            }
-        }
+    if let LayerContent::Shape(shape) = &v.spec.content
+        && shape.shape != 3
+    {
+        // the shape is drawn from its Size about the layer's origin, which moves to `origin`
+        let origin = (n0.x - o0.x * fx, n0.y - o0.y * fy);
+        return json!({
+            "size": [f64::from(shape.size.0) * fx, f64::from(shape.size.1) * fy],
+            "anchor": [tr.anchor.x - origin.0, tr.anchor.y - origin.1],
+        });
     }
 
-    /// The `graphics.set` properties that carry out the drag.
-    pub(super) fn props(&self, v: &LayerView) -> Value {
-        let tr = &v.spec.transform;
-        match self {
-            Self::Stretch(h) => {
-                // the layer scales about its anchor, so it also moves to keep the pinned side still
-                let a = anchor_screen(v);
-                let delta = unscale(&v.canvas_to_screen, h.apply(a) - a);
-                let mut props = json!({
-                    "scale": tr.scale.y * 100.0 * h.fy as f64,
-                    "scale_width": tr.scale.x * 100.0 * h.fx as f64,
-                    "position": [tr.position.x + delta.x, tr.position.y + delta.y],
-                });
-                if h.apart {
-                    props["uniform_scale"] = json!(false);
-                }
-                props
-            }
-            Self::Scale { f, .. } => json!({"scale": tr.scale.y * 100.0 * *f as f64, "scale_width": tr.scale.x * 100.0 * *f as f64}),
-            Self::Resize { rect, from, tall } => {
-                // the box's top-left corner is the layer's origin: when it moves, the anchor point
-                // is renumbered so that it (and the position) stay on the same spot
-                let mut props = json!({
-                    "box_width": rect[2] - rect[0],
-                    "anchor": [tr.anchor.x - (rect[0] - from[0]) as f64, tr.anchor.y - (rect[1] - from[1]) as f64],
-                });
-                if *tall {
-                    props["box_height"] = json!(rect[3] - rect[1]);
-                }
-                props
-            }
-            Self::Size { rect, from, size } => {
-                // The box scales with Size about the layer's origin, so the origin moves to `o` (in
-                // the old layer pixels) to put the box at `rect`. The anchor point is renumbered so
-                // that it, the Position and the side that was not dragged stay where they are.
-                let f = |a: f32, b: f32| if b > 0.0 { a / b } else { 1.0 };
-                let (fx, fy) = (f(rect[2] - rect[0], from[2] - from[0]), f(rect[3] - rect[1], from[3] - from[1]));
-                let o = (rect[0] - from[0] * fx, rect[1] - from[1] * fy);
-                json!({
-                    "size": [size.0 * fx, size.1 * fy],
-                    "anchor": [tr.anchor.x - o.0 as f64, tr.anchor.y - o.1 as f64],
-                })
-            }
-        }
+    let mut props = json!({"scale": tr.scale.y * 100.0 * fy, "scale_width": tr.scale.x * 100.0 * fx, "position": position});
+    if (fx - fy).abs() > 1e-6 {
+        props["uniform_scale"] = json!(false);
     }
+    props
 }
 
 /// Paragraph text: wrapped in a box (vertical text never is).
 pub(super) fn is_paragraph(t: &filmcraft_project::graphic::TextProps) -> bool {
     t.box_width > 0.0 && !t.vertical
-}
-
-/// Corner-radius handles sit at least this far (in points) inside a rectangle's corners, and show
-/// only on a rectangle at least four times as wide and tall on screen.
-const CORNER_INSET: f32 = 12.0;
-
-/// A rectangle layer's corner radius as it is drawn (at most half its shorter side) and its four
-/// corner-radius handles on screen (TL, TR, BR, BL); `None` for other layers and for a rectangle
-/// too small on screen to hold them.
-pub(super) fn corner_handles(v: &LayerView) -> Option<(f32, [Pos2; 4])> {
-    let LayerContent::Shape(s) = &v.spec.content else { return None };
-    let q = v.quad();
-    if s.shape != 0 || (q[1] - q[0]).length() < 4.0 * CORNER_INSET || (q[3] - q[0]).length() < 4.0 * CORNER_INSET {
-        return None;
-    }
-    let r = s.corner_radius.min(s.size.0 / 2.0).min(s.size.1 / 2.0).max(0.0);
-    Some((r, corner_points(v, r)))
-}
-
-/// Where the corner-radius handles of rectangle `v` sit for radius `r`: on each corner's diagonal,
-/// where the rounded corner's arc is centred, but at least [`CORNER_INSET`] points in.
-pub(super) fn corner_points(v: &LayerView, r: f32) -> [Pos2; 4] {
-    let b = v.local;
-    let d = r.max(CORNER_INSET / screen_scale(&v.to_screen).max(1e-6)).min((b[2] - b[0]) / 2.0).min((b[3] - b[1]) / 2.0);
-    [(b[0] + d, b[1] + d), (b[2] - d, b[1] + d), (b[2] - d, b[3] - d), (b[0] + d, b[3] - d)].map(|(x, y)| sp(&v.to_screen, x, y))
-}
-
-/// The corner radius after dragging handle `n` of rectangle `v` (radius `r0`) from `start` to
-/// `cur`: the pointer's travel into the shape along the corner's diagonal, up to half the shorter
-/// side.
-pub(super) fn corner_drag(v: &LayerView, r0: f32, n: usize, start: Pos2, cur: Pos2) -> f32 {
-    let (Some(a), Some(b)) = (v.to_local(start), v.to_local(cur)) else { return r0 };
-    let (sx, sy) = match n {
-        0 => (1.0, 1.0),
-        1 => (-1.0, 1.0),
-        2 => (-1.0, -1.0),
-        _ => (1.0, -1.0),
-    };
-    let inward = ((b.0 - a.0) * sx + (b.1 - a.1) * sy) / 2.0;
-    let half = ((v.local[2] - v.local[0]).min(v.local[3] - v.local[1]) / 2.0).max(0.0);
-    (r0 + inward).clamp(0.0, half)
-}
-
-/// The outline of rectangle `v` with corner radius `r`, on screen.
-pub(super) fn round_rect_outline(v: &LayerView, r: f32) -> Vec<Pos2> {
-    let b = v.local;
-    let mut pts = Vec::new();
-    // each corner's arc, clockwise from the top-right
-    for (cx, cy, from) in [(b[2] - r, b[1] + r, -90.0_f32), (b[2] - r, b[3] - r, 0.0), (b[0] + r, b[3] - r, 90.0), (b[0] + r, b[1] + r, 180.0)] {
-        for i in 0..=8 {
-            let a = (from + 90.0 * i as f32 / 8.0).to_radians();
-            pts.push(sp(&v.to_screen, cx + r * a.cos(), cy + r * a.sin()));
-        }
-    }
-    pts
 }

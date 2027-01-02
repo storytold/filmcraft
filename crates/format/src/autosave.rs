@@ -134,15 +134,24 @@ pub fn list_auto_saves(dir: &Path, name: &str) -> Vec<PathBuf> {
 }
 
 /// Delete the oldest auto-saves of `name` so at most `max` remain. Returns the deleted paths.
+/// A file that cannot be deleted is logged and skipped, so one stuck file does not stop rotation.
 pub fn rotate(dir: &Path, name: &str, max: usize) -> io::Result<Vec<PathBuf>> {
+    Ok(rotate_keeping(dir, name, max, None))
+}
+
+/// [`rotate`], never deleting `keep`: the auto-save just written stays even when its time sorts
+/// before the files already on disk (the clock went backwards).
+fn rotate_keeping(dir: &Path, name: &str, max: usize, keep: Option<&Path>) -> Vec<PathBuf> {
     let all = list_auto_saves(dir, name);
     let n = all.len().saturating_sub(max.max(1));
     let mut gone = Vec::new();
-    for p in all.into_iter().take(n) {
-        fs::remove_file(&p)?;
-        gone.push(p);
+    for p in all.into_iter().filter(|p| Some(p.as_path()) != keep).take(n) {
+        match fs::remove_file(&p) {
+            Ok(()) => gone.push(p),
+            Err(e) => log::warn!("auto-save rotation: cannot delete {}: {e}", p.display()),
+        }
     }
-    Ok(gone)
+    gone
 }
 
 /// Write one auto-save (atomically) into `dir` and rotate. Returns the new file.
@@ -182,7 +191,7 @@ pub fn write_auto_save(dir: &Path, name: &str, unix: i64, offset_secs: i32, data
             Err(e) => return Err(e),
         }
     }
-    rotate(dir, name, max)?;
+    rotate_keeping(dir, name, max, Some(&path));
     Ok(path)
 }
 
@@ -333,6 +342,40 @@ mod tests {
         rotate(&d, "Cut", 2).unwrap();
         assert_eq!(list_auto_saves(&d, "Cut").len(), 2);
         assert_eq!(list_auto_saves(&d, "Cut-Two").len(), 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_save_older_than_the_files_on_disk_is_not_rotated_away() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("filmcraft-rotate-clock-back-{}-{nonce}", std::process::id()));
+        // Saves stamped by a clock that ran fast, then the clock is corrected backwards.
+        for unix in [2000, 2001, 2002] {
+            write_auto_save(&d, "Cut", unix, 0, b"future", 3).unwrap();
+        }
+        let now = write_auto_save(&d, "Cut", 1000, 0, b"now", 3).unwrap();
+        assert!(now.exists(), "the auto-save just written was rotated away");
+        assert_eq!(fs::read(&now).unwrap(), b"now");
+        assert_eq!(list_auto_saves(&d, "Cut").len(), 3);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_undeletable_old_auto_save_does_not_fail_the_save_or_stop_rotation() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("filmcraft-rotate-undeletable-{}-{nonce}", std::process::id()));
+        // The oldest entry cannot be removed with `remove_file` (a non-empty directory stands in
+        // for a locked or read-only file).
+        let stuck = d.join(auto_save_name("Cut", 1000, 0));
+        fs::create_dir_all(&stuck).unwrap();
+        fs::write(stuck.join("x"), b"x").unwrap();
+        let mut saves = Vec::new();
+        for unix in [2000, 2001, 2002] {
+            saves.push(write_auto_save(&d, "Cut", unix, 0, b"{}", 1).expect("a written auto-save reported failure"));
+        }
+        assert!(saves[2].exists());
+        assert!(!saves[0].exists() && !saves[1].exists(), "rotation stopped at the undeletable file");
+        assert!(stuck.exists());
         fs::remove_dir_all(&d).unwrap();
     }
 }

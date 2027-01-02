@@ -10,8 +10,9 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-craft-jsonrpc = { workspace = true }
-craft-control-protocol = { workspace = true }
+# The open window through the ArtCraft Launcher's switch (`control-agents`: the connection file, the switch and the
+# shared live client) and the control channel's challenge handshake (`automation`).
+craft = { workspace = true, features = ["automation", "jsonrpc-async-lines", "control-protocol", "control-agents"] }
 filmcraft-engine = { workspace = true }
 filmcraft-time = { workspace = true }
 serde = { workspace = true }

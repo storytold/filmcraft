@@ -47,7 +47,7 @@ struct Pending {
 }
 
 /// H.264 front end of a stateless hardware decoder (see the module docs).
-pub struct Front<A: Accel> {
+pub(crate) struct Front<A: Accel> {
     accel: A,
     length_size: usize,
     /// Coded size (macroblocks) the surfaces were made for.
@@ -101,6 +101,7 @@ impl<A: Accel> Front<A> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn accel(&self) -> &A {
         &self.accel
     }

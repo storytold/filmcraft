@@ -20,6 +20,13 @@ fn decade_reads_as_plural_year() {
 }
 
 #[test]
+fn a_decade_written_with_an_apostrophe_reads_the_same() {
+    assert_eq!(spoken("the 1990's"), spoken("the 1990s"));
+    assert_eq!(spoken("the 1980’s."), spoken("the 1980s."));
+    assert!(!spoken("the 1990'sx").contains("nineties"));
+}
+
+#[test]
 fn only_round_years_followed_by_a_lone_s_are_decades() {
     assert_ne!(spoken("the 1995s"), "the nineteen ninety fives");
     assert!(!spoken("the 1990sx").contains("nineties"));

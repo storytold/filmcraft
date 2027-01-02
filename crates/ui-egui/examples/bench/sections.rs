@@ -33,6 +33,17 @@ fn gpu_export_frame_renderer_factory() -> Option<Box<dyn filmcraft_export::Frame
         fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
             self.0.caps()
         }
+
+        fn render_rgba8(
+            &mut self,
+            project: &filmcraft_project::Project,
+            seq: ItemId,
+            t: Tick,
+            opts: filmcraft_render::RenderOptions,
+            sources: &dyn filmcraft_render::SourceProvider,
+        ) -> Option<(usize, usize, Vec<u8>)> {
+            self.0.render_rgba8(project, seq, t, opts, sources)
+        }
     }
     filmcraft_gpu::ExportRenderer::new().map(|r| Box::new(R(r)) as Box<dyn filmcraft_export::FrameRenderer>)
 }
@@ -264,6 +275,7 @@ pub fn scrub(o: &Opts) -> Vec<Value> {
             let positions = (seeks + drags) as f64;
             let row = json!({
                 "scenario": scenario,
+                "direction_probes": r.detail,
                 "seek_p50_ms": pct(&r.seek_ms, 0.5), "seek_p95_ms": pct(&r.seek_ms, 0.95), "seek_max_ms": pct(&r.seek_ms, 1.0),
                 "settle_p50_ms": pct(&r.settle_ms, 0.5), "settle_p95_ms": pct(&r.settle_ms, 0.95),
                 "drag_shown_pct": 100.0 * r.drag_shown as f64 / r.drag_steps.max(1) as f64,
@@ -282,6 +294,18 @@ pub fn scrub(o: &Opts) -> Vec<Value> {
 /// A sequence of 20 tracks (12 video, 8 audio) × 50 clips = 1000 clips of the small clip fixture,
 /// 1–3 s each with small gaps, varied source in-points. Returns the sequence and its clip count.
 pub fn big_sequence(s: &mut Session, item: ItemId, name: &str, seed: u64) -> (ItemId, usize) {
+    timeline_sequence(s, item, name, seed, false)
+}
+
+fn timeline_sequence(s: &mut Session, item: ItemId, name: &str, seed: u64, everyday: bool) -> (ItemId, usize) {
+    let dense = name == "Timeline" && std::env::var("FILMCRAFT_BENCH_DENSE").as_deref() == Ok("1");
+    let (video, audio, per_track, source_size) = if dense {
+        (12, 8, 500, (640, 360))
+    } else if everyday {
+        (5, 3, 25, (1920, 1080))
+    } else {
+        (12, 8, 50, (640, 360))
+    };
     let rate = FrameRate::FPS_23_976;
     let src_frames = rate.frame_at(Tick::from_seconds_f64(19.0));
     let mut rng = seed | 1;
@@ -293,30 +317,36 @@ pub fn big_sequence(s: &mut Session, item: ItemId, name: &str, seed: u64) -> (It
     };
     s.edit("bench sequence", |p: &mut Project, st| {
         let settings = SequenceSettings { width: 1920, height: 1080, frame_rate: rate, ..SequenceSettings::default() };
-        let seq = p.new_sequence(name, settings, 12, 8, None);
+        let seq = p.new_sequence(name, settings, video, audio, None);
         let mut clips = 0;
-        for t in 0..20 {
-            let kind = if t < 12 { TrackKind::Video } else { TrackKind::Audio };
+        for t in 0..video + audio {
+            let kind = if t < video { TrackKind::Video } else { TrackKind::Audio };
             let mut at = (next() % 24) as i64;
             let mut items = Vec::new();
-            for _ in 0..50 {
+            for _ in 0..per_track {
                 let len = 24 + (next() % 48) as i64;
                 let src_in = (next() % (src_frames - len) as u64) as i64;
                 let mut it =
                     p.make_track_item(item, kind, rate.tick_of(at), TimeRange::new(rate.tick_of(src_in), rate.tick_of(len)), rate).expect("track item");
                 // "auto" (NaN) Motion points resolve against the frame, as the edit commands do
                 for e in &mut it.effects {
-                    filmcraft_project::resolve_auto_points(e, (1920, 1080), (640, 360));
+                    filmcraft_project::resolve_auto_points(e, (1920, 1080), source_size);
+                }
+                if dense && kind == TrackKind::Audio {
+                    let level = it.effect_mut("volume").unwrap().param_mut("level").unwrap();
+                    for (dt, db) in [(0, -9.0), (len / 2, 0.0), (len - 1, -3.0)] {
+                        level.put_keyframe(rate.tick_of(src_in + dt), filmcraft_project::ParamValue::Float(db));
+                    }
                 }
                 items.push(it);
                 at += len + (next() % 12) as i64;
                 clips += 1;
             }
             let q = p.sequence_mut(seq).expect("seq");
-            if t < 12 {
+            if t < video {
                 q.video_tracks[t].items = items;
             } else {
-                q.audio_tracks[t - 12].items = items;
+                q.audio_tracks[t - video].items = items;
             }
         }
         st.active_sequence = Some(seq);
@@ -336,11 +366,55 @@ struct Ui {
 
 impl Ui {
     fn frame(&mut self) {
-        let ctx = self.harness.ctx.clone();
-        let mut raw = std::mem::take(self.harness.input_mut());
-        eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-        *self.harness.input_mut() = raw;
+        // build_eframe calls raw_input_hook in Harness::step_impl already.
         self.harness.step();
+    }
+
+    /// Approximate a 60 Hz native event loop while the pointer is stationary.
+    /// Include asynchronous wakeups, but do not force a frame on every tick.
+    fn idle(&mut self) -> Value {
+        use filmcraft_ui_egui::frames::process_cpu_time;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.harness.ctx.set_request_repaint_callback(move |info| {
+            if info.viewport_id == egui::ViewportId::ROOT {
+                let _ = tx.send((Instant::now(), info.delay));
+            }
+        });
+        let start = Instant::now();
+        let cpu = process_cpu_time();
+        let initial = self.harness.state().frames.stats();
+        let mut frames = 0;
+        let mut immediate = 0;
+        let mut next = start;
+        let end = start + Duration::from_secs(5);
+        let mut last = start;
+        let mut clock = self.harness.ctx.input(|i| i.time);
+        while Instant::now() < end {
+            let now = Instant::now();
+            let due = next.max(last + Duration::from_secs_f64(1.0 / 60.0)).min(end);
+            if now < due {
+                if let Ok((at, delay)) = rx.recv_timeout(due - now) {
+                    next = next.min(at.checked_add(delay).unwrap_or(end));
+                }
+                continue;
+            }
+            clock += (now - last).as_secs_f64();
+            last = now;
+            self.harness.input_mut().time = Some(clock);
+            self.frame();
+            frames += 1;
+            let out = self.harness.output();
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            immediate += usize::from(delay.is_zero());
+            next = Instant::now().checked_add(delay).unwrap_or(end);
+            let _ = self.harness.ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
+        }
+        let cost = cpu.zip(process_cpu_time()).map(|(a, b)| ms(b.saturating_sub(a)));
+        // RawInput retains explicit time across steps. Resume the harness clock after warm-up.
+        self.harness.input_mut().time = None;
+        self.harness.ctx.set_request_repaint_callback(|_| {});
+        let final_stats = self.harness.state().frames.stats();
+        json!({"jobs":final_stats.jobs-initial.jobs,"queued":final_stats.request_misses-initial.request_misses,"source_ms":final_stats.source_ms-initial.source_ms,"elapsed_ms":ms(start.elapsed()),"frames":frames,"immediate":immediate,"process_cpu_ms":cost})
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
@@ -359,8 +433,11 @@ impl Ui {
 /// Timeline UI frame time with a 1000-clip / 20-track sequence: the real app under
 /// `egui_kittest` (no window), per frame: app update (layout + painting), tessellation, and the
 /// wgpu render of the frame when a GPU adapter exists.
+/// Set FILMCRAFT_BENCH_EVERYDAY=1 for a 200-clip, 8-track 1080p edit.
 pub fn timeline(o: &Opts) -> Vec<Value> {
-    let Some(path) = fixture("clip360.mp4") else {
+    let dense = std::env::var("FILMCRAFT_BENCH_DENSE").as_deref() == Ok("1");
+    let everyday = !dense && std::env::var("FILMCRAFT_BENCH_EVERYDAY").as_deref() == Ok("1");
+    let Some(path) = fixture(if everyday { "a1080.mp4" } else { "clip360.mp4" }) else {
         eprintln!("timeline: skipped (fixture unavailable)");
         return Vec::new();
     };
@@ -370,22 +447,50 @@ pub fn timeline(o: &Opts) -> Vec<Value> {
     for _ in 0..o.repeat {
         let mut s = Session::default();
         let item = playback::import(&mut s, &path);
-        let (_, clips) = big_sequence(&mut s, item, "Timeline 1000", 7);
+        let (_, clips) = timeline_sequence(&mut s, item, "Timeline", 7, everyday);
+        // Export the identical generated project for native desktop checks.
+        if let Ok(path) = std::env::var("FILMCRAFT_BENCH_SAVE_PROJECT") {
+            assert!(!std::path::Path::new(&path).exists(), "choose a new benchmark output path");
+            s.execute("file.saveAs", json!({"path": path})).expect("save generated timeline");
+            return rows;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
-        let app = filmcraft_ui_egui::FilmcraftApp::new(s).with_control(rx);
         let mut b = egui_kittest::Harness::builder().with_size(egui::vec2(1920.0, 1080.0)).with_max_steps(100_000);
         if gpu {
             b = b.wgpu();
         }
-        let harness = b.build_eframe(move |_cc| app);
+        let harness = b.build_eframe(move |cc| {
+            filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+            let mut app = filmcraft_ui_egui::FilmcraftApp::new(s, &cc.egui_ctx).with_control(rx);
+            if std::env::var_os("FILMCRAFT_BENCH_NO_TILES").is_some() {
+                app.ui.timeline.show_thumbnails = false;
+            }
+            app
+        });
         let mut ui = Ui { harness, tx };
         for _ in 0..8 {
             ui.frame();
         }
         ui.call("ui.set", json!({"timeline": {"videoTrackHeight": 34, "audioTrackHeight": 30}}));
-        for (view, setup) in
-            [("fit: all 1000 clips", json!({"timeline": {"fit": true}})), ("zoomed, scrolling", json!({"timeline": {"pps": 120.0, "scroll": 0.0}}))]
-        {
+        let mut views = vec![
+            (
+                if dense {
+                    "fit: 10000 clips"
+                } else if everyday {
+                    "fit: all 200 clips"
+                } else {
+                    "fit: all 1000 clips"
+                },
+                json!({"timeline": {"fit": true}}),
+            ),
+            ("zoomed, scrolling", json!({"timeline": {"pps": 120.0, "scroll": 0.0}})),
+        ];
+        if dense {
+            views.push(("zoomed, late scroll", json!({"timeline":{"pps":120.0,"scroll":800.0}})));
+            views.push(("live zoom", json!({"timeline":{"pps":80.0,"scroll":0.0}})));
+            views.push(("clip drag", json!({"timeline":{"pps":120.0,"scroll":0.0}})));
+        }
+        for (view, setup) in views {
             ui.call("ui.set", setup);
             // settle the zoom animation, let thumbnails and waveforms arrive
             let t_settle = Instant::now();
@@ -393,22 +498,64 @@ pub fn timeline(o: &Opts) -> Vec<Value> {
                 ui.frame();
                 std::thread::sleep(Duration::from_millis(5));
             }
+            if std::env::var_os("FILMCRAFT_BENCH_WARM").is_some() && view.starts_with("fit:") {
+                for _ in 0..8 {
+                    let sample = ui.idle();
+                    eprintln!("warming {sample}");
+                    if sample["jobs"] == 0 && sample["queued"] == 0 {
+                        break;
+                    }
+                }
+            }
             let (mut upd, mut tess, mut rend, mut total) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let mut vertices = 0usize;
             let mut shapes = 0usize;
             let scrolling = view.starts_with("zoomed");
-            for i in 0..frames {
-                // Pointer moving over the timeline (hover feedback), and a scroll step when zoomed.
-                let x = 300.0 + (i as f32 * 13.0) % 1500.0;
-                ui.harness.hover_at(egui::pos2(x, 820.0));
-                if scrolling {
-                    let tl = &mut ui.harness.state_mut().ui.timeline;
-                    tl.target_scroll += 0.2;
-                    tl.scroll = tl.target_scroll;
+            let mut scroll = if view.ends_with("late scroll") { 800.0 } else { 0.0 };
+            let mut visible = 0;
+            let mut drag = None;
+            let elements = ui.call("ui.elements", json!({"prefix":"timeline.clip."}));
+            for element in elements["result"].as_array().expect("registered timeline elements") {
+                let Some(id) = element["id"].as_str().and_then(|s| s.strip_prefix("timeline.clip.")).and_then(|s| s.parse::<u64>().ok()) else { continue };
+                visible += 1;
+                if view == "clip drag" && drag.is_none() {
+                    let [x, y, w, h] = [0, 1, 2, 3].map(|i| element["rect"][i].as_f64().unwrap() as f32);
+                    if w > 80.0 && h > 18.0 && x > 5.0 && x + w < 1800.0 && y > 100.0 && y + h < 1050.0 {
+                        drag = Some((filmcraft_project::ClipId(id), egui::pos2(x + 0.4 * w, y + h * 0.4)));
+                    }
                 }
+            }
+            if view == "clip drag" {
+                let (_, pos) = drag.expect("visible clip for pointer drag");
+                ui.harness.hover_at(pos);
+                ui.frame();
+                ui.harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+                ui.frame();
+            }
+            for i in 0..frames {
+                let x = 300.0 + (i as f32 * 13.0) % 1500.0;
+                let pos = drag.map_or(egui::pos2(x, 820.0), |(_, p)| p + egui::vec2(12.0 + 100.0 * i as f32 / frames as f32, 0.0));
+                ui.harness.hover_at(pos);
+                let reply = if scrolling || view == "live zoom" {
+                    scroll += 0.2;
+                    let update = if scrolling { json!({"timeline":{"scroll":scroll}}) } else { json!({"timeline":{"pps":15.0+4.0*i as f64}}) };
+                    let (request, reply) = filmcraft_ui_egui::control::ControlRequest::new("ui.set", update);
+                    ui.tx.send(request).expect("control");
+                    Some(reply)
+                } else {
+                    None
+                };
                 let t0 = Instant::now();
                 ui.frame();
                 let u = ms(t0.elapsed());
+                if let Some(reply) = reply {
+                    reply.try_recv().expect("scroll control reply");
+                }
                 let out = ui.harness.output();
                 shapes = out.shapes.len();
                 let t1 = Instant::now();
@@ -435,9 +582,21 @@ pub fn timeline(o: &Opts) -> Vec<Value> {
                     rend.push(r);
                 }
             }
+            if let Some((id, p)) = drag {
+                ui.harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos: p + egui::vec2(112.0, 0.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                });
+                ui.frame();
+                eprintln!("dragged clip {}, selected={}", id.0, ui.harness.state().session.state.selection.contains(&id));
+            }
             eprintln!("timeline {view}: update p50 {:.2} ms, p95 {:.2} ms", pct(&upd, 0.5), pct(&upd, 0.95));
+            let idle = if std::env::var_os("FILMCRAFT_BENCH_IDLE").is_some() && view.starts_with("fit:") && !gpu { Some(ui.idle()) } else { None };
             rows.push(json!({
-                "view": view, "clips": clips, "frames": frames, "gpu": gpu,
+                "tiles":ui.harness.state().ui.timeline.show_thumbnails, "idle":idle, "input_hooks_per_step":1,
+                "registered_clip_nodes": visible, "volume_keys":if dense {12000} else {0}, "view": view, "clips": clips, "frames": frames, "gpu": gpu,
                 "update_p50_ms": pct(&upd, 0.5), "update_p95_ms": pct(&upd, 0.95),
                 "tess_p50_ms": pct(&tess, 0.5), "tess_p95_ms": pct(&tess, 0.95),
                 "render_p50_ms": pct(&rend, 0.5), "render_p95_ms": pct(&rend, 0.95),
@@ -503,6 +662,7 @@ pub fn export(o: &Opts) -> Vec<Value> {
             let out = dir.path().join(format!("out.{ext}"));
             filmcraft_export::reset_export_lock_wait();
             filmcraft_gpu::export_renderer::timing::reset();
+            let stages0 = filmcraft_export::stage_times();
             let (t0, c0) = (Instant::now(), cpu_now());
             // `--hw auto`: the hardware encoder too (NVENC H.264 on Windows); `--hw off`: ours
             let hardware = if o.hw == "off" { "off" } else { "auto" };
@@ -516,6 +676,14 @@ pub fn export(o: &Opts) -> Vec<Value> {
                 eprintln!("export {format}: {e}");
                 break;
             }
+            // where this export's wall time went (render overlaps encode + audio + mux; `wait` is the
+            // encoding side waiting for the render)
+            let stages: Vec<String> = filmcraft_export::stage_times()
+                .iter()
+                .zip(&stages0)
+                .map(|((s, after), (_, before))| format!("{} {:.0}", s.name(), after.saturating_sub(*before) as f64 / 1e6))
+                .collect();
+            eprintln!("  [stages for {id}, ms] {}", stages.join(", "));
             let lock_wait = filmcraft_export::export_lock_wait();
             let gpu_timings = filmcraft_gpu::export_renderer::timing::get();
             if gpu_timings.frames > 0 {

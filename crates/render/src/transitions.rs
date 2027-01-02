@@ -1,20 +1,20 @@
-//! Video transitions: combine the outgoing (A) and incoming (B) layers at progress `p` ∈ [0,1].
+//! Video transitions: combine the outgoing (A) and incoming (B) layers at progress `p` ∈ `[0,1]`.
 //!
 //! Every transition is procedural maths written for FilmCraft (no third-party artwork, no masks
 //! or textures from other products). The folders follow Premiere 26's Effects panel (see
 //! `filmcraft_project::vtransition`). Shared building blocks:
 //!
-//! - [`Tx`]: the inputs plus typed parameter access (defaults come from the definition, so older
+//! - `Tx`: the inputs plus typed parameter access (defaults come from the definition, so older
 //!   projects that lack a newer parameter still render).
-//! - [`paint`]: evaluate a per-pixel function in parallel.
-//! - [`wipe::field_wipe`]: shape wipes from a scalar field (iris, clock, star, linear…) with
+//! - `paint`: evaluate a per-pixel function in parallel.
+//! - `wipe::field_wipe`: shape wipes from a scalar field (iris, clock, star, linear…) with
 //!   feather, border width/colour and anti-aliasing.
 //! - [`cards`]: textured 3D quads under a perspective camera (flips, spins, cubes, folds).
 //!
 //! Contract (tested for every transition): `p = 0` is exactly the outgoing frame, `p = 1` exactly
 //! the incoming frame, the output is finite and deterministic, and it changes continuously near
-//! both ends. There is no GPU transition path: the GPU plan pre-renders transition layers on the
-//! CPU (see `plan.rs`), so this module is the only implementation.
+//! both ends. Push and Halftone Wipe also run in the GPU compositor's two-input stage. The
+//! planner chooses the path for each frame (see `plan.rs`).
 //!
 //! Immersive (VR) transitions are flat approximations on the equirectangular frame: sampling wraps
 //! horizontally and the iris uses great-circle distance, but there is no sphere re-projection.
@@ -32,12 +32,37 @@ mod dissolve;
 mod grunge;
 mod legacy;
 mod lights;
+mod mosaic;
 mod motion;
 mod special;
 pub mod wipe;
 
 #[cfg(test)]
 mod tests;
+
+/// Sample the seeded pattern at the first frame of each hold. The two
+/// moving sources are still decoded at the actual playhead time.
+pub(crate) fn flicker_progress(tr: &filmcraft_project::Transition, t: Tick, frame: Tick) -> f32 {
+    let hold = tr.effect.f64_at("hold_frames", Tick::ZERO).round().clamp(1.0, 10.0) as i64;
+    let elapsed = (t - tr.start).0;
+    if hold <= 1 || frame.0 <= 0 || elapsed <= 0 || elapsed >= tr.duration.0 {
+        return tr.progress(t) as f32;
+    }
+    let block = frame.0.saturating_mul(hold);
+    tr.progress(tr.start + Tick(elapsed - elapsed % block)) as f32
+}
+
+/// Only the seeded pattern holds. Endpoints and envelopes follow live time.
+pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Image, t: Tick, frame: Tick, scale: f32) -> Image {
+    let p = tr.progress(t) as f32;
+    let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
+    // Play both clocks backwards and swap inputs so the cut still goes from A to B.
+    if tr.reverse {
+        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale)
+    } else {
+        apply_with_pattern(&tr.effect, a, b, p, pattern, scale)
+    }
+}
 
 /// Render transition `e` at progress `p` (full-resolution parameters).
 pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
@@ -47,26 +72,36 @@ pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
 /// Render transition `e` at progress `p`; `scale` converts pixel parameters (border width, blur
 /// length, centre) from sequence pixels to working-image pixels (½ for half-resolution playback).
 pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32) -> Image {
+    apply_with_pattern(e, a, b, p, None, scale)
+}
+
+fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32) -> Image {
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
         return if p < 0.5 { a.clone() } else { b.clone() };
     }
-    if p <= 0.0 {
+    let mut t = Tx { e, a, b, p, w: a.w, h: a.h, wf: a.w as f32, hf: a.h as f32, scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 } };
+    // A partial Clock sweep can start or end with both shots in view.
+    if e.effect == "clock_wipe_legacy" {
+        let start = t.frac("start").clamp(0.0, 1.0);
+        let end = t.frac("end").clamp(0.0, 1.0);
+        t.p = start + p * (end - start);
+    }
+    if t.p <= 0.0 {
         return a.clone();
     }
-    if p >= 1.0 {
+    if t.p >= 1.0 {
         return b.clone();
     }
-    if let Some(img) = legacy::apply(e, a, b, p) {
+    if let Some(img) = legacy::apply(&t) {
         return img;
     }
-    let t = Tx { e, a, b, p, w: a.w, h: a.h, wf: a.w as f32, hf: a.h as f32, scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 } };
     let id = e.effect.as_str();
     dissolve::apply(id, &t)
         .or_else(|| wipe::apply(id, &t))
         .or_else(|| motion::apply(id, &t))
         .or_else(|| lights::apply(id, &t))
-        .or_else(|| grunge::apply(id, &t))
+        .or_else(|| grunge::apply(id, &t, pattern.unwrap_or(p)))
         .or_else(|| special::apply(id, &t))
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
 }
@@ -98,7 +133,7 @@ pub(crate) struct Tx<'a> {
 
 impl Tx<'_> {
     fn value(&self, id: &str) -> Option<ParamValue> {
-        self.e.param(id).map(|p| p.value.clone()).or_else(|| self.e.def().and_then(|d| d.param(id)).map(|p| p.default.clone()))
+        self.e.param(id).map(|p| p.value.clone()).or_else(|| self.e.def().and_then(|d| d.param(id)).map(|p| self.e.missing_value(p).clone()))
     }
     /// A float parameter (definition default if the instance lacks it).
     pub fn num(&self, id: &str) -> f32 {
@@ -131,15 +166,18 @@ impl Tx<'_> {
         let l = |v: f32| filmcraft_color::srgb_to_linear(v.clamp(0.0, 1.0));
         [l(c[0]), l(c[1]), l(c[2]), 1.0]
     }
-    /// The `center` point in working pixels (NaN components = frame centre).
+    /// The `center` point in working pixels. Fall back per axis after conversion
+    /// and scaling, since a finite project coordinate can overflow either step.
     pub fn center(&self) -> (f32, f32) {
         let v = match self.value("center") {
             Some(ParamValue::Vec2(v)) => v,
             _ => filmcraft_geom::Vec2::new(f64::NAN, f64::NAN),
         };
-        let x = if v.x.is_finite() { v.x as f32 * self.scale } else { self.wf / 2.0 };
-        let y = if v.y.is_finite() { v.y as f32 * self.scale } else { self.hf / 2.0 };
-        (x, y)
+        let axis = |value: f64, extent: f32| {
+            let px = value as f32 * self.scale;
+            if px.is_finite() { px } else { extent / 2.0 }
+        };
+        (axis(v.x, self.wf), axis(v.y, self.hf))
     }
     pub fn seed(&self) -> u32 {
         self.num("seed").max(0.0) as u32
@@ -369,10 +407,241 @@ pub(crate) fn disc_blur_with(img: &Image, x: f32, y: f32, offsets: &[(f32, f32)]
     }
     scale4(acc, 1.0 / offsets.len() as f32)
 }
-/// Sample count for a blur of extent `len` pixels.
+/// Sample count for a blur of extent `len` pixels: about one sample per 2 px, not capped. The
+/// `*_frame` blurs take a count above [`MAX_TAPS`] as the sign to sample in two passes.
 #[inline]
 pub(crate) fn taps(len: f32) -> usize {
-    ((len.abs() * 0.5).ceil() as usize).clamp(1, 40)
+    ((len.abs() * 0.5).ceil() as usize).max(1)
+}
+
+/// Most samples one pixel of a blur transition takes in one pass. More taps than this would
+/// cost too much per pixel, and capping the count spread the samples so far apart on a long blur
+/// that thin detail repeated in stripes (#6334), so a longer blur samples the frame twice: a
+/// sparse blur over the whole streak first, then a short dense one over that result, together
+/// about one sample per pixel.
+const MAX_TAPS: usize = 40;
+/// Most samples each of the two passes takes, which bounds the cost of extreme settings.
+const MAX_PASS_TAPS: usize = 64;
+
+/// Split a blur of about `n` evenly spaced samples into two passes: `s` dense samples one step
+/// apart and `m` sparse samples `s` steps apart, which together take `s × m` evenly spaced
+/// samples. Returns `(s, m, step)`, `step` being the fraction of the whole extent between
+/// neighbouring samples.
+fn passes(n: f32) -> (usize, usize, f32) {
+    let cap = (MAX_PASS_TAPS * MAX_PASS_TAPS) as f32;
+    let n = if n.is_finite() { n.clamp(2.0, cap) } else { 2.0 };
+    let s = (n.sqrt().ceil() as usize).clamp(1, MAX_PASS_TAPS);
+    let m = ((n / s as f32).ceil() as usize).clamp(1, MAX_PASS_TAPS);
+    (s, m, 1.0 / (s * m).saturating_sub(1).max(1) as f32)
+}
+
+/// Distance from (cx, cy) to the frame corner farthest from it.
+fn farthest_corner(img: &Image, cx: f32, cy: f32) -> f32 {
+    let (w, h) = (img.w as f32, img.h as f32);
+    cx.abs().max((w - cx).abs()).hypot(cy.abs().max((h - cy).abs()))
+}
+
+/// The sparse first pass of a two-pass blur, kept over the frame plus a border as wide as the
+/// dense second pass reaches. The first pass reads the source through the caller's whole sample
+/// mapping and clamps only there, so near an edge the second pass reads first-pass values worked
+/// out from the source rather than the already blurred edge pixels.
+struct FirstPass<F> {
+    img: Image,
+    pad: f32,
+    direct: F,
+}
+
+impl<F: Fn(f32, f32) -> [f32; 4] + Sync> FirstPass<F> {
+    /// Work `direct` (the first pass at a point in frame pixels) out over a `w` × `h` frame plus
+    /// `reach` pixels on each side.
+    fn new(w: usize, h: usize, reach: f32, direct: F) -> Self {
+        // one more pixel for the bilinear read; a border wider than the frame is worked out
+        // directly where it is read instead of being stored
+        let reach = if reach.is_finite() { reach.max(0.0) } else { 0.0 };
+        let pad = (reach.ceil() + 1.0).min(w.max(h) as f32);
+        let p = pad as usize;
+        let img = paint(w + 2 * p, h + 2 * p, |x, y| direct(x - pad, y - pad));
+        Self { img, pad, direct }
+    }
+
+    /// The first pass at (x, y) in frame pixels: read from the kept area, or worked out directly
+    /// outside it (and everywhere if that area could not be allocated).
+    fn at(&self, x: f32, y: f32) -> [f32; 4] {
+        let (u, v) = (x + self.pad, y + self.pad);
+        let inside = u >= 0.5 && v >= 0.5 && u <= self.img.w as f32 - 0.5 && v <= self.img.h as f32 - 0.5;
+        if inside { self.img.sample_bilinear_clamped(u, v) } else { (self.direct)(x, y) }
+    }
+}
+
+/// [`line_blur`] reading its samples through `sample`.
+fn line_taps(x: f32, y: f32, dx: f32, dy: f32, n: usize, sample: impl Fn(f32, f32) -> [f32; 4]) -> [f32; 4] {
+    if n <= 1 || (dx.abs() + dy.abs()) < 0.5 {
+        return sample(x, y);
+    }
+    let mut acc = [0.0; 4];
+    for i in 0..n {
+        let t = i as f32 / (n - 1) as f32 * 2.0 - 1.0;
+        let s = sample(x + dx * t, y + dy * t);
+        for k in 0..4 {
+            acc[k] += s[k];
+        }
+    }
+    scale4(acc, 1.0 / n as f32)
+}
+
+/// [`line_blur`] of `img` with half-extent (dx, dy) and `n` samples, centred for each output
+/// pixel on `at(x, y)`. Above [`MAX_TAPS`] it blurs in two passes about 1 px apart instead;
+/// `at` must then be a shift, so that it commutes with the blur.
+pub(crate) fn line_frame(img: &Image, dx: f32, dy: f32, n: usize, at: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
+    if img.w == 0 || img.h == 0 {
+        return img.clone();
+    }
+    if n <= MAX_TAPS {
+        return paint(img.w, img.h, |x, y| {
+            let (u, v) = at(x, y);
+            line_blur(img, u, v, dx, dy, n)
+        });
+    }
+    // the whole extent is 2 × the half-extent, at about one sample per pixel
+    let (s, m, step) = passes(2.0 * dx.hypot(dy) + 1.0);
+    // half-extents of the dense and the sparse pass as fractions of (dx, dy), whose extent is 2
+    let (h1, h2) = ((s - 1) as f32 * step, ((m - 1) * s) as f32 * step);
+    let first = FirstPass::new(img.w, img.h, dx.hypot(dy) * h1, |x, y| {
+        let (u, v) = at(x, y);
+        line_blur(img, u, v, dx * h2, dy * h2, m)
+    });
+    paint(img.w, img.h, |x, y| line_taps(x, y, dx * h1, dy * h1, s, |u, v| first.at(u, v)))
+}
+
+/// The (sine, cosine) of each of the `n` sample turns [`spin_blur`] takes over `ang` radians
+/// (empty: no blur), for [`spin_taps`].
+fn spin_turns(ang: f32, n: usize) -> Vec<(f32, f32)> {
+    if n <= 1 || ang.abs() < 1e-4 {
+        return Vec::new();
+    }
+    (0..n).map(|i| ((i as f32 / (n - 1) as f32 - 0.5) * ang).sin_cos()).collect()
+}
+
+/// [`spin_blur`] about `c` with its sample turns from [`spin_turns`], reading its samples
+/// through `sample`.
+fn spin_taps(x: f32, y: f32, c: (f32, f32), turns: &[(f32, f32)], sample: impl Fn(f32, f32) -> [f32; 4]) -> [f32; 4] {
+    if turns.is_empty() {
+        return sample(x, y);
+    }
+    let (cx, cy) = c;
+    let (rx, ry) = (x - cx, y - cy);
+    let mut acc = [0.0; 4];
+    for &(s, c) in turns {
+        let p = sample(cx + rx * c - ry * s, cy + rx * s + ry * c);
+        for k in 0..4 {
+            acc[k] += p[k];
+        }
+    }
+    scale4(acc, 1.0 / turns.len() as f32)
+}
+
+/// [`spin_blur`] of `img` about (cx, cy) over `ang` radians with `n` samples, at `at(x, y)` for
+/// each output pixel. Above [`MAX_TAPS`] it turns in two passes, the samples at most about 1 px
+/// apart at the farthest corner; `at` must then be a turn about (cx, cy). Turns about one
+/// centre add up, so the passes combine exactly.
+pub(crate) fn spin_frame(img: &Image, cx: f32, cy: f32, ang: f32, n: usize, at: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
+    if img.w == 0 || img.h == 0 {
+        return img.clone();
+    }
+    if n <= MAX_TAPS {
+        return paint(img.w, img.h, |x, y| {
+            let (u, v) = at(x, y);
+            spin_blur(img, u, v, cx, cy, ang, n)
+        });
+    }
+    let far = farthest_corner(img, cx, cy);
+    let (s, m, step) = passes(far * ang.abs() + 1.0);
+    let (a1, a2) = ((s - 1) as f32 * step * ang, ((m - 1) * s) as f32 * step * ang);
+    // the turn of each sample is the same for every pixel: work its sine and cosine out once
+    let (dense, sparse) = (spin_turns(a1, s), spin_turns(a2, m));
+    let c = (cx, cy);
+    // the dense turns move a pixel at most along an arc of far × a1 / 2
+    let first = FirstPass::new(img.w, img.h, far * a1.abs() * 0.5, |x, y| {
+        let (u, v) = at(x, y);
+        spin_taps(u, v, c, &sparse, |p, q| img.sample_bilinear_clamped(p, q))
+    });
+    paint(img.w, img.h, |x, y| spin_taps(x, y, c, &dense, |u, v| first.at(u, v)))
+}
+
+/// Zoom blur towards `c` with `n` samples at the scales `ratio^i` about it, each weighted by its
+/// scale and read through `sample`. Spaced and weighted like this, the samples cover the streak
+/// evenly, as the evenly spaced samples of [`zoom_blur`] do, and two of these blurs combine into
+/// one.
+fn zoom_taps(x: f32, y: f32, c: (f32, f32), ratio: f32, n: usize, sample: impl Fn(f32, f32) -> [f32; 4]) -> [f32; 4] {
+    let (cx, cy) = c;
+    let (mut acc, mut scale, mut total) = ([0.0; 4], 1.0f32, 0.0f32);
+    for _ in 0..n {
+        let p = sample(cx + (x - cx) * scale, cy + (y - cy) * scale);
+        for k in 0..4 {
+            acc[k] += p[k] * scale;
+        }
+        total += scale;
+        scale *= ratio;
+    }
+    scale4(acc, 1.0 / total.max(f32::MIN_POSITIVE))
+}
+
+/// [`zoom_blur`] of `img` towards (cx, cy) by `k` with `n` samples, at `at(x, y)` for each output
+/// pixel. Above [`MAX_TAPS`] it zooms in two passes, the samples at most about 1 px apart at the
+/// farthest corner; `at` must then be a scale and turn about (cx, cy). Zooms about one centre
+/// multiply, so the passes space their samples by a constant ratio (see [`zoom_taps`]) to
+/// combine exactly.
+pub(crate) fn zoom_frame(img: &Image, cx: f32, cy: f32, k: f32, n: usize, at: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
+    if img.w == 0 || img.h == 0 {
+        return img.clone();
+    }
+    // a zoom all the way into the centre (k near 1) has no constant ratio; keep the old sampling
+    let geometric = k > 0.0 && k < 0.99;
+    if n <= MAX_TAPS || !geometric {
+        let n = n.min(MAX_TAPS);
+        return paint(img.w, img.h, |x, y| {
+            let (u, v) = at(x, y);
+            zoom_blur(img, u, v, cx, cy, k, n)
+        });
+    }
+    // the streak runs over the scales 1 down to 1 - k; at the farthest corner neighbouring
+    // samples are about far × ln(1 / (1 - k)) / (samples - 1) pixels apart
+    let span = -(1.0 - k).ln();
+    let far = farthest_corner(img, cx, cy);
+    let (s, m, step) = passes(far * span + 1.0);
+    let ratio = (1.0 - k).powf(step);
+    let powi = |n: usize| ratio.powi(i32::try_from(n).unwrap_or(i32::MAX));
+    let c = (cx, cy);
+    // the dense scales, 1 down to ratio^(s - 1), move a pixel at most this far towards the centre
+    let reach = far * (1.0 - powi(s - 1));
+    let first = FirstPass::new(img.w, img.h, reach, |x, y| {
+        let (u, v) = at(x, y);
+        zoom_taps(u, v, c, powi(s), m, |p, q| img.sample_bilinear_clamped(p, q))
+    });
+    paint(img.w, img.h, |x, y| zoom_taps(x, y, c, ratio, s, |u, v| first.at(u, v)))
+}
+
+/// Mix the A-side and B-side frames by `k`, in A's buffer. A side is missing when it has no
+/// weight at this `k` (A at k = 1, B at k = 0), so the other side is the result as it is.
+pub(crate) fn mix_frames(w: usize, h: usize, a: Option<Image>, b: Option<Image>, k: f32) -> Image {
+    match (a, b) {
+        (Some(mut a), Some(b)) => {
+            // a failed side allocation comes back empty; fail like a failed single output did
+            // instead of returning one side unmixed
+            if a.w != b.w || a.h != b.h || a.px.len() != b.px.len() {
+                return Image::new(0, 0);
+            }
+            // the per-channel arithmetic of `mix`, so the pixels match a per-pixel mix exactly
+            a.px.par_chunks_mut(4096).zip(b.px.par_chunks(4096)).for_each(|(pa, pb)| {
+                for (va, vb) in pa.iter_mut().zip(pb) {
+                    *va += (vb - *va) * k;
+                }
+            });
+            a
+        }
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) => Image::new(w, h),
+    }
 }
 /// Gaussian-blurred copy (σ in pixels).
 pub(crate) fn blurred(img: &Image, sigma: f32) -> Image {

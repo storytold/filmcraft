@@ -1,0 +1,172 @@
+//! `transcript.export`: the sequence transcript as a script document to open in a word processor or
+//! a text editor. Plain text (`.txt`, UTF-8 with a byte order mark and CRLF line ends, so Windows
+//! Notepad and older editors read Korean and other non-Latin text correctly), Word (`.docx`, Office
+//! Open XML, ECMA-376) and Hangul (`.hwpx`, OWPML, KS X 6101).
+//!
+//! The document has the sequence name as its title and one paragraph per transcript paragraph (the
+//! Text panel's: split where the speaker changes or at a pause of 1.5 s). Each paragraph can start
+//! with its sequence time (`[00:01:23]`) and its speaker (`Speaker 1:`).
+
+mod docx;
+mod hwpx;
+
+use serde_json::{Value, json};
+
+use filmcraft_edit::transcript as tx;
+use filmcraft_time::{TICKS_PER_SECOND, Tick};
+
+use crate::commands::{bad, bool_p, f64_p, str_p};
+use crate::{EngineError, Result, Session};
+
+/// One paragraph of the script.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Paragraph {
+    /// Sequence time of its first word.
+    pub start: Tick,
+    pub speaker: Option<String>,
+    pub text: String,
+}
+
+/// The script to write: what every format writer gets. [`script`] cleans the text, so a writer sees
+/// one-line titles and speakers, and in a paragraph's text `\n` is the only line break.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Script {
+    pub title: String,
+    pub paragraphs: Vec<Paragraph>,
+    pub timecodes: bool,
+    pub speakers: bool,
+}
+
+impl Script {
+    /// The paragraph's leading label, `[00:01:23] Speaker 1: `, with the parts that are on.
+    pub(crate) fn prefix(&self, p: &Paragraph) -> String {
+        let mut s = String::new();
+        if self.timecodes {
+            s.push('[');
+            s.push_str(&timecode(p.start));
+            s.push_str("] ");
+        }
+        if self.speakers
+            && let Some(name) = p.speaker.as_deref().filter(|n| !n.trim().is_empty())
+        {
+            s.push_str(name);
+            s.push_str(": ");
+        }
+        s
+    }
+}
+
+/// `HH:MM:SS` of a sequence time (negative times read as zero).
+pub(crate) fn timecode(t: Tick) -> String {
+    let secs = t.0.max(0) / TICKS_PER_SECOND;
+    format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Txt,
+    Docx,
+    Hwpx,
+}
+
+impl Format {
+    pub const ALL: [Format; 3] = [Format::Txt, Format::Docx, Format::Hwpx];
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Txt => "txt",
+            Format::Docx => "docx",
+            Format::Hwpx => "hwpx",
+        }
+    }
+
+    /// `txt` / `docx` / `hwpx` in any case, with or without the dot.
+    pub fn from_name(s: &str) -> Option<Format> {
+        let s = s.trim().trim_start_matches('.');
+        Format::ALL.into_iter().find(|f| f.extension().eq_ignore_ascii_case(s))
+    }
+}
+
+/// `text` with every line break as `\n`, and without the other control characters and U+FFFC. An
+/// imported transcript can hold any of them, and in a word processor's text some are commands: a
+/// form feed breaks the page, and U+FFFC stands for an embedded object.
+fn clean(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace(['\r', '\u{B}', '\u{C}', '\u{85}', '\u{2028}', '\u{2029}'], "\n")
+        .replace(|c: char| (c.is_control() && !matches!(c, '\n' | '\t')) || c == '\u{FFFC}', "")
+}
+
+/// [`clean`] text on one line, its lines joined by a space.
+fn one_line(text: &str) -> String {
+    clean(text).lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// The script of the active sequence.
+pub(crate) fn script(s: &Session, timecodes: bool, speakers: bool, gap: Tick) -> Result<Script> {
+    let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let title = s.project.item(seq).map(|i| one_line(&i.name)).unwrap_or_default();
+    let words = crate::transcript::sequence_words(s);
+    let paragraphs = tx::paragraphs(&words, gap)
+        .into_iter()
+        .filter_map(|r| {
+            let run = words.get(r)?;
+            let first = run.first()?;
+            let words: Vec<String> = run.iter().map(|w| clean(&w.text).trim().to_string()).filter(|t| !t.is_empty()).collect();
+            Some(Paragraph { start: first.start, speaker: first.speaker.as_deref().map(one_line), text: words.join(" ") })
+        })
+        .collect();
+    Ok(Script { title, paragraphs, timecodes, speakers })
+}
+
+/// The file's bytes in `format`.
+pub(crate) fn render(script: &Script, format: Format) -> std::result::Result<Vec<u8>, String> {
+    match format {
+        Format::Txt => Ok(txt(script)),
+        Format::Docx => docx::write(script),
+        Format::Hwpx => hwpx::write(script),
+    }
+}
+
+/// UTF-8 with a BOM and CRLF line ends; a blank line between paragraphs.
+fn txt(script: &Script) -> Vec<u8> {
+    let mut s = String::from("\u{FEFF}");
+    if !script.title.is_empty() {
+        s.push_str(&script.title);
+        s.push_str("\r\n\r\n");
+    }
+    for (i, p) in script.paragraphs.iter().enumerate() {
+        if i > 0 {
+            s.push_str("\r\n\r\n");
+        }
+        s.push_str(&script.prefix(p));
+        s.push_str(&p.text.replace('\n', "\r\n"));
+    }
+    s.push_str("\r\n");
+    s.into_bytes()
+}
+
+pub(crate) fn export(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = str_p(p, "path").ok_or_else(|| bad("transcript.export", "need `path`"))?.to_string();
+    let ext = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    let format = match str_p(p, "format") {
+        Some(f) => Format::from_name(f).ok_or_else(|| bad("transcript.export", format!("unknown format `{f}` (txt, docx or hwpx)")))?,
+        None => Format::from_name(ext).unwrap_or(Format::Txt),
+    };
+    let timecodes = bool_p(p, "timecodes").unwrap_or(false);
+    let speakers = bool_p(p, "speakers").unwrap_or(true);
+    let gap_secs = f64_p(p, "paragraphGapSeconds").filter(|g| g.is_finite() && *g >= 0.0).unwrap_or(1.5);
+    let script = script(s, timecodes, speakers, Tick::from_seconds_f64(gap_secs.min(3600.0)))?;
+    if script.paragraphs.is_empty() {
+        return Err(bad("transcript.export", "the sequence has no transcript"));
+    }
+    let bytes = render(&script, format).map_err(|e| bad("transcript.export", e))?;
+    let written = if bool_p(p, "replace").unwrap_or(true) { s.services.write_file(&path, &bytes) } else { s.services.write_file_new(&path, &bytes) };
+    written.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => EngineError::Other(format!("{path} already exists")),
+        _ => EngineError::Other(format!("{path}: {e}")),
+    })?;
+    Ok(json!({"path": path, "format": format.extension(), "paragraphs": script.paragraphs.len(), "bytes": bytes.len()}))
+}
+
+#[cfg(test)]
+mod tests;

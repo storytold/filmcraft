@@ -19,10 +19,22 @@ fn demo() -> Session {
     s
 }
 
-/// The 32-bit float samples of a WAV written by `write_wav_f32`.
+/// The 32-bit float samples of a WAV written by `write_wav_f32` (the shared writer's float
+/// header carries a `fmt` extension and a `fact` chunk, so walk the chunks to `data`).
 fn wav_samples(path: &str) -> Vec<f32> {
     let b = std::fs::read(path).unwrap();
-    b[44..].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
+    assert_eq!(&b[0..4], b"RIFF");
+    assert_eq!(&b[8..12], b"WAVE");
+    let mut i = 12;
+    while i + 8 <= b.len() {
+        let len = u32::from_le_bytes(b[i + 4..i + 8].try_into().unwrap()) as usize;
+        if &b[i..i + 4] == b"data" {
+            let body = &b[i + 8..(i + 8 + len).min(b.len())];
+            return body.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        }
+        i += 8 + len + (len & 1);
+    }
+    panic!("no data chunk in {path}");
 }
 
 fn clip(s: &Session, id: u64) -> filmcraft_project::TrackItem {

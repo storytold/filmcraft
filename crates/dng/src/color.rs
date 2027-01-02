@@ -133,12 +133,12 @@ fn planck_normal(t: f64) -> (f64, f64) {
 
 fn uv_to_xy((u, v): (f64, f64)) -> Option<(f64, f64)> {
     let d = 2.0 * u - 8.0 * v + 4.0;
-    (d.abs() > 1e-12).then(|| (3.0 * u / d, 2.0 * v / d))
+    (d.abs() > 1e-12).then_some((3.0 * u / d, 2.0 * v / d))
 }
 
 fn xy_to_uv((x, y): (f64, f64)) -> Option<(f64, f64)> {
     let d = -2.0 * x + 12.0 * y + 3.0;
-    (d.abs() > 1e-12).then(|| (4.0 * x / d, 6.0 * y / d))
+    (d.abs() > 1e-12).then_some((4.0 * x / d, 6.0 * y / d))
 }
 
 /// The white chromaticity of a colour temperature (kelvin, 1 000–15 000 on the Planckian locus)

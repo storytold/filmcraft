@@ -1,7 +1,7 @@
 use super::*;
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator, MediaSource};
-use filmcraft_project::{Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
+use filmcraft_project::{Interpolation, Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, TimeRange};
 
 fn setup() -> (Project, ItemId, ItemId, ItemId, SourceMap) {
@@ -22,7 +22,9 @@ fn setup() -> (Project, ItemId, ItemId, ItemId, SourceMap) {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -125,7 +127,9 @@ fn cross_dissolve_midpoint() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -177,7 +181,9 @@ fn audio_mix_bars_tone() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -306,7 +312,9 @@ fn tone_with(effects: &[(&str, &[(&str, f64)])]) -> (Project, ItemId, SourceMap)
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -341,6 +349,43 @@ fn audio_fx_limiter_holds_ceiling() {
 }
 
 #[test]
+fn audio_fx_limiter_accepts_full_ceiling_and_negative_boost_ranges() {
+    // The project exposes −30 dB for both the minimum ceiling and input attenuation.
+    let (p, seq, map) = tone_with(&[("amplify", &[("gain", 30.0)]), ("hard_limiter", &[("max", -30.0), ("boost", -6.0)])]);
+    let out = mix(&p, seq, &map, 24_000, 48_000);
+    let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
+    let ceiling = 10f32.powf(-30.0 / 20.0);
+    assert!(peak <= ceiling * 1.01 && peak > ceiling * 0.7, "peak {peak} vs ceiling {ceiling}");
+}
+
+#[test]
+fn audio_fx_limiter_passes_negative_input_boost_as_attenuation() {
+    let (dry_project, dry_seq, dry_map) = tone_with(&[]);
+    let dry = mix(&dry_project, dry_seq, &dry_map, 24_000, 48_000);
+    let dry_peak = dry.iter().fold(0f32, |m, s| m.max(s.abs()));
+
+    let (p, seq, map) = tone_with(&[("hard_limiter", &[("max", 0.0), ("boost", -6.0)])]);
+    let out = mix(&p, seq, &map, 24_000, 48_000);
+    let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
+    assert!(peak < dry_peak * 0.6 && peak > dry_peak * 0.4, "peak {peak} vs dry {dry_peak}");
+}
+
+#[test]
+fn audio_fx_limiter_applies_keyframed_upper_boost_values() {
+    let (mut p, seq, map) = tone_with(&[("amplify", &[("gain", -20.0)]), ("hard_limiter", &[("max", 0.0)])]);
+    let boost = p.sequence_mut(seq).unwrap().audio_tracks[0].items[0].effect_mut("hard_limiter").unwrap().param_mut("boost").unwrap();
+    boost.put_keyframe(Tick::ZERO, ParamValue::Float(24.0));
+    boost.put_keyframe(Tick(2 * TICKS_PER_SECOND), ParamValue::Float(30.0));
+    boost.keyframes[0].interp = Interpolation::Hold;
+
+    let out = mix(&p, seq, &map, 0, 192_000);
+    let peak = |samples: &[f32]| samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+    let at_24_db = peak(&out[48_000..96_000]);
+    let at_30_db = peak(&out[120_000..168_000]);
+    assert!(at_30_db > at_24_db * 1.8 && at_30_db < at_24_db * 2.2, "24 dB peak {at_24_db}, 30 dB peak {at_30_db}");
+}
+
+#[test]
 fn audio_fx_chain_is_continuous_and_random_access_matches() {
     let (p, seq, map) = tone_with(&[("delay", &[("delay", 0.05), ("feedback", 50.0), ("mix", 50.0)])]);
     let start = 48_000;
@@ -362,6 +407,21 @@ fn audio_fx_chain_is_continuous_and_random_access_matches() {
     let dry = mix(&tone_with(&[]).0, tone_with(&[]).1, &tone_with(&[]).2, start, 9_600);
     let diff = whole.iter().zip(&dry).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
     assert!(diff > 1e-3, "delay had no effect");
+}
+
+#[test]
+fn audio_effect_history_does_not_cross_sources_with_matching_clip_ids() {
+    let effects = &[("delay", &[("delay", 0.05), ("feedback", 50.0), ("mix", 50.0)][..])];
+    let (a, seq_a, source_a) = tone_with(effects);
+    let (b, seq_b, mut source_b) = tone_with(effects);
+    let id = *source_b.0.keys().next().unwrap();
+    let silent = GeneratorSource::new(Generator::Tone { hz: 1000.0, db: -96.0 }, 64, 36, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    source_b.0.insert(id, Arc::new(silent));
+    let expected = mix(&a, seq_a, &source_a, 0, 96_000);
+    let _ = mix(&b, seq_b, &source_b, 0, 48_000);
+    let actual = mix(&a, seq_a, &source_a, 48_000, 48_000);
+    let difference = expected[48_000..].iter().zip(actual).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(difference < 1e-4, "another source changed the effect tail by {difference}");
 }
 
 #[test]
@@ -432,6 +492,93 @@ fn draft_reduced_resolution_plans_carry_decimated_yuv() {
     }
 }
 
+/// A device-resident picture whose planes cannot be downloaded (the device is gone).
+#[derive(Debug)]
+struct LostPlanes;
+
+impl filmcraft_frame::Nv12Surface for LostPlanes {
+    fn textures(&self) -> &dyn std::any::Any {
+        &()
+    }
+    fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+        Err("device lost".into())
+    }
+}
+
+/// [`YuvSource`] that hands out a lost resident picture when the compositor asks for one
+struct ResidentThenLost(YuvSource);
+
+impl MediaSource for ResidentThenLost {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        let cpu = self.0.video_frame(req)?;
+        Ok(if filmcraft_frame::wants_resident_nv12() {
+            Arc::new(filmcraft_frame::VideoFrame { data: filmcraft_frame::PixelData::Nv12(Arc::new(LostPlanes)), ..(*cpu).clone() })
+        } else {
+            cpu
+        })
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.0.audio(start, frames, sample_rate)
+    }
+}
+
+#[test]
+fn a_resident_picture_that_cannot_be_downloaded_is_decoded_again_on_the_cpu() {
+    let (mut p, red, _ocean, seq, mut map) = setup();
+    let matte = GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, 320, 180, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    map.0.insert(red, Arc::new(ResidentThenLost(YuvSource(matte))) as SharedSource);
+    place(&mut p, seq, 0, red, 0, 48);
+    let t = FrameRate::FPS_24.tick_of(3);
+    let opts = RenderOptions::default();
+
+    let caps = plan::DeviceCaps { resident_nv12: true, ..plan::DeviceCaps::ALL };
+    let resident = plan::plan_frame(&p, seq, t, opts, caps, &map);
+    let plan::FramePlan::Layers { layers, .. } = &resident else { panic!("GPU-drawable") };
+    assert!(matches!(layers[0].frame.data, filmcraft_frame::PixelData::Nv12(_)), "the plan keeps the picture on the device");
+
+    // what a CPU pass (effects, a failed GPU draw) reads is the picture decoded on the CPU, not a transparent one
+    let got = plan::execute_cpu(&resident);
+    let reference = plan::execute_cpu(&plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map));
+    assert!(reference.px.iter().any(|v| *v > 0.1), "the reference picture shows something");
+    assert_eq!(got.px, reference.px);
+}
+
+/// A source whose CPU picture comes upright (already turned, as a rotated clip's decoder hands it over), where the device picture is as decoded
+struct UprightOnCpu(filmcraft_frame::VideoFrame, u8);
+
+impl MediaSource for UprightOnCpu {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        unreachable!("not asked")
+    }
+    fn video_frame(&self, _req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        Ok(Arc::new(self.0.rotated(self.1)))
+    }
+    fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        unreachable!("not asked")
+    }
+}
+
+#[test]
+fn a_lost_picture_of_a_turned_clip_is_recovered_as_decoded() {
+    let as_decoded = YuvSource(GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 320, 180, FrameRate::FPS_24, Tick(TICKS_PER_SECOND)))
+        .video_frame(FrameRequest::full(Tick::ZERO))
+        .unwrap();
+    let resident = Arc::new(filmcraft_frame::VideoFrame { data: filmcraft_frame::PixelData::Nv12(Arc::new(LostPlanes)), ..(*as_decoded).clone() });
+    let source: SharedSource = Arc::new(UprightOnCpu((*as_decoded).clone(), 1));
+
+    let recovered = plan::recoverable(resident, &source, FrameRequest::full(Tick::ZERO), 1).cpu_pixels().unwrap();
+
+    let (filmcraft_frame::PixelData::Yuv8 { planes: got, .. }, filmcraft_frame::PixelData::Yuv8 { planes: want, .. }) = (&recovered.data, &as_decoded.data)
+    else {
+        panic!("planar pictures")
+    };
+    assert_eq!((recovered.width, recovered.height), (as_decoded.width, as_decoded.height));
+    assert!(got.iter().zip(want).all(|(a, b)| a == b), "the planes are the picture as decoded, not turned");
+}
+
 /// A damaged project can hold a multi-camera clip whose angle is the clip itself. Planning and
 /// rendering its frame must end: the plan's multi-camera shortcut used to recurse until the stack
 /// overflowed.
@@ -495,7 +642,9 @@ fn a_reversed_clip_shows_exactly_its_source_range() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );

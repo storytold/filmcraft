@@ -5,6 +5,7 @@
 //! overrides the root. Media is never committed.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The workspace root (the directory holding the top-level `Cargo.toml`).
@@ -86,6 +87,21 @@ pub fn generate(out: &Path, make: impl FnOnce(&Path) -> bool) -> Option<PathBuf>
     }
     publish(&tmp, out).ok()?;
     Some(out.to_path_buf())
+}
+
+/// [`generate`] `out` with `ffmpeg -y -v error <args> <tmp>`. `None` when ffmpeg fails (the
+/// reason goes to stderr).
+pub fn generate_with_ffmpeg(ffmpeg: &Path, out: &Path, args: &[&str]) -> Option<PathBuf> {
+    generate(out, |tmp| {
+        let st = Command::new(ffmpeg).args(["-y", "-v", "error"]).args(args).arg(tmp).stdin(Stdio::null()).status();
+        match st {
+            Ok(s) if s.success() => true,
+            other => {
+                eprintln!("fixture {}: ffmpeg failed: {other:?}", out.display());
+                false
+            }
+        }
+    })
 }
 
 /// Status of one fixture for `cargo xtask fixtures`.

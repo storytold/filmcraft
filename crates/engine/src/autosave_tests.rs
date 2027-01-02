@@ -398,6 +398,26 @@ fn scan_keeps_snapshot_when_session_metadata_is_unreadable() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The recovery journal holds unsaved projects: on Unix the folders it makes are owner-only, and a
+/// data folder that already exists keeps its mode.
+#[cfg(unix)]
+#[test]
+fn recovery_folders_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let d = temp_dir("recovery-modes");
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = mode(&d);
+    let mut s = demo();
+    start(&mut s, &d);
+    let session_dir = s.persistence.as_ref().unwrap().session_dir.clone();
+    assert_eq!(mode(&autosave::recovery_root(&d)) & 0o077, 0, "the Recovery folder has group or other bits");
+    assert_eq!(mode(&session_dir) & 0o077, 0, "the session folder has group or other bits");
+    assert_eq!(mode(&d), before, "an existing data folder keeps its mode");
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn portable_marker_keeps_data_next_to_the_executable() {
     // #139: a portable install must not write to %APPDATA%.
@@ -524,4 +544,32 @@ fn project_captured_folder_outside_the_project_is_not_used() {
     assert_eq!(crate::voiceover::media_dir(&s, &serde_json::Value::Null, "Captured").unwrap(), inner);
     assert!(s.execute("file.projectSettings.scratchDisks", json!({"captured": "file://192.0.2.1/s/cap"})).is_err());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// #3621: the snapshot taken before a project is replaced (on the command's thread) and the auto-save
+/// worker can write versions of the same project name in the same second; each keeps its own file.
+#[test]
+fn concurrent_writers_of_one_name_each_keep_their_version() {
+    let dir = temp_dir("publish-concurrent");
+    let now = 1_790_000_000;
+    let threads: Vec<_> = (0..8)
+        .map(|n| {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let data = vec![n as u8; 64 * 1024];
+                let path = filmcraft_format::autosave::write_auto_save(&dir, "Same", now, 0, &data, 100).unwrap();
+                (path, data)
+            })
+        })
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for t in threads {
+        let (path, data) = t.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), data, "{path:?} holds its writer's bytes");
+        assert!(seen.insert(path), "every writer got its own file");
+    }
+    assert_eq!(filmcraft_format::autosave::list_auto_saves(&dir, "Same").len(), 8);
+    let stray: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| !e.file_name().to_string_lossy().ends_with(".fcproj")).collect();
+    assert!(stray.is_empty(), "no staging files left: {stray:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

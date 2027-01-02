@@ -1,9 +1,11 @@
-use super::common::{item_rate, items_p, media_root};
+use super::common::{items_p, media_root};
 use super::enabled::{selected_audio_clips, subclip_source};
 use super::{
     AudioChannelMap, AudioChannels, ClipId, EngineError, ItemId, ItemKind, Label, Result, Session, Tick, TimeRange, Value, bad, bool_p, item_p, json,
     parse_timecode, str_p,
 };
+use filmcraft_media::MediaInfo;
+use filmcraft_project::{Project, ProjectItem, marked_end};
 
 // ---------------------------------------------------------------------------------------------
 // Clip: subclips, Modify
@@ -28,18 +30,19 @@ fn subclip_plan(s: &Session, p: &Value) -> Result<(ItemId, TimeRange, String, La
             full
         } else {
             let a = m.mark_in.unwrap_or(full.start);
-            let b = m.mark_out.map(|o| o + rate.frame_duration()).unwrap_or(full.end());
+            let b = marked_end(m.mark_out, rate).unwrap_or(full.end());
             TimeRange::from_bounds(a, b)
         };
         (root, range, pi.name.clone(), pi.label)
     })
 }
 
-/// The Make Subclip dialog's defaults: `{name, startFrame, endFrame, fps}` (media frames).
+/// The Make Subclip dialog's opening values in source frames and exact ticks.
 pub fn subclip_defaults(s: &Session, p: &Value) -> Option<Value> {
     let (parent, range, base, _) = subclip_plan(s, p).ok()?;
-    let rate = item_rate(&s.project, parent);
-    Some(json!({"name": format!("{base}.Subclip"), "startFrame": rate.frame_at(range.start), "endFrame": rate.frame_at(range.end()), "fps": rate.as_f64()}))
+    let rate = s.project.item_rate(parent);
+    Some(json!({"name": format!("{base}.Subclip"), "startFrame": rate.frame_at(range.start), "endFrame": rate.frame_at(range.end()),
+        "start": range.start.0, "end": range.end().0, "fps": rate.as_f64(), "rateNum": rate.num, "rateDen": rate.den}))
 }
 
 pub(super) fn make_subclip(s: &mut Session, p: &Value) -> Result<Value> {
@@ -50,7 +53,7 @@ pub(super) fn make_subclip(s: &mut Session, p: &Value) -> Result<Value> {
         item_p(p, "item").or_else(|| subclip_source(s)).and_then(|id| s.project.item(id)).and_then(|it| it.custom_label_color)
     };
 
-    let rate = item_rate(&s.project, parent);
+    let rate = s.project.item_rate(parent);
     let a = p
         .get("start")
         .and_then(Value::as_i64)
@@ -95,7 +98,7 @@ pub(super) fn edit_subclip(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(ItemKind::Subclip { parent, range, restrict_trims }) = s.project.item(item).map(|i| i.kind.clone()) else {
         return Err(bad("clip.editSubclip", "not a subclip"));
     };
-    let rate = item_rate(&s.project, parent);
+    let rate = s.project.item_rate(parent);
     let a = p
         .get("start")
         .and_then(Value::as_i64)
@@ -109,18 +112,20 @@ pub(super) fn edit_subclip(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let restrict = bool_p(p, "restrictTrims").unwrap_or(restrict_trims);
     let convert = bool_p(p, "convertToMaster").unwrap_or(false);
-    let parent_media = s.project.item(parent).and_then(|i| i.as_media()).cloned();
+    // Convert to Master clones the media the chain of subclips ends in, not only the parent
+    let parent_media = s.project.resolve_media(parent).map(|(id, m, _)| (id, m.clone()));
     s.edit("Edit Subclip", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.editSubclip", "no such item"))?;
         if convert {
             // a master clip of the whole media, marked with the subclip's range; the parent's
             // markers inside that range come along (they were the subclip's inherited markers)
-            let mut m = parent_media.ok_or_else(|| bad("clip.editSubclip", "the subclip's media is gone"))?;
+            let (media, mut m) = parent_media.ok_or_else(|| bad("clip.editSubclip", "the subclip's media is gone"))?;
             let fd = m.frame_rate().frame_duration();
             m.mark_in = Some(a);
             m.mark_out = Some((b - fd).max(a));
             m.markers.retain(|k| k.start >= a && k.start < b);
             it.kind = ItemKind::Media(Box::new(m));
+            copy_file_tc(pr, media, item);
         } else {
             it.kind = ItemKind::Subclip { parent, range: TimeRange::from_bounds(a, b), restrict_trims: restrict };
         }
@@ -212,6 +217,62 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"items": out}))
 }
 
+/// The metadata field in which Modify Timecode keeps the file's own start while the item has the one
+/// the user set ("none": the file has none); setting a start reads it from the file where it can. A
+/// project saved by an older version can still hold it after a read anew or a relink, so what it
+/// says may be of a file the item no longer uses until a start is set with the file readable.
+pub(crate) const FILE_TC: &str = "File Timecode";
+
+/// The hidden metadata field holding a start the user set while the file couldn't say its own, equal
+/// to the one [`FILE_TC`] kept. That one may be of another file, so the two being equal doesn't make
+/// the start the file's own.
+pub(crate) const UNVERIFIED_START: &str = "Unverified Start Timecode";
+
+/// Gives `it` what a file says that was read anew or linked. Its start is then that file's own, so
+/// what Modify Timecode kept of the file before goes.
+pub(crate) fn take_file_info(it: &mut ProjectItem, info: MediaInfo) {
+    it.metadata.remove(FILE_TC);
+    it.metadata.remove(UNVERIFIED_START);
+    if let Some(m) = it.as_media_mut() {
+        m.info = info;
+    }
+}
+
+/// Gives `copy`, which has the start of `from`, what Modify Timecode kept beside it: without that the
+/// start would pass for the file's own, and there would be nothing to reset it to.
+pub(crate) fn copy_file_tc(p: &mut Project, from: ItemId, copy: ItemId) {
+    for key in [FILE_TC, UNVERIFIED_START] {
+        let kept = p.item(from).and_then(|it| it.metadata.get(key)).cloned();
+        if let (Some(kept), Some(it)) = (kept, p.item_mut(copy)) {
+            it.metadata.insert(key.into(), kept);
+        }
+    }
+}
+
+/// Whether the start `it` has is one the user set with Modify Timecode, where its file's own is
+/// `file_start`. It isn't one the file says too, nor one [`FILE_TC`] says, unless the user set it
+/// while the file couldn't be asked ([`UNVERIFIED_START`]).
+pub(crate) fn start_set_by_hand(it: &ProjectItem, file_start: Option<i64>) -> bool {
+    let start = it.as_media().and_then(|m| m.info.start_timecode);
+    let unverified = || it.metadata.get(UNVERIFIED_START).is_some_and(|set| set.parse().ok() == start);
+    start != file_start && it.metadata.get(FILE_TC).is_some_and(|own| own.parse().ok() != start || unverified())
+}
+
+/// The own start of `item`'s file, read from the file (None inside: the file has none). None where
+/// the file doesn't open, or counts its timecode at another rate or drop-frame than `info`, the
+/// item's: it isn't then the file `info` describes until it is read anew, and its start would read
+/// as another in that count. Err while the host (the browser) is still fetching the bytes, there in
+/// a moment; no mark of that deferred read is left for the next read, and an earlier read's stays.
+fn file_own_start(s: &Session, item: ItemId, info: &MediaInfo) -> Result<Option<Option<i64>>> {
+    let _earlier = crate::transcript::KeepEarlierDeferral(filmcraft_media::pending::take());
+    let opened = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change());
+    if filmcraft_media::pending::take() {
+        return Err(EngineError::Other("the clip's file is still loading; try again in a moment".into()));
+    }
+    let count = |i: &MediaInfo| (i.frame_rate(), i.drop_frame_timecode);
+    Ok(opened.ok().and_then(|(src, _)| (count(src.info()) == count(info)).then_some(src.info().start_timecode)))
+}
+
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item")
         .or_else(|| s.state.project_selection.iter().copied().find(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some()))
@@ -219,8 +280,10 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let m = s.project.item(item).and_then(|i| i.as_media()).ok_or_else(|| bad("clip.modifyTimecode", "not a media clip"))?;
     let rate = m.frame_rate();
     let reset = bool_p(p, "reset").unwrap_or(false);
+    // in the media's own count, as the Metadata panel and the dialog show it
+    let drop_frame = m.info.drop_frame_timecode;
     let frame = if let Some(tc) = str_p(p, "timecode") {
-        Some(parse_timecode(tc, rate, false, 0).map_err(|e| bad("clip.modifyTimecode", format!("timecode: {e:?}")))?)
+        Some(parse_timecode(tc, rate, drop_frame, 0).map_err(|e| bad("clip.modifyTimecode", format!("timecode: {e:?}")))?)
     } else {
         p.get("frame").and_then(Value::as_i64)
     };
@@ -231,19 +294,37 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     if frame.is_some_and(|f| f < 0) {
         return Err(bad("clip.modifyTimecode", "timecode must not be negative"));
     }
-    const FILE_TC: &str = "File Timecode";
+    // The file says its own start; what was kept of it is for one that can't be read here. A reset
+    // waits for one the host is still fetching: what was kept may be another file's. A start set by
+    // hand needn't, and keeps what was kept meanwhile.
+    let file_start = match (reset, frame) {
+        (true, _) => file_own_start(s, item, &m.info)?,
+        (false, Some(_)) => file_own_start(s, item, &m.info).unwrap_or_default(),
+        (false, None) => None,
+    };
     let r = s.edit("Modify Timecode", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;
         let cur = it.as_media().and_then(|m| m.info.start_timecode);
         if reset {
-            // back to the file's own timecode ("none" = the file had none)
-            if let Some(orig) = it.metadata.remove(FILE_TC)
+            it.metadata.remove(UNVERIFIED_START);
+            let kept = it.metadata.remove(FILE_TC).map(|own| own.parse().ok());
+            if let Some(own) = file_start.or(kept)
                 && let Some(m) = it.as_media_mut()
             {
-                m.info.start_timecode = orig.parse::<i64>().ok();
+                m.info.start_timecode = own;
             }
         } else if let Some(f) = frame {
-            it.metadata.entry(FILE_TC.to_string()).or_insert_with(|| cur.map(|c| c.to_string()).unwrap_or_else(|| "none".into()));
+            // beside it, the own start of the file the item has: one an older version kept can be
+            // of a file a relink replaced, and the start set may be that one's
+            let kept = it.metadata.get(FILE_TC).map(|own| own.parse().ok());
+            let own = file_start.or(kept).unwrap_or(cur);
+            it.metadata.insert(FILE_TC.into(), own.map_or_else(|| "none".into(), |c| c.to_string()));
+            if file_start.is_some() || own != Some(f) {
+                it.metadata.remove(UNVERIFIED_START);
+            } else if cur != Some(f) {
+                // set again to the start it has, it stays as it was noted
+                it.metadata.insert(UNVERIFIED_START.into(), f.to_string());
+            }
             if let Some(m) = it.as_media_mut() {
                 m.info.start_timecode = Some(f);
             }

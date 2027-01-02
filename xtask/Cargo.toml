@@ -11,3 +11,7 @@ workspace = true
 [dependencies]
 serde_json = { workspace = true }
 filmcraft-testkit = { workspace = true }
+# Publishes the web build's served interface fonts under fonts/ui/, using the same Embed::serve as crates/text/build.rs.
+craft-fonts-build = { workspace = true }
+# Scratch folder for the discarded served-faces table written by Embed::serve. Already in Cargo.lock.
+tempfile = "3"

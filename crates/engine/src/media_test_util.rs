@@ -1,5 +1,5 @@
 //! Test media made with our own encoders (no ffmpeg needed): short movies of the procedural demo
-//! scenes, written to temporary folders.
+//! scenes, written to temporary folders; and sessions holding test media.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +17,12 @@ pub fn tmp_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("filmcraft-{name}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
+}
+
+/// Write `seconds` of silent mono sound at 48 kHz to `path`, a WAV file. Returns the path.
+pub fn write_wav(path: &Path, seconds: f32) -> String {
+    std::fs::write(path, crate::voiceover::write_wav_f32(&vec![0.0; (48_000.0 * seconds) as usize], 48_000)).unwrap();
+    path.to_string_lossy().into_owned()
 }
 
 /// Write a `frames`-frame `w`×`h` 24 fps movie of a demo scene (with its audio) to `path`.
@@ -41,7 +47,9 @@ pub fn make_movie_at(path: &Path, scene: DemoScene, w: u32, h: u32, rate: FrameR
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);
     let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: rate, ..Default::default() }, 1, 1, None);
@@ -105,12 +113,49 @@ pub fn session_with(files: &[&Path]) -> (Session, Vec<ItemId>, ItemId) {
     (s, items, seq)
 }
 
+/// A session holding 25 fps Bars and Tone, a subclip of it that Make Subclip made over media
+/// frames `start_frame` to `end_frame`, and a subclip of that subclip over the same range:
+/// (session, media, subclip, subclip of the subclip). Make Subclip always parents the media
+/// itself, so the second subclip is added as a loaded project holds one. 25 fps is not the default
+/// rate a subclip item reports for itself, so a value read at the wrong rate shows.
+pub fn subclip_chain(start_frame: i64, end_frame: i64) -> (Session, ItemId, ItemId, ItemId) {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"fps": 25})).unwrap();
+    let media = ItemId(s.execute("file.newBarsAndTone", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap());
+    let r = s.execute("clip.makeSubclip", json!({"item": media.0, "startFrame": start_frame, "endFrame": end_frame})).unwrap();
+    let subclip = ItemId(r["item"].as_u64().unwrap());
+    let it = s.project.item(subclip).unwrap();
+    let label = it.label;
+    let ItemKind::Subclip { range, restrict_trims, .. } = it.kind.clone() else { panic!("Make Subclip makes a subclip") };
+    let nested = Arc::make_mut(&mut s.project).add_item("Nested", label, ItemKind::Subclip { parent: subclip, range, restrict_trims }, None);
+    (s, media, subclip, nested)
+}
+
 /// Render the active sequence at `frame` (scale 1) as straight RGBA8 over black.
 pub fn frame_rgba(s: &mut Session, frame: i64, scale: f32) -> (usize, usize, Vec<u8>) {
     let t = s.sequence_rate().tick_of(frame);
     s.set_playhead(t);
     let img = s.render_program(scale).unwrap();
     (img.w, img.h, img.over_black_rgba8())
+}
+
+/// A host whose first reader is still fetching the file (the browser's `BlobReader`): it marks
+/// the read pending, then reads the file.
+pub struct FetchingFirst(pub Arc<[u8]>, pub std::sync::atomic::AtomicBool);
+impl crate::Services for FetchingFirst {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        Err(std::io::Error::other(format!("{path}: read whole")))
+    }
+    fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        if !self.1.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            filmcraft_media::pending::mark();
+            return Some(Err(filmcraft_media::pending::would_block()));
+        }
+        Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.0.clone()))))
+    }
 }
 
 pub fn psnr(a: &[u8], b: &[u8]) -> f64 {
