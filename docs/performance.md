@@ -467,7 +467,8 @@ Wall time is about `max(render, encode + audio + mux)` instead of the sum. What 
   brings it under the old peak (table below). `Exporter::set_overlap(false)` gives the old behaviour.
 - **Known web issue, not changed here.** `AudioOut::pull` moves its position before the pending check, so
   when a web export retries a batch after a pending audio source, that group of audio is lost. It is
-  independent of the overlap (the web never overlaps); TODO: fix separately.
+  independent of the overlap (the web never overlaps). Fixed separately: the position is now rewound
+  before the retry, except with Loudness Normalization on (the limiter's history cannot be rewound).
 
 On Linux, `perf.stats.export.hardware.residentFrames` counts pictures submitted to NVENC from GPU
 memory. It is included in `export.hardware.frames`. A GPU-rendered export can still use the host
