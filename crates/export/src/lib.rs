@@ -29,7 +29,7 @@ pub mod presets;
 mod raster;
 pub mod settings;
 pub mod still;
-pub use audio_out::LoudnessReport;
+pub use audio_out::{LoudnessReport, measure_mix_loudness};
 pub use job::{Exporter, Step, stepped, timecode_track_supported};
 pub use mxf_out::opatom_audio_paths;
 pub use pcm::{PcmContainer, encode, header, image_sequence_path, write_aiff, write_wav};

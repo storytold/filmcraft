@@ -15,9 +15,10 @@
 
 use std::sync::Arc;
 
-use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_audio_dsp::effects::Limiter;
-use filmcraft_project::{ItemId, Project, Sequence};
+use filmcraft_audio_dsp::loudness::LoudnessSummary;
+use filmcraft_audio_dsp::{AudioEffect, LoudnessMeter};
+use filmcraft_project::{AudioChannels, ItemId, Project, Sequence};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
@@ -30,6 +31,22 @@ pub struct LoudnessReport {
     pub measured_lufs: f64,
     /// Applied gain before the limiter, including bounded loudness correction.
     pub gain_db: f64,
+}
+
+/// Measure the sequence Mix at its sample rate and in its saved channel layout, using the same
+/// input as export's loudness normalization.
+pub fn measure_mix_loudness(project: Arc<Project>, seq: ItemId, range: TimeRange, sources: &dyn SourceProvider) -> Result<LoudnessSummary> {
+    let q = project.sequence(seq).ok_or(ExportError::NoSequence)?;
+    q.check_bounds().map_err(ExportError::Unsupported)?;
+    crate::validate_range(range)?;
+    let mut settings = ExportSettings::default();
+    settings.audio.channels = match q.settings.audio_master {
+        AudioChannels::Mono => 1,
+        AudioChannels::Surround51 => 6,
+        AudioChannels::Stereo | AudioChannels::Adaptive => 2,
+    };
+    let mut out = AudioOut::new(project, seq, &settings, range)?;
+    Ok(out.input_meter(sources, &|| false, false)?.summary())
 }
 
 pub(crate) struct AudioOut {
@@ -122,24 +139,21 @@ impl AudioOut {
         MixStore::create(self.out, self.channels, None)
     }
 
-    /// The loudness pass: measure the integrated loudness of the whole range and set the gain
-    /// that brings it to the target. `cancel` is polled between chunks.
-    pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<()> {
-        let ln = &settings.effects.loudness;
-        if !ln.enabled {
-            return Ok(());
-        }
-        let mut meter = filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels);
+    /// Meter before normalization and limiting, in the exact delivery channel layout. With `keep_mix`
+    /// the folded mix is also streamed to the temporary store that the later passes read back.
+    fn input_meter(&mut self, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool, keep_mix: bool) -> Result<LoudnessMeter> {
+        let sources = filmcraft_render::audio::isolated_sources(sources);
+        let mut meter = LoudnessMeter::new(self.sr as f64, self.channels);
         let mut pos = self.out;
         self.store = None;
-        let mut store = if pos < self.end { self.new_store() } else { None };
+        let mut store = if keep_mix && pos < self.end { self.new_store() } else { None };
         while pos < self.end {
             if cancel() {
                 return Err(ExportError::Cancelled);
             }
             let n = (self.end - pos).min(self.sr as i64) as usize;
             // live: the store being filled is not readable yet
-            let buf = self.mix_live(pos, n, sources);
+            let buf = self.mix_live(pos, n, &sources);
             if store.as_mut().is_some_and(|s| s.append(&buf).is_err()) {
                 store = None;
             }
@@ -151,8 +165,18 @@ impl AudioOut {
             store = None;
         }
         self.store = store;
+        Ok(meter)
+    }
+
+    /// The loudness pass: measure the integrated loudness of the whole range and set the gain
+    /// that brings it to the target. Cancellation is polled between chunks.
+    pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<()> {
+        let ln = &settings.effects.loudness;
+        if !ln.enabled {
+            return Ok(());
+        }
+        let measured = self.input_meter(sources, cancel, true)?.integrated();
         self.measuring = true;
-        let measured = meter.integrated();
         let gain_db = filmcraft_audio_dsp::normalize_gain_db(measured, ln.target_lufs);
         // Limiting changes integrated loudness. Measure the actual limited signal and
         // refine its INPUT gain; the peak ceiling remains in force on every pass.
@@ -165,7 +189,7 @@ impl AudioOut {
         if measured.is_finite() && ln.target_lufs.is_finite() {
             for _ in 0..4 {
                 self.rewind(start, trial_gain);
-                let mut limited = filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels);
+                let mut limited = LoudnessMeter::new(self.sr as f64, self.channels);
                 while self.out < self.end {
                     if cancel() {
                         self.measuring = false;

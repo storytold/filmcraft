@@ -1184,6 +1184,12 @@ impl MediaPool {
     }
 }
 
+#[derive(Clone, Default)]
+struct UsedMedia {
+    seen: Option<OfflineStatus>,
+    audio_error: Option<String>,
+}
+
 /// Clip ▸ Source Settings… of camera raw footage: `s` developed with the item's raw settings.
 fn with_item_raw_settings(s: SharedSource, m: &MediaClip, path: &str) -> SharedSource {
     match &m.interpret.raw {
@@ -1207,7 +1213,7 @@ pub struct PoolProvider {
     /// The media items asked for so far, when recording ([`PoolProvider::recording`]), each with
     /// the offline record it first had as the pool's source was handed out for it: the pool keeps
     /// only the item's latest, which a change of the item while the job runs clears.
-    used: Option<Mutex<BTreeMap<ItemId, Option<OfflineStatus>>>>,
+    used: Option<Mutex<BTreeMap<ItemId, UsedMedia>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
 }
@@ -1263,10 +1269,19 @@ impl PoolProvider {
         let used = used.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let own = self.own.as_ref().map(|own| own.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap_or_default();
         used.into_iter()
-            .filter_map(|(id, seen)| {
-                let st = self.made_offline_in(id).or(seen).or_else(|| match own.get(&id) {
+            .filter_map(|(id, used)| {
+                let st = self.made_offline_in(id).or(used.seen).or_else(|| match own.get(&id) {
                     Some(Some(copy)) => copy.state.shown.get().cloned(),
                     _ => self.pool.offline_status(id),
+                });
+                let st = st.or_else(|| {
+                    let error = used.audio_error?;
+                    let (_, clip, _) = self.project.resolve_media(id)?;
+                    let path = match &clip.media {
+                        MediaRef::File { path } => path.clone(),
+                        MediaRef::Generator(_) => String::new(),
+                    };
+                    Some(OfflineStatus { reason: OfflineReason::Unreadable, path, error })
                 })?;
                 let status = match st.reason {
                     OfflineReason::Missing => "missing",
@@ -1283,6 +1298,8 @@ impl PoolProvider {
 impl filmcraft_render::SourceProvider for PoolProvider {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         let media = self.project.resolve_media(item).map(|(media, _, _)| media);
+        // Only a deferral from this source should affect its open or the decision to cache it.
+        let was_pending = filmcraft_media::pending::take();
         let own = media.and_then(|media| self.own_copy(media));
         let shared = own.is_none();
         let src = match own {
@@ -1290,14 +1307,28 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             None if self.full_res => self.pool.full_res_source(&self.project, item, &*self.services),
             None => self.pool.source_for(&self.project, item, &*self.services),
         };
+        if was_pending && !filmcraft_media::pending::is_set() {
+            filmcraft_media::pending::mark();
+        }
         if let (Some(used), Some(media)) = (&self.used, media) {
             let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
-            let seen = used.entry(media).or_default();
+            let seen = &mut used.entry(media).or_default().seen;
             if shared && seen.is_none() {
                 *seen = self.pool.offline_status(media);
             }
         }
         src
+    }
+
+    fn audio_read_failed(&self, item: ItemId, error: &MediaError) {
+        if let Some(used) = &self.used
+            && !matches!(error, MediaError::Cancelled)
+            && !filmcraft_media::pending::is_set()
+            && let Some((id, _, _)) = self.project.resolve_media(item)
+        {
+            let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
+            used.entry(id).or_default().audio_error.get_or_insert_with(|| error.to_string());
+        }
     }
 }
 

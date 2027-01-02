@@ -157,6 +157,27 @@ nothing to duck under, the clip is left with no keyframes); all take `clips` (de
 `essentialSound.ducking.against.<Type>`, `essentialSound.generateDucking`, `essentialSound.volume.on`,
 `essentialSound.volume.levelDb`, `essentialSound.mute`, `essentialSound.browse.<Type>.<preset>`.
 
+**Loudness measurements** from `audio.measureLoudness {sequence?, of?, track?, clips?, range?, startSeconds?, endSeconds?}` include
+integrated, momentary and short-term loudness, loudness range, sample peak and true peak without editing. The command runs synchronously.
+For a long programme, run it headless to keep the editor responsive, or measure a shorter range.
+`of: "mix"` (default) uses the saved Mix layout before export normalization. This can differ from
+the export channel count set by `audio.channels` in `file.exportMedia`.
+`of: "track"` takes a track ID or name such as `A1` and meters the strip before its destination bus.
+`of: "clips"` returns a reading per audio clip ID (or the selected audio clips in the active sequence),
+using Auto-Match's clip signal before Volume, including active proxies.
+Each reading includes `channels`, the number of channels fed to the meter, or null if the meter
+didn't run. Clips are measured in mono or stereo. For a track, the meter receives six channels
+if the track feeds a 5.1 Mix or submix and two otherwise, even for a mono Mix.
+Nested sequences return `skipped: "nested sequence"` with null clip readings.
+Use `of: "track"` or `of: "mix"` to include their audio.
+When `range`, `startSeconds` and `endSeconds` are omitted, the range is `entire`. Supplying
+either seconds field without `range` selects `custom`, which requires both seconds fields.
+`range` also accepts `inOut` and `workArea`. For a clip, a subrange measures only its overlap
+with the clip; for the mix and a track, only the part inside the sequence, so a range that starts
+after the sequence ends reads as zero seconds with null measurements. Results include `start` /
+`end` in timeline ticks, `seconds`, and nulls for unavailable measurements. `loudnessRangeLu` is null when no complete three-second window passes
+the loudness range gates. `offlineMedia` includes any used source whose audio could not be read.
+
 Project files, auto-save, crash recovery and preferences commands (`file.recover`, `prefs.set`, …) and their
 automation ids are listed in [project-files.md](project-files.md). That file also lists the media
 management commands and dialog ids: offline media and relinking (`media.findMissing`,
