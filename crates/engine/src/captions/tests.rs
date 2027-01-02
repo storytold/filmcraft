@@ -10,6 +10,19 @@ fn demo() -> Session {
     s
 }
 
+/// With no sequence open the captions come with a sequence of their own: one Undo takes back both.
+#[test]
+fn captions_imported_with_no_sequence_open_are_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let srt = dir.path().join("talk.srt");
+    std::fs::write(&srt, "1\n00:00:00,500 --> 00:00:02,000\nHello there\n").unwrap();
+    let mut s = Session::default();
+    s.execute("captions.import", json!({"path": srt.to_string_lossy()})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions.len(), 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.sequences().count(), 0);
+}
+
 #[test]
 fn captions_import_edit_export_and_burn_in() {
     let dir = std::env::temp_dir().join(format!("fc-cap-{}", std::process::id()));
