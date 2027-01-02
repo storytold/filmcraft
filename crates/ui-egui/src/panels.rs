@@ -45,6 +45,7 @@ pub(crate) mod monitor_controls;
 pub(crate) mod monitor_time;
 pub(crate) mod monitor_transport;
 pub mod monitor_view;
+pub(crate) mod monitor_wheel;
 pub mod motion_path;
 pub mod multicam;
 pub(crate) mod new_project;

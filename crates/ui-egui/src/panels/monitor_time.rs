@@ -18,7 +18,7 @@ use serde_json::json;
 use crate::FilmcraftApp;
 use crate::panels::{
     monitor::{self, Which},
-    monitor_view, source_drag,
+    monitor_view, monitor_wheel, source_drag,
 };
 
 /// Ticks in one sample at 48 kHz.
@@ -65,6 +65,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .collect();
     let prefix = monitor_view::prefix(which);
     let width = ui.available_width().max(1.0);
+    monitor_wheel::zoom(app, ui.ctx(), which, ctx, width);
     let (mut time_view, mut fitted) = time_view(app, ui, which, ctx, width);
     let mut playhead = ctx.time;
     let follow = match app.session.prefs.timeline.auto_scroll.as_str() {
@@ -88,7 +89,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     });
     let mut marker_output = None;
     let mut ruler_output = None;
-    TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
+    let view = TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
         .strip()
         .bar()
         .fitted(Bind::bound(&mut fitted))
@@ -117,6 +118,24 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         });
     save_view(app, which, ctx, width, time_view, fitted);
     if let Some(output) = ruler_output {
+        let (ruler, strip) = (output.response.rect, view.output.response.rect);
+        // The zoom zone is the painted bar track alone, so only hovering the scrollbar itself zooms. The
+        // step zone takes everything from a bar-height above the painted scrub bar (the marker row standing
+        // on it included) down to the track's top edge, gap included, so the timeline takes priority
+        // everywhere else near the bar, as in Premiere.
+        let bar = monitor_wheel::keyed_bounds(ui.ctx(), &format!("{prefix}.zoomBar.track"))
+            .filter(|r| r.height() <= 24.0)
+            .or_else(|| {
+                monitor_wheel::keyed_bounds(ui.ctx(), &format!("{prefix}.zoomBar"))
+                    .filter(|r| r.height() <= 24.0)
+                    .map(|thumb| egui::Rect::from_min_max(egui::Pos2::new(strip.left(), thumb.top()), egui::Pos2::new(strip.right(), thumb.bottom())))
+            })
+            .unwrap_or_else(|| egui::Rect::from_min_max(egui::Pos2::new(strip.left(), strip.bottom() - 16.0), strip.max));
+        let top = marker_output.as_ref().map_or(ruler.top(), |m| m.response.rect.top());
+        let extended = (top - (ruler.bottom() - top)).max(0.0);
+        let ruler = egui::Rect::from_min_max(egui::Pos2::new(ruler.left(), extended), egui::Pos2::new(ruler.right(), bar.top()));
+        monitor_wheel::claim(app, ui, which, monitor_wheel::Zone::Ruler, ruler);
+        monitor_wheel::claim(app, ui, which, monitor_wheel::Zone::ZoomBar, bar);
         // The ruler emits press proposals in its update; each pass sees only its own events.
         if !output.playhead.events.is_empty() {
             seek(app, which, ctx.rate.snap(playhead));
@@ -172,7 +191,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
 }
 
 /// Stops `which`'s transport and moves its playhead to `time`.
-fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
+pub(super) fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
     if which == Which::Source {
         app.stop_source();
     } else {
