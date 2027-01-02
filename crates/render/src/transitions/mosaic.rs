@@ -26,6 +26,13 @@ fn cell(x: f32, y: f32, hex: bool) -> (f32, f32, f32) {
     (u, v, 0.5 - dx.max(0.5 * dx + ROW * (y - v).abs()))
 }
 
+/// Tile centre relative to a tile at the frame centre, in units of one pitch.
+pub(super) fn centred_cell(x: f32, y: f32, hex: bool) -> (f32, f32) {
+    let y0 = if hex { ROW * 0.5 } else { 0.5 };
+    let (u, v, _) = cell(x + 0.5, y + y0, hex);
+    (u - 0.5, v - y0)
+}
+
 /// The same sample and reveal time apply to every pixel in a tile.
 fn reveal(t: &Tx) -> impl Fn(f32, f32, f32) -> f32 {
     let p = match t.choice("easing") {

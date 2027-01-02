@@ -571,6 +571,40 @@ fn deterministic() {
 }
 
 #[test]
+fn shape_dissolve_spreads_out_from_the_centre_and_keeps_saved_pixel_grids() {
+    let fresh = filmcraft_project::find_effect("shape_dissolve").unwrap().instance();
+    // Two frame sizes should show the same ring of small shapes, with gaps between neighbours.
+    for scale in [1, 2] {
+        let (w, h) = (400 * scale, 240 * scale);
+        let a = Image::new(w, h);
+        let b = Image::filled(w, h, [1.; 4]);
+        let early = apply(&fresh, &a, &b, 0.25);
+        let alpha = |offset| early.get(w / 2 + offset * scale, h / 2)[3];
+        assert!(alpha(0) > alpha(10) && alpha(20) > alpha(10));
+        assert!(alpha(20) > alpha(180));
+        // At the cut both shots should still cover substantial areas.
+        let mid = apply(&fresh, &a, &b, 0.5);
+        let incoming = mid.px.chunks_exact(4).map(|p| p[3]).sum::<f32>() / (w * h) as f32;
+        assert!((0.4..0.6).contains(&incoming), "{incoming}");
+        let late = apply(&fresh, &a, &b, 0.75);
+        assert!(late.get(w / 2 + 180 * scale, h / 2)[3] > alpha(180));
+    }
+
+    let (a, b) = (frame_a(), frame_b());
+    let mut saved = fresh.clone();
+    saved.params.retain(|id, _| !matches!(id.as_str(), "grid" | "tile_count" | "shape" | "order"));
+    saved.param_mut("size").unwrap().value = ParamValue::Float(18.);
+    let mut explicit = fresh.clone();
+    for key in ["grid", "shape", "order"] {
+        explicit.param_mut(key).unwrap().value = ParamValue::Choice(0);
+    }
+    explicit.param_mut("size").unwrap().value = ParamValue::Float(18.);
+    for p in [0.25, 0.5, 0.75] {
+        assert!(apply(&saved, &a, &b, p) == apply(&explicit, &a, &b, p));
+    }
+}
+
+#[test]
 fn halftone_wipe_reveals_separate_dots_before_they_merge() {
     let outgoing = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
     let incoming = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);
@@ -678,6 +712,13 @@ fn every_parameter_changes_the_picture() {
         for pd in &d.params {
             let Some(v) = changed(pd) else { continue };
             let mut base = base.clone();
+            if d.id == "shape_dissolve" {
+                match pd.id {
+                    "size" => base.param_mut("grid").unwrap().value = ParamValue::Choice(0),
+                    "seed" => base.param_mut("order").unwrap().value = ParamValue::Choice(0),
+                    _ => {}
+                }
+            }
             if d.id == "radial_wipe" {
                 if pd.id == "corner" {
                     base.param_mut("style").unwrap().value = ParamValue::Choice(0);

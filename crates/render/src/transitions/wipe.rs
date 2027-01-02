@@ -95,7 +95,7 @@ pub(crate) fn field_wipe(t: &Tx, st: WipeStyle, field: impl Fn(f32, f32) -> f32 
     sweep(t, st, field_range(t.wf, t.hf, &field), field)
 }
 
-fn sweep(t: &Tx, st: WipeStyle, (lo, hi): (f32, f32), field: impl Fn(f32, f32) -> f32 + Sync) -> Image {
+pub(super) fn sweep(t: &Tx, st: WipeStyle, (lo, hi): (f32, f32), field: impl Fn(f32, f32) -> f32 + Sync) -> Image {
     let m = st.margin() + (hi - lo) * 0.01;
     let thr = lo - m + t.p * (hi - lo + 2.0 * m);
     paint(t.w, t.h, |x, y| wipe_px(&st, t.pa(x, y), t.pb(x, y), field(x, y) - thr))
