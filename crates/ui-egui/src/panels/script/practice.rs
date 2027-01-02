@@ -357,13 +357,17 @@ pub(crate) fn example_monitor(app: &mut FilmcraftApp) -> Option<&mut FilmcraftAp
 }
 
 /// Runs `show` on the private example monitor with the app's audio output and automation registry, so what it draws
-/// and plays is the app's; `None` when no example shows. A monitor of a project that was closed since is closed.
+/// and plays is the app's, on the app's stepped time in a headless harness; `None` when no example shows. A monitor of a project that was closed since is closed.
 pub(crate) fn with_example_monitor<R>(app: &mut FilmcraftApp, show: impl FnOnce(&mut FilmcraftApp) -> R) -> Option<R> {
     if app.script_practice.as_ref()?.preview.as_ref().is_some_and(|monitor| !Arc::ptr_eq(&monitor.session.project_instance, &app.session.project_instance)) {
         close_example(app);
     }
     let monitor = app.script_practice.as_mut()?.preview.as_deref_mut()?;
     monitor.ui.language.clone_from(&app.ui.language);
+    monitor.stepped_time = app.stepped_time;
+    if app.stepped_time {
+        monitor.ui_clock = app.ui_clock;
+    }
     std::mem::swap(&mut monitor.audio, &mut app.audio);
     std::mem::swap(&mut monitor.auto, &mut app.auto);
     let result = show(monitor);
@@ -434,6 +438,31 @@ mod tests {
 
     fn app() -> FilmcraftApp {
         FilmcraftApp::new(Session::default(), &egui::Context::default())
+    }
+
+    /// An example plays on the stepped time of the headless harness its window runs in.
+    #[test]
+    fn an_example_plays_on_the_harness_stepped_time() {
+        let mut app = app();
+        app.audio = None;
+        open(&mut app);
+        let source = document(&app).unwrap().slates[0].takes[0].source.unwrap();
+        open_example(&mut app, source, Some(Tick::ZERO), true).unwrap();
+        example_monitor(&mut app).unwrap().play_source().unwrap();
+        let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
+            crate::framework::install_headless(&cc.egui_ctx);
+            app
+        });
+        harness.step();
+        example_monitor(harness.state_mut()).unwrap().ui_clock_offset = Some(1_000.0);
+        let position = |app: &FilmcraftApp| visible_source(app).session.state.source_playhead.seconds();
+        let (time, from) = (harness.ctx.input(|i| i.time), position(harness.state()));
+        for _ in 0..4 {
+            harness.step();
+        }
+        let (simulated, played) = (harness.ctx.input(|i| i.time) - time, position(harness.state()) - from);
+        assert!(simulated >= 1.0);
+        assert!((played - simulated).abs() < 0.1, "{simulated} s of steps played {played:.3} s");
     }
 
     #[test]
