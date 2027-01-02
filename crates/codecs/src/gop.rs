@@ -642,45 +642,36 @@ fn decode_pool() -> Option<&'static rayon::ThreadPool> {
     .as_ref()
 }
 
+/// Whether this thread belongs to a rayon pool other than `pool`.
+#[cfg(not(target_arch = "wasm32"))]
+fn on_other_rayon_pool(pool: &rayon::ThreadPool) -> bool {
+    rayon::current_thread_index().is_some() && pool.current_thread_index().is_none()
+}
+
 /// Run a cache's decoding, its lock held by the caller, on [`decode_pool`], the caller waiting
-/// without doing other rayon work meanwhile (#480).
+/// without doing other rayon work meanwhile (#480, #7221).
 ///
 /// That decoding starts rayon work (a decoder's slices, cropping and rotating the frames). On the
 /// pool of the render jobs that ask the cache for frames, a worker that took part of it could,
 /// waiting inside it, pick up another of those jobs and block on the lock: the lock holder then
 /// waits for its work on the blocked worker's stack, and that worker for the lock, for good (an
 /// export of rotated iPhone clips stopped making frames). On the decode pool that work only ever
-/// runs beside other caches' decoding, which never waits for a cache's lock. A caller that is a
-/// rayon worker would also run other jobs of its pool while it waits for the decode pool, some
-/// of them asking for a cache's lock while it holds this one: it waits on a plain thread instead.
+/// runs beside other caches' decoding, which never waits for a cache's lock.
+///
+/// A plain caller enters [`decode_pool`] with `install`, which blocks without stealing. A caller
+/// on another rayon pool would steal its own pool's jobs inside `install` or a rayon scope, so it
+/// stays on its thread and [`GopCache::run_decoder`] ships each decoder step onto [`decode_pool`]
+/// via `spawn` and waits on a channel instead, avoiding both work stealing and a per-call thread.
 fn isolated<T: Send>(f: impl FnOnce() -> crate::Result<T> + Send) -> crate::Result<T> {
-    let ctx = filmcraft_media::cancel::Context::current();
-    let resident = filmcraft_frame::wants_resident_nv12();
-    let job = move || filmcraft_frame::with_resident_nv12(resident, || ctx.run(f));
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(pool) = decode_pool() {
-        if rayon::current_thread_index().is_none() {
-            return pool.install(job);
-        }
-        let slot = Mutex::new(Some(job));
-        let waited = std::thread::scope(|scope| {
-            let spawned = std::thread::Builder::new().name("decode-wait".into()).spawn_scoped(scope, || {
-                let job = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-                job.map(|job| pool.install(job))
-            });
-            spawned.map(std::thread::ScopedJoinHandle::join)
-        });
-        return match waited {
-            Ok(Ok(Some(r))) => r,
-            Ok(Err(_)) => Err(CodecError::Decode("internal error while decoding".into())),
-            // no thread to wait on: decode here, as before
-            Ok(Ok(None)) | Err(_) => match slot.into_inner().unwrap_or_else(PoisonError::into_inner) {
-                Some(job) => job(),
-                None => Err(CodecError::Decode("internal error while decoding".into())),
-            },
-        };
+    if let Some(pool) = decode_pool()
+        && rayon::current_thread_index().is_none()
+    {
+        let ctx = filmcraft_media::cancel::Context::current();
+        let resident = filmcraft_frame::wants_resident_nv12();
+        return pool.install(move || filmcraft_frame::with_resident_nv12(resident, || ctx.run(f)));
     }
-    job()
+    f()
 }
 
 /// Most sync candidates, and bytes read from them, one search for a random-access sample may try.
@@ -1080,6 +1071,44 @@ impl GopCache {
         isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft))
     }
 
+    /// Run a decoder step on [`decode_pool`] when called from a worker of another rayon pool,
+    /// blocking on a channel so the caller does not steal from its own pool while holding the
+    /// cache lock (#480, #7221). Plain callers and [`decode_pool`] workers run inline because
+    /// [`isolated`] already placed them on [`decode_pool`].
+    fn run_decoder<R: Send + 'static>(&self, st: &mut State, op: impl FnOnce(&mut dyn VideoDecoder) -> R + Send + 'static) -> crate::Result<R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pool) = decode_pool()
+            && on_other_rayon_pool(pool)
+        {
+            let mut decoder = st.decoder.take().ok_or_else(|| CodecError::Decode("no video decoder".into()))?;
+            let ctx = filmcraft_media::cancel::Context::current();
+            let resident = filmcraft_frame::wants_resident_nv12();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            pool.spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    let out = filmcraft_frame::with_resident_nv12(resident, || ctx.run(|| op(&mut *decoder)));
+                    (decoder, out)
+                }));
+                let _ = tx.send(outcome);
+            });
+            return match rx.recv() {
+                Ok(Ok((decoder, out))) => {
+                    st.decoder = Some(decoder);
+                    Ok(out)
+                }
+                Ok(Err(_)) | Err(_) => {
+                    self.shared.pool.decoders.fetch_sub(1, Ordering::Relaxed);
+                    st.next = usize::MAX;
+                    Err(CodecError::Decode("internal error while decoding".into()))
+                }
+            };
+        }
+        let Some(decoder) = st.decoder.as_mut() else {
+            return Err(CodecError::Decode("no video decoder".into()));
+        };
+        Ok(op(&mut **decoder))
+    }
+
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
     fn decode_until(&self, st: &mut State, s: &dyn VideoSamples, i: usize, want_pts: i64, late_before: Option<i64>, draft: bool) -> crate::Result<Taken> {
         let n = s.count();
@@ -1097,8 +1126,8 @@ impl GopCache {
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
-            if let Some(d) = st.decoder.as_mut() {
-                d.reset();
+            if st.decoder.is_some() {
+                self.run_decoder(st, |d| d.reset())?;
             }
             st.next = key;
             st.start = key;
@@ -1136,10 +1165,8 @@ impl GopCache {
                 SKIPPED.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            let Some(decoder) = st.decoder.as_mut() else {
-                return Err(CodecError::Decode("no video decoder".into()));
-            };
-            let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            let pts = s.pts(k);
+            let out = self.run_decoder(st, move |d| timed(|| d.decode(&data, pts)))??;
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
             keep(&mut mine, self.store_output(st, out, want_pts));
@@ -1148,7 +1175,7 @@ impl GopCache {
             }
         }
         if st.cached(want_pts, draft).is_none() {
-            let out = st.decoder.as_mut().map(|d| timed(|| d.flush())).unwrap_or_default();
+            let out = if st.decoder.is_some() { self.run_decoder(st, |d| timed(|| d.flush()))? } else { Vec::new() };
             keep(&mut mine, self.store_output(st, out, want_pts));
             st.next = usize::MAX;
         }
