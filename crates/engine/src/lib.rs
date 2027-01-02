@@ -428,6 +428,7 @@ struct Checkpoint {
     state: EditorState,
     undo: usize,
     redo: Vec<HistoryStep>,
+    revision: u64,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -1476,14 +1477,27 @@ impl Session {
     }
 
     fn checkpoint(&self) -> Checkpoint {
-        Checkpoint { project: self.project.clone(), state: self.state.clone(), undo: self.history.undo.len(), redo: self.history.redo.clone() }
+        Checkpoint {
+            project: self.project.clone(),
+            state: self.state.clone(),
+            undo: self.history.undo.len(),
+            redo: self.history.redo.clone(),
+            revision: self.revision,
+        }
     }
 
     /// Take back the edits made since `to`, and their undo steps. No step from before it may have
-    /// left the history since.
+    /// left the history since. When nothing was edited, a saved project stays saved. After a real
+    /// edit the session stays modified: the auto-save worker may already have written that edit.
     fn roll_back(&mut self, to: Checkpoint) {
         self.history.undo.truncate(to.undo);
         self.history.redo = to.redo;
+        // every edit moves the revision: when neither it nor the project moved, nothing was
+        // edited, and only the editor state is put back
+        if self.revision == to.revision && Arc::ptr_eq(&self.project, &to.project) {
+            self.state = to.state;
+            return;
+        }
         self.history.merge_key = None;
         let previous = std::mem::replace(&mut self.project, to.project);
         self.note_transcript_changes(&previous);
