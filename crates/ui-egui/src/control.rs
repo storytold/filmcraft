@@ -992,11 +992,29 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().unwrap_or(json!({}));
             let invoke = if req.method == "engine.execute" { crate::menus::invoke_command } else { crate::menus::invoke };
+            // `expect`: run only if the project is in that state (#6800). Compared here; the
+            // engine then refuses if a finished job's result it stores first changes the project.
+            let expect = match p.get("expect") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(expect)) => Some(expect.as_str()),
+                // anything else must not run the command as if it were unguarded
+                Some(_) => return err("`expect` must be a state string"),
+            };
+            if let Some(expect) = expect {
+                if let Err(e) = app.session.check_state(expect) {
+                    return err(e.to_string());
+                }
+                app.session.expect_next(Some(expect.to_string()));
+            }
             // `engine.execute` never opens a parameter dialog (#1540); `ui.menu.invoke` is the menu
             app.engine_call = req.method == "engine.execute";
             let r = invoke(app, ctx, id, params);
             app.engine_call = false;
-            Reply::from_result(r)
+            app.session.expect_next(None);
+            match (r, expect) {
+                (Ok(result), Some(_)) => ok(json!({"result": result, "state": app.session.state()})),
+                (r, _) => Reply::from_result(r),
+            }
         }
         "engine.commands" => Reply::from_result(app.session.execute("command.list", json!({})).map_err(|e| e.to_string())),
         "ui.menu.list" => ok(menu_list(app)),
