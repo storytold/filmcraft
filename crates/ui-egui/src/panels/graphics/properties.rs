@@ -6,10 +6,13 @@ use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, I
 use craft::color_ui::ui::{ColorPopover, PickedColor};
 use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
+use craft::keymap::CommandRef;
+use craft::menu::{Item, Node};
 use craft::theme::{ControlSize, Srgba};
 use craft::timeline::ui::keyframes::AnimationToggle;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
+use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Entry, LabelKind, LabelScheme, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
     Sizing, ToggleColumn,
@@ -17,6 +20,7 @@ use craft::ui::contract::{
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, ToggleCell};
+use craft::ui::menu::Menu;
 use craft::ui::notices::NoticeAction;
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::pickers::Select;
@@ -381,6 +385,43 @@ impl ItemSource<usize> for LayerRows {
     }
 }
 
+/// The open context menu of a row of the layer list.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerMenu {
+    /// The list it was opened in: Properties and Essential Graphics can both show the layers.
+    list: egui::Id,
+    clip: ClipId,
+    layer: usize,
+    at: egui::Pos2,
+}
+
+/// The right-clicked layer's menu: Copy, Paste, Duplicate and Delete Layer (#2264, #2265). It acts on that layer,
+/// selected or not; Edit ▸ Copy, Paste and Duplicate act on the selected layers while the panel has focus.
+fn layer_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, layers: usize, list: &egui::Response) {
+    let Some(menu) = app.ui.graphic_layer_menu.filter(|menu| menu.list == list.id) else { return };
+    let layer = menu.layer;
+    if menu.clip != clip || layer >= layers {
+        app.ui.graphic_layer_menu = None;
+        return;
+    }
+    let item = |part: &str, label: &str, command: &str, params: Value| {
+        Item::new(CommandRef::with_params(command, params), label.to_owned()).key(format!("graphics.layers.{layer}.menu.{part}"))
+    };
+    let nodes = [
+        Node::from(item("copy", tl!("Copy"), "graphics.copyLayer", json!({"clip": clip.0, "layers": [layer]}))),
+        Node::from(item("paste", tl!("Paste"), "graphics.pasteLayer", json!({"clip": clip.0})).enabled(!app.session.state.layer_clipboard.is_empty())),
+        Node::from(item("duplicate", tl!("Duplicate"), "graphics.duplicateLayer", json!({"clip": clip.0, "layers": [layer]}))),
+        Node::Separator,
+        Node::from(item("delete", tl!("Delete Layer"), "graphics.deleteLayer", json!({"clip": clip.0, "layer": layer}))),
+    ];
+    let mut open = true;
+    let shown =
+        Menu::context(tl!("Layers"), list).anchor(Anchor::Point(menu.at)).open(Bind::bound(&mut open)).show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
+    if !open || shown.output.closed.is_some() {
+        app.ui.graphic_layer_menu = None;
+    }
+}
+
 fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, sel: Option<usize>) {
     let indices = layer_indices(&it.effects);
     let rows = LayerRows {
@@ -462,10 +503,15 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                         .automation_key(format!("graphics.layers.{layer}"))
                 });
             for event in out.events {
-                if let CollectionEvent::Toggle(edit) = event {
-                    toggles.push(edit);
+                match event {
+                    CollectionEvent::Toggle(edit) => toggles.push(edit),
+                    CollectionEvent::ContextMenu(request) => {
+                        app.ui.graphic_layer_menu = Some(LayerMenu { list: out.response.id, clip, layer: request.key, at: request.at });
+                    }
+                    _ => {}
                 }
             }
+            layer_menu(app, ui, clip, indices.len(), &out.response);
         });
     });
     if open {

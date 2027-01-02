@@ -113,6 +113,7 @@ Timecode and Clip Name effects also draw with the text engine.
 | `graphics.selectLayer` | layer list / monitor click (Shift-click adds or removes) | `clip`, `layers` |
 | `graphics.moveLayers` | dragging selected layers on the Program monitor | `clip`, `layers` (default: the selected layers), `delta` `[dx, dy]` in graphic pixels — one undo step; pinned layers keep following their targets (moved together with its target, a pinned layer moves once, with it) |
 | `graphics.deleteLayer`, `graphics.arrangeLayer` | layer list | `clip`, `layer`, `to` (front/back/forward/backward/index) |
+| `graphics.copyLayer`, `graphics.pasteLayer`, `graphics.duplicateLayer` | layer list right-click ▸ Copy / Paste / Duplicate; Edit ▸ Copy, Paste and Duplicate while Properties or Essential Graphics has focus and a layer is selected | `clip`, `layers` (default: the selected layers). Copies keep every property, keyframe and mask and are independent of the original: each gets its own layer uid, a Responsive Design pin between two copied layers moves to the copies, and a pin to a layer the destination graphic does not have is dropped. Paste adds the copied layers in front of another or the same graphic's layers; Duplicate puts each copy just in front of its original. Both select the new layers; one undo step each |
 | `graphics.align` | Align and Transform | `align` (left/hcenter/right/top/vcenter/bottom), `to` (frame/group/selection), `layers` |
 | `graphics.alignFrame.<how>` | Align to Video Frame ▸ Left / Center Horizontally / Right / Top / Center Vertically / Bottom | each selected layer to the frame |
 | `graphics.alignGroup.<how>` | Align to Video Frame as Group ▸ … | the selected layers' union to the frame (2+ layers; relative positions kept) |
@@ -159,7 +160,8 @@ small caps / underline / strikethrough, kerning and ligatures; the wrench in the
 Properties**: Text Layer Type and Ligatures), **Shape**, and **Appearance** (fill, two strokes, background,
 shadow). Automation ids: `graphics.layers.<n>`, `graphics.prop.<parameter id>`,
 `graphics.align.<how>`, `graphics.distribute.<axis>`, `graphics.sourceText`, `graphics.NewTextLayer`,
-`graphics.NewRectangle`, `graphics.NewEllipse`, `graphics.deleteLayer`, `graphics.section.<name>`,
+`graphics.NewRectangle`, `graphics.NewEllipse`, `graphics.deleteLayer`,
+`graphics.layers.<n>.menu.<copy|paste|duplicate|delete>`, `graphics.section.<name>`,
 `graphics.textProperties` (the wrench) and form keys `graphics.textProperties.type`,
 `.type.point`, `.type.paragraph`, `.ligatures`, `.ok`, `.cancel`.
 

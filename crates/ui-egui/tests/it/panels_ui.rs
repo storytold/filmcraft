@@ -762,6 +762,93 @@ fn middle_closing_an_inactive_project_tab_keeps_the_inspector_target() {
     assert_eq!(d.label("info.item"), name, "closing a tab must not select its stale item; focused={focused:?}, source={source:?}");
 }
 
+/// #2264, #2265: with the graphic editor focused and a layer selected, Edit ▸ Copy / Paste /
+/// Duplicate act on graphic layers; with the Timeline focused they stay clip edits.
+#[test]
+fn edit_copy_paste_duplicate_act_on_graphic_layers_in_the_graphic_editor() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newRectangle", json!({"position": [300, 200], "size": [100, 60]}))["clip"].as_u64().unwrap();
+    d.exec("graphics.newEllipse", json!({"clip": clip, "position": [500, 400], "size": [40, 40]}));
+    let count = |d: &mut Driver| d.exec("graphics.list", json!({"clip": clip}))["layers"].as_array().unwrap().len();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    // the Timeline has focus: Copy copies the clip, not a layer
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy"}));
+    assert!(d.app().session.state.layer_clipboard.is_empty());
+    // the graphic editor has focus: Copy / Paste / Duplicate act on the selected layer
+    d.ok("ui.set", json!({"focused": "Properties"}));
+    d.frames(2);
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy"}));
+    assert_eq!(d.app().session.state.layer_clipboard.len(), 1);
+    d.ok("ui.menu.invoke", json!({"id": "edit.paste"}));
+    assert_eq!(count(&mut d), 3);
+    assert_eq!(d.app().session.state.graphic_layers, vec![2], "the pasted layer is selected");
+    d.ok("ui.menu.invoke", json!({"id": "edit.duplicate"}));
+    assert_eq!(count(&mut d), 4);
+    assert_eq!(d.app().session.state.graphic_layers, vec![3]);
+    // Edit ▸ Paste is enabled for copied layers, whatever the clip clipboard holds (#2460 review)
+    d.app().session.state.clipboard.clear();
+    let paste = |d: &mut Driver| {
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|m| m["id"] == "edit.paste").unwrap()["enabled"] == true
+    };
+    assert!(paste(&mut d), "Paste is enabled for the copied layer");
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    assert!(!paste(&mut d), "the Timeline has no clips to paste");
+    // Cmd+D duplicates the layer in the graphic editor, not a transition (#2460 review)
+    for panel in ["Properties", "Essential Graphics"] {
+        d.ok("ui.set", json!({"focused": panel}));
+        d.frames(2);
+        let n = count(&mut d);
+        d.ok("ui.key", json!({"key": "Cmd+D"}));
+        d.frames(2);
+        assert_eq!(count(&mut d), n + 1, "Cmd+D in {panel}");
+    }
+}
+
+/// #2264, #2265: a right-click on a row of the layer list opens Copy, Paste, Duplicate and Delete Layer for that
+/// layer, whichever one is selected.
+#[test]
+fn the_layer_list_menu_acts_on_the_clicked_layer() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newRectangle", json!({"position": [300, 200], "size": [100, 60]}))["clip"].as_u64().unwrap();
+    d.exec("graphics.newEllipse", json!({"clip": clip, "position": [500, 400], "size": [40, 40]}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [1]}));
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    d.frames(3);
+    let kinds = |d: &mut Driver| -> Vec<String> {
+        let list = d.exec("graphics.list", json!({"clip": clip}));
+        list["layers"].as_array().unwrap().iter().map(|l| l["kind"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(kinds(&mut d), ["Rectangle", "Ellipse"]);
+    let open = |d: &mut Driver, layer: usize| {
+        d.ok("ui.click", json!({"id": format!("graphics.layers.{layer}"), "button": "right"}));
+        d.frames(3);
+    };
+    let choose = |d: &mut Driver, layer: usize, part: &str| {
+        open(d, layer);
+        d.click(&format!("graphics.layers.{layer}.menu.{part}"));
+        d.frames(3);
+        assert!(!d.has(&format!("graphics.layers.{layer}.menu.{part}")), "choosing {part} closes the menu");
+    };
+    // nothing copied yet: Paste is there but does nothing
+    open(&mut d, 0);
+    d.click("graphics.layers.0.menu.paste");
+    d.frames(3);
+    assert_eq!(kinds(&mut d).len(), 2, "Paste is disabled with nothing copied");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    choose(&mut d, 0, "copy");
+    choose(&mut d, 1, "paste");
+    assert_eq!(kinds(&mut d), ["Rectangle", "Ellipse", "Rectangle"], "the clicked rectangle was copied, not the selected ellipse");
+    choose(&mut d, 1, "duplicate");
+    assert_eq!(kinds(&mut d), ["Rectangle", "Ellipse", "Ellipse", "Rectangle"]);
+    choose(&mut d, 0, "delete");
+    assert_eq!(kinds(&mut d), ["Ellipse", "Ellipse", "Rectangle"]);
+}
+
 #[test]
 fn metadata_custom_name_edits_without_renaming_clip() {
     let mut d = Driver::demo();

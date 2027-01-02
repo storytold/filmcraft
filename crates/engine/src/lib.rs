@@ -625,6 +625,14 @@ pub struct EditorState {
     /// Sequence markers copied with the clipboard clips (start relative to the copied range).
     #[serde(skip)]
     pub clipboard_markers: Vec<filmcraft_project::Marker>,
+    /// Graphic layers copied with `graphics.copyLayer`, back to front; `graphics.pasteLayer` adds
+    /// them to a graphic clip (#2264, #2265).
+    #[serde(skip)]
+    pub layer_clipboard: Vec<filmcraft_project::EffectInstance>,
+    /// The graphic clip the layer clipboard was copied from: a pin to a layer that wasn't copied
+    /// keeps its target only when pasting back into it (uids are per graphic).
+    #[serde(skip)]
+    pub layer_clipboard_clip: Option<filmcraft_project::ClipId>,
     /// Transitions copied with the clipboard clips (#3450): those whose every clip is copied, with
     /// their track kind and relative track index (start relative to the copied range, `from`/`to`
     /// still the copied clips' original ids).
@@ -1682,6 +1690,7 @@ impl Session {
             self.state.caption_selection.clear();
         }
         self.state.project_selection.retain(|i| p.item(*i).is_some());
+        graphics::drop_stale_layer_source(self);
         self.drop_stale_gap();
     }
 

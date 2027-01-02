@@ -815,6 +815,9 @@ pub struct UiState {
     /// On-monitor text editing (Type tool / double-click on a text layer).
     #[serde(default)]
     pub gfx_edit: Option<GfxEdit>,
+    /// The open context menu of the graphic editor's layer list.
+    #[serde(skip)]
+    pub graphic_layer_menu: Option<crate::panels::graphics::LayerMenu>,
     /// Multi-Camera Record On/Off (key 0): playing in the Multi-Camera view records cuts.
     #[serde(default = "yes")]
     pub multicam_record: bool,
@@ -977,6 +980,7 @@ impl Default for UiState {
             caption_export_format: None,
             transcript_export: TranscriptExportChoice::default(),
             gfx_edit: None,
+            graphic_layer_menu: None,
             multicam_record: true,
             monitors: Default::default(),
             guide_dialog: None,

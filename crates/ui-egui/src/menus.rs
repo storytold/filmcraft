@@ -530,6 +530,9 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
+        // In the graphic editor these act on layers (`route_command`), whatever the clip clipboard or the Project
+        // panel's selection holds.
+        "edit.copy" | "edit.paste" | "edit.duplicate" if graphic_layer_edit(app, id) => true,
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
             crate::panels::script::history_enabled(app, id).unwrap_or(false)
@@ -1348,6 +1351,13 @@ fn route_command(
             }
             return r;
         }
+        // In the graphic editor (Properties / Essential Graphics) with a graphic clip selected,
+        // Copy and Duplicate act on its selected layers, and Paste puts copied layers into it
+        // (#2264, #2265). Without a selected layer (Copy, Duplicate) or copied layers (Paste) they do
+        // what they always did.
+        "edit.copy" | "edit.paste" | "edit.duplicate" if params.as_object().is_none_or(|m| m.is_empty()) && graphic_layer_edit(app, id) => {
+            return invoke(app, ctx, graphic_layer_command(id), json!({}));
+        }
         // Files or an image on the system clipboard paste into the Timeline, or import into the
         // Project panel (#611). Copying clips puts their names there as text, so media copied
         // *after* them still wins; while the clipboard still holds those names, Paste of
@@ -1518,6 +1528,25 @@ fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
     let text = names.join("\n");
     let text = if text.trim().is_empty() { format!("{} clips", names.len()) } else { text };
     craft::ui::runtime::commands::ClipboardHandle::of(ctx).put(&[craft::ui::runtime::commands::ClipItem::Text(text.into())]);
+}
+
+/// The command that does for graphic layers what Edit ▸ Copy, Paste or Duplicate (`id`) does for clips.
+fn graphic_layer_command(id: &str) -> &'static str {
+    match id {
+        "edit.copy" => "graphics.copyLayer",
+        "edit.paste" => "graphics.pasteLayer",
+        _ => "graphics.duplicateLayer",
+    }
+}
+
+/// Whether Edit ▸ Copy / Paste / Duplicate (`id`) acts on graphic layers: the graphic editor has
+/// focus with a graphic clip selected, and a layer is selected (Copy, Duplicate) or layers were
+/// copied (Paste).
+fn graphic_layer_edit(app: &FilmcraftApp, id: &str) -> bool {
+    if !matches!(app.ui.focused, PanelKind::Properties | PanelKind::EssentialGraphics) || !crate::panels::graphics::graphic_selected(app) {
+        return false;
+    }
+    if id == "edit.paste" { !app.session.state.layer_clipboard.is_empty() } else { !app.session.state.graphic_layers.is_empty() }
 }
 
 /// Paste the files or the image on the clipboard: placed on the Timeline when it has focus,
