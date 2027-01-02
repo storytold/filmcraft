@@ -1141,6 +1141,45 @@ fn two_pass_and_cbr_h264() {
     }
 }
 
+/// The software encoder's B-frame delay is one frame from the second picture on and none for a
+/// single one: a file of any length starts at 0 and shows every frame.
+#[test]
+fn short_h264_exports_show_every_frame() {
+    let (p, seq, m) = matte([0.2, 0.5, 0.8, 1.0], 320, 180, Some(-6.0));
+    let dir = Scratch::new("short-h264");
+    let r = FrameRate::FPS_24;
+    for (multiplexer, include_audio, bitrate_mode) in [
+        (Multiplexer::Mp4, false, BitrateMode::Vbr1Pass),
+        (Multiplexer::Mp4, true, BitrateMode::Vbr1Pass),
+        (Multiplexer::Mp4, false, BitrateMode::Vbr2Pass),
+        (Multiplexer::Mov, false, BitrateMode::Vbr1Pass),
+        (Multiplexer::Mkv, false, BitrateMode::Vbr1Pass),
+        (Multiplexer::Mkv, true, BitrateMode::Vbr1Pass),
+    ] {
+        for frames in [1, 2, 3] {
+            let label = format!("{multiplexer:?}, audio {include_audio}, {bitrate_mode:?}, {frames} frames");
+            let path = dir.path(&format!("out.{}", multiplexer.id()));
+            let range = Some(TimeRange::new(Tick::ZERO, r.tick_of(frames)));
+            let s = ExportSettings { format: Format::H264, path: path.clone(), multiplexer, include_audio, bitrate_mode, range, ..Default::default() };
+            export(&p, seq, &s, &m, &Progress::default()).unwrap_or_else(|e| panic!("{label}: {e}"));
+            let bytes = std::fs::read(&path).unwrap();
+            let millis = frames as f64 * 1000.0 / 24.0;
+            if multiplexer == Multiplexer::Mkv {
+                let (duration, video_start, ..) = mkv_facts(&bytes);
+                assert_eq!(video_start, 0, "{label}");
+                assert!(include_audio || (duration * 1000.0 - millis).abs() < 1.0, "{label}: {duration} s");
+            } else {
+                let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+                let video = &file.tracks[0];
+                assert_eq!(video.samples.len(), frames as usize, "{label}");
+                // the track header's duration is what the edit list plays
+                let shown = video.tkhd_duration as f64 * 1000.0 / f64::from(file.timescale);
+                assert!((shown - millis).abs() <= 1.0, "{label}: plays {shown} of {millis:.1} ms");
+            }
+        }
+    }
+}
+
 #[test]
 fn crf_h264() {
     // settings saved before CRF existed read as the default; the range is checked

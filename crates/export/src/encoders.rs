@@ -491,6 +491,8 @@ struct H264Encoder {
     /// 8-bit 4:2:0 planes the render threads converted ahead ([`VideoEncoder::prepare_ahead`]), by
     /// picture index.
     ready: Arc<Mutex<std::collections::HashMap<u64, Yuv420>>>,
+    /// Pictures given to `encode`.
+    pictures: u64,
 }
 
 type Yuv420 = (Vec<u8>, Vec<u8>, Vec<u8>);
@@ -554,6 +556,7 @@ impl VideoEncoder for H264Encoder {
         self.rate.num as u32
     }
     fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+        self.pictures += 1;
         if self.deep() {
             let ps = self.encode10(f)?;
             return Ok(self.packets(ps));
@@ -585,8 +588,10 @@ impl VideoEncoder for H264Encoder {
         Ok(self.packets(ps))
     }
     fn media_start(&self) -> Option<i64> {
-        // With B-frames the first DTS is one frame before the first PTS.
-        (self.enc.delay() > 0).then_some(self.rate.den)
+        // With B-frames the first DTS is one frame before the first PTS. A stream of one picture has
+        // nothing to reorder: the encoder gives it equal timestamps, and an offset would skip it. The
+        // container opens after the first group of frames, or after the last frame of a shorter export.
+        (self.enc.delay() > 0 && self.pictures > 1).then_some(self.rate.den)
     }
     fn pass_stats(&self) -> Option<craft_video::h264::PassStats> {
         self.enc.pass_stats()
@@ -670,7 +675,8 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
         craft_video::h264::Encoder::new_with_motion_search_starts(cfg, craft_video::h264::MotionSearchStarts::SeedAndNeighbour)
             .map(|enc| {
                 let (y, u, v, y16, u16, v16) = Default::default();
-                Box::new(H264Encoder { enc, w, h, rate, y, u, v, y16, u16, v16, signal: s.signal, ready: Default::default() }) as Box<dyn VideoEncoder>
+                Box::new(H264Encoder { enc, w, h, rate, y, u, v, y16, u16, v16, signal: s.signal, ready: Default::default(), pictures: 0 })
+                    as Box<dyn VideoEncoder>
             })
             .map_err(|e| ExportError::Encode(e.to_string())),
     )
