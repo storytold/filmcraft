@@ -142,7 +142,8 @@ fn gaps_of(spans: impl Iterator<Item = TimeRange>) -> Vec<TimeRange> {
 }
 
 /// A copy of `it` trimmed to the timeline `range` (None when they don't overlap). Media time
-/// follows the trim, so the copy shows the same frames at the same timeline times.
+/// follows the trim, so the copy shows the same frames at the same timeline times, and its effects
+/// are where they were: also on a frame hold, unless Hold Filters holds them too.
 pub fn clip_item_to(it: &TrackItem, range: TimeRange) -> Option<TrackItem> {
     let a = it.start.max(range.start);
     let b = it.end().min(range.end());
@@ -154,7 +155,7 @@ pub fn clip_item_to(it: &TrackItem, range: TimeRange) -> Option<TrackItem> {
     let tail = it.end() - b;
     let speed = it.speed.abs();
     let src = |d: Tick| Tick((d.0 as f64 * speed).round() as i64);
-    if it.frame_hold.is_none() {
+    if !(it.frame_hold.is_some() && it.hold_filters) {
         if it.reverse {
             c.source_in += src(tail);
         } else {
@@ -298,6 +299,11 @@ mod tests {
         r.reverse = true;
         let c = clip_item_to(&r, TimeRange::from_bounds(Tick(120), Tick(150))).unwrap();
         assert_eq!(c.source_time_at(Tick(130)), r.source_time_at(Tick(130)));
+        for (reverse, hold_filters) in [(false, false), (true, false), (false, true)] {
+            let held = TrackItem { frame_hold: Some(Tick(1040)), reverse, hold_filters, ..it.clone() };
+            let c = clip_item_to(&held, TimeRange::from_bounds(Tick(120), Tick(150))).unwrap();
+            assert_eq!(c.effect_time_at(Tick(130)), held.effect_time_at(Tick(130)), "reversed: {reverse}, Hold Filters: {hold_filters}");
+        }
         assert!(clip_item_to(&it, TimeRange::from_bounds(Tick(0), Tick(100))).is_none());
     }
 }
