@@ -316,7 +316,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let colour = fv(e, "color", cx) / 100.0;
             let scan = fv(e, "scanlines", cx) / 100.0;
             let seed = fv(e, "seed", cx).max(0.0) as u64;
-            let tick = (cx.seconds * rate).floor() as i64;
+            let tick = (cx.running_seconds() * rate).floor() as i64;
             per_view(img, layout, |v| {
                 let src = v.clone();
                 let (w, h) = (v.w, v.h);

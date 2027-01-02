@@ -333,6 +333,7 @@ mod tests {
             px_scale: 0.1,
             mask_scale: 2.0,
             seconds: 0.0,
+            before_start: 0.0,
             timecode: "",
             clip_name: "",
             project: None,

@@ -29,6 +29,7 @@ fn cx(t: Tick, px_scale: f32) -> FxCtx<'static> {
         px_scale,
         mask_scale: px_scale,
         seconds: 0.0,
+        before_start: 0.0,
         timecode: "",
         clip_name: "",
         project: None,

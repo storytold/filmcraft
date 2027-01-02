@@ -14,6 +14,7 @@ fn cx() -> FxCtx<'static> {
         px_scale: 1.0,
         mask_scale: 1.0,
         seconds: 0.0,
+        before_start: 0.0,
         timecode: "00:00:01:00",
         clip_name: "x",
         project: None,
