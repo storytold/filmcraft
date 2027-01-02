@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared checks for the Apple-silicon Nightly scripts (nightly.sh, nightly-sign.sh, nightly-verify.sh).
+# Shared checks for the macOS Nightly scripts (nightly.sh, nightly-sign.sh, nightly-verify.sh).
 # Stable packaging (package.sh, verify.sh) does not source this file. The text checks take tool output
 # as arguments, so packaging/macos/nightly_sign_tests.py runs them without macOS.
 
