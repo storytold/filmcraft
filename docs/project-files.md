@@ -631,9 +631,9 @@ are recorded as this build reads their files.
 | `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing\|proxyStale, duration, startTimecode}]}` |
 | `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy (`{path, online, stale}`) |
 | `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog when an item is missing or offline, else its status line says all media is online and how many proxy files are missing or out of date) |
-| `media.relink {item, path, force?, confirmScriptSameFootage?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
+| `media.relink {item, path, force?, confirmScriptSameFootage?, relinkOthers?=true, folder?, alignTimecode?, match?}` | check, link, then the others |
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
-| `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
+| `media.search {folder, item?, exactName?=true, match?}` | ranked candidates with `ok`, `identityMatch`, `problems`; an item with too many files to open has an `error` beside the candidates found without them |
 | `media.replaceFootage {item, path}` | force relink (Replace Footage); still checks Script marks |
 | `media.offlineAll` | close the dialog and leave the rest offline |
 
@@ -646,6 +646,19 @@ are recorded as this build reads their files.
 - `mediaStart` (false): the start timecode;
 - `metadata` (true): frame size, frame rate and audio channels.
 
+`media.search` lists the files that have the clip's file name (`exactName` false: also those whose
+name contains it), each with its problems. With `fileName` false it also lists files of any other
+name that pass every other check: first those of the original's size, and only when none of them
+passes, media files of other sizes. Every file of the original's size (and extension, when that is
+checked) is read briefly for its fingerprint (at most 2 MiB of each), however many there are. Of the
+files without the clip's name or fingerprint, at most 2,000 per clip are then opened as media to be
+checked. Those that must be read whole for that (stills, and other formats without a streaming
+reader) also count by their bytes: once 256 MiB of them have been read for a clip, the search for it
+stops at the next one. When files are left unopened for either reason, `error` says so, and a search
+for one `item` that found nothing fails with it; choose a smaller folder. One kind of file is skipped
+without an `error`: a file over 64 MiB that would have to be read whole and whose name is a video's or
+not a media file's, unless it has the clip's name or fingerprint.
+
 A file of another frame size (the original of a proxy) links with `force`, or with `metadata` off
 and every other check that fails off too (`clipId` when the proxy has a recorded identity, since the
 original's fingerprint differs; `fileName` when the names differ). Motion's Anchor Point then keeps
@@ -657,8 +670,11 @@ pixels) and Scale (relative to the source) stay as they are.
 file just linked, by dropping the common trailing path components (`/Volumes/A/shoot/a.mov` →
 `/Users/me/shoot/a.mov` gives `/Volumes/A` → `/Users/me`). It applies the remap to the other missing
 files and checks each one. It also looks in the new file's folder. Windows and macOS separators both
-work. **Align Timecode** keeps clips on the same timecode when the new file starts at a different
-timecode: the clips' source in-points, keyframes, marks and markers move with it
+work. With `fileName` false it also links renamed files. It looks for them in `folder` and the
+folders in it when `path` is in there, otherwise in the new file's own folder and the folders in it,
+and links only a file whose fingerprint is the one recorded for the clip, also with `clipId` false;
+use `media.search` for any other. **Align Timecode** keeps clips on the same timecode when the new
+file starts at a different timecode: the clips' source in-points, keyframes, marks and markers move with it
 (`Project::shift_media_time`). Media an EDL names starts at timecode 00:00:00:00 until its file is
 linked, because the list's source times are timecodes; relink it with Align Timecode to land on the
 same frames as importing the EDL next to its media. One relink, together with the files it pulls

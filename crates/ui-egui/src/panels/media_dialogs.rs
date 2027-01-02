@@ -453,6 +453,8 @@ impl LinkMedia {
             },
             "alignTimecode": on("alignTimecode"),
             "relinkOthers": options.relink_others,
+            // where the other renamed files are looked for on Link
+            "folder": self.dialog.folder().trim(),
         })
     }
 
@@ -729,6 +731,10 @@ fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut par
         }
         RelinkRequest::Locate { key, .. } => {
             params["item"] = json!(key);
+            // a file picked by hand brings the others back from beside it, not from the folder typed for a search
+            if let Some(p) = params.as_object_mut() {
+                p.remove("folder");
+            }
             locate(app, params, slot);
             Update::default()
         }
@@ -746,6 +752,7 @@ fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut par
 }
 
 fn search(app: &mut FilmcraftApp, params: Value) -> Update {
+    let by_name = params["match"]["fileName"] != json!(false);
     match app.session.execute("media.search", params) {
         Ok(v) => {
             let candidates: Vec<Candidate> = v["results"][0]["candidates"]
@@ -768,10 +775,18 @@ fn search(app: &mut FilmcraftApp, params: Value) -> Update {
                 })
                 .unwrap_or_default();
             let selected = candidates.iter().position(|c| c.ok);
-            let message = if candidates.is_empty() { tl!("Nothing found with that name.").into() } else { String::new() };
+            let message = if !candidates.is_empty() {
+                // files left out because there were too many to open
+                v["results"][0]["error"].as_str().unwrap_or_default().to_owned()
+            } else if by_name {
+                tl!("Nothing found with that name.").into()
+            } else {
+                tl!("Nothing found that matches.").into()
+            };
             Update { found: Some((candidates, selected)), message: Some(message), ..Update::default() }
         }
-        Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
+        // the files listed are those of the search before: Link would take one of them
+        Err(e) => Update { clear: true, message: Some(e.to_string()), ..Update::default() },
     }
 }
 
