@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const SR: u32 = 48_000;
+pub(crate) const SR: u32 = 48_000;
 
 /// Generated music (stereo planar) and its analysis.
-fn music() -> (Vec<Vec<f32>>, dsp::Analysis) {
+pub(crate) fn music() -> (Vec<Vec<f32>>, dsp::Analysis) {
     let (m, _) = dsp::test_music(SR, 120.0, 16, 3);
     let refs: Vec<&[f32]> = m.iter().map(Vec::as_slice).collect();
     let a = dsp::analyze(&refs, SR).unwrap();
@@ -21,7 +21,7 @@ fn music() -> (Vec<Vec<f32>>, dsp::Analysis) {
 
 /// A session with `music` on A1 at 0 s (and optionally a second clip at `next` s), the music
 /// clip selected.
-fn session(m: &[Vec<f32>], next: Option<f64>) -> (Session, ClipId) {
+pub(crate) fn session(m: &[Vec<f32>], next: Option<f64>) -> (Session, ClipId) {
     let mut s = Session::default();
     s.execute("file.newSequence", json!({"name": "remix", "audio": 2, "video": 1})).unwrap();
     let inter: Vec<f32> = (0..m[0].len()).flat_map(|i| [m[0][i], m[1][i]]).collect();
@@ -36,7 +36,7 @@ fn session(m: &[Vec<f32>], next: Option<f64>) -> (Session, ClipId) {
     (s, c)
 }
 
-fn item(s: &Session, c: ClipId) -> TrackItem {
+pub(crate) fn item(s: &Session, c: ClipId) -> TrackItem {
     s.active_sequence().unwrap().find_item(c).unwrap().1.clone()
 }
 

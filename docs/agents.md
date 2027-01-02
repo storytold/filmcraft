@@ -641,6 +641,24 @@ includes a SystemPanel row where available. The `<prefix>.native` button opens t
 applies them. Inline value wells use `ColorPopover`, with alpha only for values that carry it,
 such as gradient stops.
 
+### Markers on the beat
+
+Markers ▸ Detect Audio Beats (`markers.detectBeats {clip?}`) adds a green marker named "Beat N" on
+every beat of an audio clip, in one Undo step: the clip with the id `clip`, or all selected ones
+without it. Where selected clips play together, such as the tracks of one song, the first one with
+beats counts, and the others add the beats where it is silent. Each clip's own sound is analysed,
+with its speed, reverse, Remix, clip gain and effects, but without Volume and the track's controls. Nested sequences are not analysed. When the
+kick and bass clearly play halfway between the sharpest sounds, such as hi-hats, the markers go to
+the kick. Each marker sits on the frame nearest to its beat, or on the clip's first whole frame when
+the nearest one is before the clip. A frame that already has a marker, your own included, gets no
+second one, nor does a beat with a "Beat N" marker one frame beside it. The numbers go on after the
+highest "Beat N" in the sequence. The result is
+`{clips: [{clip, bpm}], covered: [clip], skipped: [{clip, reason}], count, markers}` with the new
+marker ids; `covered` are clips that were not analysed, because an earlier one has beats for as long
+as they play. A clip needs about ten beats and may play up to ten minutes of its media. Selected clips without a steady
+beat are skipped and the status line names them; without any other clip the command is refused. Slow
+music can get a marker on every half beat and fast music on every second beat.
+
 ### Finding markers across the project
 
 `markers.find {text?, in?, caseSensitive?, color?, kind?}` lists the markers of every sequence,
