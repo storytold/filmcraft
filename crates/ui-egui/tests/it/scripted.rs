@@ -503,6 +503,21 @@ fn engine_execute_never_opens_a_parameter_dialog() {
     assert_eq!(d.dialogs().len(), 1, "the menu form opened the Sequence Settings dialog");
 }
 
+/// #1540 for Auto Reframe Sequence: `{}` through `engine.execute` runs the command with its defaults
+/// (a 9:16 copy) instead of opening the dialog, which the caller could neither see nor close. It
+/// opens a sequence, so it cannot be in the list below.
+#[test]
+fn engine_execute_auto_reframes_without_a_dialog() {
+    let mut d = Driver::demo();
+    let r = d.ok("engine.execute", json!({"command": "sequence.autoReframe", "params": {}}));
+    d.frames(2);
+    let after = d.inspect();
+    assert!(after["dialogs"].as_array().is_some_and(Vec::is_empty), "a dialog opened: {}", after["dialogs"]);
+    assert!(after["dialog"].is_null(), "{}", after["dialog"]);
+    assert_eq!(r["sequence"].as_u64(), d.app().session.state.active_sequence.map(|q| q.0), "the engine's result: {r}");
+    assert!(r["height"].as_u64() > r["width"].as_u64(), "{r}");
+}
+
 /// #1540, every dialog route: each command whose menu form opens a dialog, sent with `{}` through
 /// `engine.execute`, leaves the UI exactly as it was (no dialog, no draft, only the status line may
 /// change) and answers the engine command's own result or error. Keeps the guarantee true when a

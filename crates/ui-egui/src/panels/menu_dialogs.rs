@@ -9,6 +9,7 @@ use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::value_drag::SliderScale;
+use filmcraft_engine::auto_reframe::{ASPECTS, aspect_named, default_name};
 use filmcraft_engine::panels::LOG_FIELDS;
 use filmcraft_project::{FindOp, Label, find::COLUMNS};
 use serde_json::{Value, json};
@@ -33,6 +34,7 @@ pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'stati
         "clip.sceneEditDetection" => (tl!("Scene Edit Detection"), "sceneDetect", tl!("Analyze")),
         "sequence.normalizeMixTrack" => (tl!("Normalize Mix Track"), "normalizeMix", tl!("OK")),
         "sequence.simplify" => (tl!("Simplify Sequence"), "simplify", tl!("Simplify")),
+        "sequence.autoReframe" => (tl!("Auto Reframe Sequence"), "autoReframe", tl!("OK")),
         "sequence.transcribe" => (tl!("Transcribe Sequence"), "transcribe", tl!("Transcribe")),
         "file.saveAsTemplate" => (tl!("Save as Template"), "saveTemplate", tl!("Save")),
         "markers.addFlashCue" => (tl!("Flash Cue Marker"), "flashCue", tl!("OK")),
@@ -57,6 +59,7 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "clip.sceneEditDetection" => "clip.sceneEditDetection",
         "sequence.normalizeMixTrack" => "sequence.normalizeMixTrack",
         "sequence.simplify" => "sequence.simplify",
+        "sequence.autoReframe" => "sequence.autoReframe",
         "sequence.transcribe" => "sequence.transcribe",
         "file.saveAsTemplate" => "file.saveAsTemplate",
         "markers.addFlashCue" => "markers.addFlashCue",
@@ -107,7 +110,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             if cmd == "clip.editMetadata" && matches!(k.as_str(), "epoch" | "revision") {
                 continue;
             }
-            if k == "rows" || k == "bin" || k == "item" || k == "items" {
+            if matches!(k.as_str(), "rows" | "bin" | "item" | "items" | "sequence") {
                 continue;
             }
             if k == "color" {
@@ -217,6 +220,10 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             json!({"name":s.state.active_sequence.and_then(|q| s.project.item(q)).map(|i| tlf!("{name} (Simplified)", name=i.name)).unwrap_or_default(),"removeDisabled":true,"removeEmptyTracks":true,"closeGaps":false,"moveClipsDown":false,"removeVideoEffects":false,"removeAudioEffects":false,"removeText":false,"keep":"both"}),
             Value::Null,
         ),
+        "sequence.autoReframe" => {
+            let source = s.state.active_sequence.and_then(|q| s.project.item(q)).ok_or("no sequence is open")?;
+            (json!({"sequence":source.id.0,"name":default_name(&source.name, ASPECTS[0]),"aspect":ASPECTS[0].ratio(),"motion":"default"}), Value::Null)
+        }
         "sequence.transcribe" => (
             json!({"language":"auto","track":"mix","diarize":true}),
             json!({"tracks":s.active_sequence().map(|q| (1..=q.audio_tracks.len()).map(|i| format!("A{i}")).collect::<Vec<_>>()).unwrap_or_default()}),
@@ -463,6 +470,20 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields, matte: &Arc<Mutex<
             check("moveClipsDown", tl!("Move clips to the lowest track possible")),
             choice("keep", tl!("Keep"), &[("both", tl!("Video and Audio")), ("video", tl!("Video Only")), ("audio", tl!("Audio Only"))], true),
         ],
+        "sequence.autoReframe" => {
+            let aspects = ASPECTS.map(|a| (a.ratio(), crate::i18n::t(a.label)));
+            let aspects: Vec<(&str, &str)> = aspects.iter().map(|(ratio, label)| (ratio.as_str(), *label)).collect();
+            vec![
+                text("name", tl!("Sequence Name")),
+                choice("aspect", tl!("Target Aspect"), &aspects, false),
+                choice(
+                    "motion",
+                    tl!("Motion Preset"),
+                    &[("slower", tl!("Slower Motion")), ("default", tl!("Default")), ("faster", tl!("Faster Motion"))],
+                    false,
+                ),
+            ]
+        }
         "sequence.transcribe" => {
             let languages = ["auto", "en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "nl", "ru"];
             let languages: Vec<_> = languages.iter().map(|s| (*s, *s)).collect();
@@ -510,6 +531,18 @@ fn marker_colors(app: &FilmcraftApp) -> Vec<(String, String)> {
     out.extend(Label::ALL.iter().map(|c| (c.name().to_string(), crate::i18n::I18N.t(crate::i18n::lang(), c.name()).to_string())));
     out.extend(palette.into_iter().chain(used).map(|c| (c.hex(), super::custom_colors::name(app, c))));
     out
+}
+
+/// Auto Reframe Sequence's name follows the target aspect until it is edited; `carried["name"]` is the one suggested.
+fn reframe_name_pass(app: &FilmcraftApp, form: &mut HostedParamDialog, carried: &mut Value) {
+    let source = carried["sequence"].as_u64().and_then(|id| app.session.project.item(filmcraft_project::ItemId(id)));
+    let aspect = form.fields().text("aspect").and_then(aspect_named);
+    let (Some(source), Some(aspect)) = (source, aspect) else { return };
+    let suggested = default_name(&source.name, aspect);
+    if form.fields().text("name") == carried["name"].as_str() && carried["name"] != suggested {
+        form.set_field("name", suggested.clone().into());
+        carried["name"] = json!(suggested);
+    }
 }
 
 struct MenuForm {
@@ -743,6 +776,9 @@ impl FormOwner for MenuForm {
             }
             matte_pass(app, ctx, form, self.command, &self.matte);
         }
+        if self.command == "sequence.autoReframe" {
+            reframe_name_pass(app, form, &mut self.carried);
+        }
         ActionDone::Stay
     }
 
@@ -828,7 +864,7 @@ impl FormOwner for MenuForm {
         if let Some(color) = fields.color("color") {
             p["color"] = json!(filmcraft_color::to_hex([color[0], color[1], color[2], 1.0]));
         }
-        for key in ["item", "items", "bin"] {
+        for key in ["item", "items", "bin", "sequence"] {
             if let Some(v) = self.carried.get(key) {
                 p[key] = v.clone();
             }
