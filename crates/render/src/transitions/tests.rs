@@ -1431,3 +1431,48 @@ fn typewriter_cursor_stays_on_the_text_block() {
         }
     }
 }
+
+/// Motion Tween's Move and Angle (#6201) carry both shots together about the frame centre, at full size in the middle
+/// and not at all on the first and last frames; an instance saved before the controls renders as it did.
+#[test]
+fn motion_tween_moves_and_turns_both_shots_and_keeps_its_ends() {
+    // One bright dot right of the centre, the same in both shots, so the blend shows a single dot.
+    let dot = paint(W, H, |x, y| if (x - 84.0).abs() < 3.0 && (y - 36.0).abs() < 3.0 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    let centroid = |img: &Image| {
+        let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0);
+        for (i, px) in img.px.chunks(4).enumerate() {
+            sx += px[0] * (i % W) as f32;
+            sy += px[0] * (i / W) as f32;
+            n += px[0];
+        }
+        (sx / n, sy / n)
+    };
+    let mut e = filmcraft_project::find_effect("motion_tween").unwrap().instance();
+    e.params.get_mut("scale").unwrap().value = ParamValue::Float(0.0);
+    let (x0, y0) = centroid(&apply(&e, &dot, &dot, 0.5));
+
+    e.params.get_mut("move_x").unwrap().value = ParamValue::Float(20.0);
+    let (x, y) = centroid(&apply(&e, &dot, &dot, 0.5));
+    assert!(x > x0 + 15.0 && (y - y0).abs() < 1.0, "Move X shifts right in the middle: {x0},{y0} -> {x},{y}");
+    let (xq, _) = centroid(&apply(&e, &dot, &dot, 0.2));
+    assert!(xq > x0 && xq < x, "less of the move early on: {xq}");
+
+    e.params.get_mut("move_x").unwrap().value = ParamValue::Float(0.0);
+    e.params.get_mut("angle").unwrap().value = ParamValue::Float(90.0);
+    let (x, y) = centroid(&apply(&e, &dot, &dot, 0.5));
+    assert!((x - W as f32 / 2.0).abs() < 2.0 && y > y0 + 15.0, "a positive angle turns clockwise about the centre: {x},{y}");
+
+    let (a, b) = (frame_a(), frame_b());
+    e.params.get_mut("move_y").unwrap().value = ParamValue::Float(-30.0);
+    assert_eq!(apply(&e, &a, &b, 0.0), a);
+    assert_eq!(apply(&e, &a, &b, 1.0), b);
+    let near_end = apply(&e, &a, &b, 0.999);
+    assert!(mean_abs(&near_end, &b) < 0.01, "the move dies away at the end");
+
+    let mut old = filmcraft_project::find_effect("motion_tween").unwrap().instance();
+    let before = apply(&old, &a, &b, 0.4);
+    for id in ["move_x", "move_y", "angle"] {
+        old.params.remove(id);
+    }
+    assert_eq!(apply(&old, &a, &b, 0.4), before);
+}

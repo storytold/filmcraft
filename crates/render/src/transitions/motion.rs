@@ -661,9 +661,17 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let p = t.p;
             let e = ease_in_out(p);
             let (za, zb) = (1.0 + s * e, 1.0 + s * (e - 1.0));
+            // Move and Angle carry both shots together, about the frame centre (clockwise on screen), by a bump
+            // that is zero at both ends, so the first and last frames stay exactly A and B.
+            let bump = (PI * p).sin().powi(2);
+            let (dx, dy) = (t.num("move_x") * t.scale * bump, t.num("move_y") * t.scale * bump);
+            let (sn, cs) = (t.num("angle").to_radians() * bump).sin_cos();
             paint(t.w, t.h, |x, y| {
-                let a = t.sac((x - w / 2.0) / za + w / 2.0, (y - h / 2.0) / za + h / 2.0);
-                let b = t.sbc((x - w / 2.0) / zb + w / 2.0, (y - h / 2.0) / zb + h / 2.0);
+                // Undo the shift, then the turn, giving the point relative to the centre before the move.
+                let (ux, uy) = (x - w / 2.0 - dx, y - h / 2.0 - dy);
+                let (ux, uy) = (ux * cs + uy * sn, uy * cs - ux * sn);
+                let a = t.sac(ux / za + w / 2.0, uy / za + h / 2.0);
+                let b = t.sbc(ux / zb + w / 2.0, uy / zb + h / 2.0);
                 mix(a, b, e)
             })
         }
