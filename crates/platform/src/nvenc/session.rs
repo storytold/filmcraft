@@ -45,7 +45,17 @@ unsafe impl Sync for Api {}
 
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
-    API.get_or_init(load).as_ref().map_err(Clone::clone)
+    #[cfg(target_os = "linux")]
+    let ready = crate::driver_order::ready();
+    #[cfg(target_os = "windows")]
+    let ready = Ok(());
+    api_with(&API, ready, load)
+}
+
+fn api_with<T>(cache: &OnceLock<Result<T, String>>, ready: Result<(), String>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
+    // A failed CUDA start says nothing about the NVENC library. Leave its cache empty.
+    ready?;
+    cache.get_or_init(load).as_ref().map_err(Clone::clone)
 }
 
 #[cfg(target_os = "windows")]
@@ -83,8 +93,6 @@ fn load() -> Result<Api, String> {
 
 #[cfg(target_os = "linux")]
 fn load() -> Result<Api, String> {
-    // NVIDIA's drivers start in one order per process (crate::driver_order)
-    crate::driver_order::ready()?;
     // SAFETY: runtime-load NVIDIA's driver and use the signatures from nvEncodeAPI.h.
     // The library lives alongside the immutable function table, for the process lifetime.
     unsafe {
@@ -106,6 +114,17 @@ fn load() -> Result<Api, String> {
         }
         Ok(Api { list, _library: library })
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cuda_failure_does_not_poison_the_nvenc_api_cache() {
+    let cache = OnceLock::new();
+    let failure = "cuInit failed (802)";
+    assert_eq!(api_with(&cache, Err(failure.into()), || panic!("CUDA is not ready")), Err(failure.into()));
+    assert!(cache.get().is_none());
+    assert_eq!(api_with(&cache, Ok(()), || Ok(())), Ok(&()));
+    assert_eq!(api_with(&cache, Ok(()), || panic!("already loaded")), Ok(&()));
 }
 
 /// The codec a session encodes.

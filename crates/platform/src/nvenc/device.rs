@@ -95,8 +95,7 @@ mod cuda {
     impl Device {
         pub const KIND: u32 = super::super::ffi::NV_ENC_DEVICE_TYPE_CUDA;
         pub fn new() -> Result<Self, String> {
-            // `cuInit` runs once per process, in the order that keeps it from racing the VA-API
-            // driver's own (crate::driver_order).
+            // Retry a failed CUDA start in the same order as the first attempt.
             crate::driver_order::ready()?;
             // SAFETY: CUDA driver API signatures from NVIDIA's public Driver API reference.
             // Resolve all symbols before retaining; keep the library alive until after release.

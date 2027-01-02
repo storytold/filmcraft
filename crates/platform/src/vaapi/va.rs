@@ -172,7 +172,7 @@ pub fn displays_opened() -> usize {
 
 /// The shared display, opened on first use (after [`crate::driver_order`]'s order).
 fn shared() -> Result<Arc<Display>, String> {
-    let _ = crate::driver_order::ready();
+    crate::driver_order::warm_up();
     open_shared()
 }
 
@@ -228,8 +228,10 @@ impl Display {
             (api.set_error_callback)(dpy, Some(on_error), std::ptr::null_mut());
         }
         let (mut major, mut minor): (c_int, c_int) = (0, 0);
-        // SAFETY: `dpy` is valid; the version outputs point to live locals.
-        let st = unsafe { (api.initialize)(dpy, &mut major, &mut minor) };
+        let st = crate::driver_order::with_va_init(|| {
+            // SAFETY: `dpy` is valid; the version outputs point to live locals.
+            unsafe { (api.initialize)(dpy, &mut major, &mut minor) }
+        });
         d.check(st, "vaInitialize")?;
         OPENED.fetch_add(1, Ordering::Relaxed);
         // SAFETY: `dpy` is an initialised display; the vendor string is NUL-terminated and owned by
@@ -839,7 +841,7 @@ pub fn can_export_surface() -> bool {
 /// driver's description, or why not.
 pub fn probe() -> &'static Result<String, String> {
     // the driver order opens the display (through `open_shared_probe`) before CUDA starts
-    let _ = crate::driver_order::ready();
+    crate::driver_order::warm_up();
     open_shared_probe()
 }
 
