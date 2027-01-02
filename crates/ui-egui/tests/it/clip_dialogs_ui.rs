@@ -1049,6 +1049,46 @@ fn clip_rename_menu_opens_a_rename_dialog() {
     assert_eq!(d.app().session.project.item(item).unwrap().name, "Renamed media");
 }
 
+#[test]
+fn unlinked_duration_trims_without_retiming_and_can_be_linked_again() {
+    use crate::support::{builder, demo_session, save_shot, with_shots};
+
+    let mut d = Driver::open(demo_session(), with_shots(builder()));
+    let original = d.v1(0);
+    d.exec("timeline.select", json!({"clips":[original.id.0]}));
+    d.menu("clip.speedDuration");
+    let label = "Link Speed and Duration";
+    assert_eq!(category(&mut d, label), Some(true));
+    let speed = d.dialog_fields("speedDuration")["speed"].clone();
+    d.harness.get_by_role_and_label(Role::CheckBox, label).focus();
+    d.frames(3);
+    assert!(d.harness.get_by_role_and_label(Role::CheckBox, label).is_focused());
+    d.harness.key_press(egui::Key::Space);
+    d.frames(3);
+    let set = |d: &mut Driver, duration: &str| {
+        d.ok("ui.dialog.set", json!({"dialog":"top","field":"duration","value":duration}));
+        d.frames(3);
+    };
+    set(&mut d, "00:00:00:00");
+    assert_eq!(d.call("ui.dialog.confirm", json!({"dialog":"top"}))["ok"], false);
+    set(&mut d, "00:00:01:00");
+    assert_eq!(d.dialog_fields("speedDuration")["speed"], speed);
+    d.click("speedDuration.linkSpeed");
+    assert_ne!(d.dialog_fields("speedDuration")["speed"], speed);
+    d.click("speedDuration.linkSpeed");
+    assert_eq!(d.dialog_fields("speedDuration")["speed"], speed);
+    assert_eq!(category(&mut d, label), Some(false));
+    save_shot(&mut d, 4, "unlinked-duration.png");
+    d.click("speedDuration.ok");
+    assert!(!d.dialog_open("speedDuration"));
+    let edited = d.v1(0);
+    assert_eq!(edited.speed, original.speed);
+    let rate = d.app().session.sequence_rate();
+    assert_eq!(edited.duration, rate.tick_of(filmcraft_time::parse_timecode("00:00:01:00", rate, false, 0).unwrap()));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.v1(0), original);
+}
+
 /// #2191: Duration is editable, updates Speed, and applies through the undoable command.
 #[test]
 fn duration_text_edits_speed_and_rejects_invalid_input() {

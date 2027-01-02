@@ -24,6 +24,48 @@ fn three_clips(s: &mut Session) -> [(ClipId, ClipId); 3] {
     [0, 1, 2].map(|n| (q.video_tracks[0].items[n].id, q.audio_tracks[0].items[n].id))
 }
 
+#[test]
+fn trim_duration_ripples_each_pair_once_and_keeps_each_speed_and_direction() {
+    let mut s = Session::default();
+    let [(a, sound_a), (b, sound_b), (next, sound_next)] = three_clips(&mut s);
+    s.execute("clip.speedDuration", json!({"clips": [b.0], "speed": 200, "reverse": true, "ripple": true})).unwrap();
+    let before = s.project.clone();
+    let duration = s.sequence_rate().tick_of(36);
+    // Shorten the first clip and extend the reversed second clip into its source handle.
+    s.execute("clip.speedDuration", json!({"clips": [a.0, b.0], "trimDuration": {"frame": 36}, "ripple": true})).unwrap();
+    let seq = s.active_sequence().unwrap();
+    seq.check().unwrap();
+    for c in [a, sound_a, b, sound_b] {
+        let it = seq.find_item(c).unwrap().1;
+        let old = before.sequence(s.state.active_sequence.unwrap()).unwrap().find_item(c).unwrap().1;
+        assert_eq!(it.duration, duration);
+        assert_eq!((it.speed, it.reverse), (old.speed, old.reverse));
+        assert_eq!(it.source_time_at(it.start), old.source_time_at(old.start));
+    }
+    assert_eq!(range(&s, a).1, range(&s, b).0);
+    assert_eq!(range(&s, b).1, range(&s, next).0);
+    assert_eq!(range(&s, sound_next), range(&s, next));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.project, *before);
+}
+
+#[test]
+fn trim_duration_refuses_a_blocked_extension_without_trimming_other_clips() {
+    let mut s = Session::default();
+    let [(first, _), _, (last, _)] = three_clips(&mut s);
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    for params in [
+        json!({"clips":[last.0, first.0], "trimDuration":{"frame":60}}),
+        json!({"clips":[first.0], "trimDuration":0}),
+        json!({"clips":[first.0], "trimDuration":{"frame":24}, "speed":200}),
+    ] {
+        assert!(s.execute("clip.speedDuration", params).is_err());
+        assert_eq!(*s.project, *before);
+        assert_eq!(s.history.undo.len(), undo);
+    }
+}
+
 /// Slower with ripple moved the later clips twice (once for the picture, once for its sound) and
 /// left a double gap.
 #[test]
