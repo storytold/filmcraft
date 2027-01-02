@@ -152,6 +152,42 @@ fn gain(path: &str) -> PluginDescriptor {
     }
 }
 
+/// The mode of each start, in order.
+static MODES: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+
+/// While set, an instance started offline halves its output, so a mix shows which mode ran.
+static HALVE_OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A [`Gain`] started offline.
+struct Offline(Gain);
+
+impl PluginInstance for Offline {
+    fn set_param(&mut self, index: usize, value: f64) {
+        self.0.set_param(index, value);
+    }
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        self.0.process(channels);
+        if HALVE_OFFLINE.load(std::sync::atomic::Ordering::SeqCst) {
+            channels.iter_mut().for_each(|c| c.iter_mut().for_each(|v| *v *= 0.5));
+        }
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn latency(&self) -> usize {
+        self.0.latency()
+    }
+    fn output_channels(&self) -> usize {
+        self.0.output_channels()
+    }
+    fn failure(&self) -> Option<&str> {
+        self.0.failure()
+    }
+    fn block_failure(&self) -> Option<&str> {
+        self.0.block_failure()
+    }
+}
+
 impl PluginHost for StandIn {
     fn formats(&self) -> Vec<PluginFormat> {
         vec![PluginFormat::Clap]
@@ -166,7 +202,15 @@ impl PluginHost for StandIn {
     fn executable_identity(&self, plugin: &PluginDescriptor) -> Option<(String, u64, u128)> {
         Some((plugin.path.clone(), IDENTITY.load(std::sync::atomic::Ordering::SeqCst), 0))
     }
-    fn instantiate(&self, plugin: &PluginDescriptor, _sr: f32, _channels: usize, _max_block: usize) -> std::result::Result<Box<dyn PluginInstance>, String> {
+    fn instantiate(
+        &self,
+        plugin: &PluginDescriptor,
+        _sr: f32,
+        _channels: usize,
+        _max_block: usize,
+        offline: bool,
+    ) -> std::result::Result<Box<dyn PluginInstance>, String> {
+        MODES.lock().unwrap_or_else(|e| e.into_inner()).push(offline);
         if UPDATED_ON_START.swap(false, std::sync::atomic::Ordering::SeqCst) {
             IDENTITY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -174,7 +218,10 @@ impl PluginHost for StandIn {
             filmcraft_project::plugin::set_scanned(vec![gain("/plugins/elsewhere/gain.clap")]);
             return Err(filmcraft_render::plugins::LIST_CHANGED.into());
         }
-        if plugin.path.contains("with-gain") && !REFUSE.load(std::sync::atomic::Ordering::SeqCst) { Ok(Box::new(Gain::new())) } else { Err("not here".into()) }
+        if !plugin.path.contains("with-gain") || REFUSE.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("not here".into());
+        }
+        Ok(if offline { Box::new(Offline(Gain::new())) } else { Box::new(Gain::new()) })
     }
 }
 
@@ -1115,4 +1162,89 @@ fn an_audio_preview_rendered_by_a_plugin_updated_as_it_started_is_not_saved() {
         .map(|d| d.filter_map(std::result::Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
     assert!(files.is_empty(), "no preview and no part file: {files:?}");
+}
+
+/// RMS (dB) of the mix's `n` samples from `start`, as playback renders them or written out.
+fn mix_db_at(s: &Session, start: i64, n: usize, offline: bool) -> f64 {
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let q = s.active_sequence().unwrap();
+    let b = if offline {
+        filmcraft_render::audio::mix_sequence(&s.project, q, start, n, &filmcraft_render::OfflineSources(&provider))
+    } else {
+        filmcraft_render::audio::mix_sequence(&s.project, q, start, n, &provider)
+    };
+    let all: Vec<f32> = b.channels.iter().flatten().copied().collect();
+    let rms = (all.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / all.len().max(1) as f64).sqrt();
+    20.0 * rms.max(1e-12).log10()
+}
+
+#[test]
+fn an_export_and_render_audio_start_plugins_offline_and_playback_does_not() {
+    let _turn = turn();
+    let mut s = demo();
+    let tmp = tempfile::TempDir::new().unwrap();
+    s.previews.set_dir(Some(tmp.path().join("previews")));
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    let start = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.start;
+    s.edit_sequence("marks", |q, _, _| {
+        q.mark_in = Some(start);
+        q.mark_out = Some(start + filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND / 2));
+        Ok(())
+    })
+    .unwrap();
+    let modes = || std::mem::take(&mut *MODES.lock().unwrap_or_else(|e| e.into_inner()));
+    modes();
+    let _ = mix_db(&s, 48_000);
+    let playback = modes();
+    assert!(!playback.is_empty() && !playback.contains(&true), "{playback:?}");
+    let path = tmp.path().join("out.wav").to_string_lossy().into_owned();
+    s.execute("file.exportMedia", json!({"path": path, "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "wait": true})).unwrap();
+    let export = modes();
+    assert!(!export.is_empty() && !export.contains(&false), "export: {export:?}");
+    // (the export's idle instance would serve the preview: a rescan retires it)
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    modes();
+    s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
+    let preview = modes();
+    assert!(!preview.is_empty() && !preview.contains(&false), "Render Audio: {preview:?}");
+    // AAF / OMF essence rendered with the clip effects is written out too
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    modes();
+    let path = tmp.path().join("out.omf").to_string_lossy().into_owned();
+    let seq = s.state.active_sequence.unwrap();
+    s.execute("file.exportOmf", json!({"path": path, "renderAudioEffects": true, "handles": 0, "sequence": seq.0})).unwrap();
+    let omf = modes();
+    assert!(!omf.is_empty() && !omf.contains(&false), "OMF: {omf:?}");
+}
+
+#[test]
+fn playback_and_a_written_out_render_never_continue_each_others_plugins() {
+    let _turn = turn();
+    const N: usize = 4800;
+    for on_track in [false, true] {
+        let mut s = demo();
+        s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+        let reference: Vec<f64> = (0..3).map(|i| mix_db_at(&s, i * N as i64, N, false)).collect();
+        if on_track {
+            let e = filmcraft_project::find_effect("plugin:clap:test.engine-gain").unwrap().instance();
+            let seq = s.state.active_sequence.unwrap();
+            let mut p = (*s.project).clone();
+            p.sequence_mut(seq).unwrap().audio_tracks[0].effects.push(e);
+            s.project = Arc::new(p);
+        } else {
+            let clip = a1_clip(&s);
+            s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+        }
+        HALVE_OFFLINE.store(true, std::sync::atomic::Ordering::SeqCst);
+        // each request starts where the one before, in the other mode, ended
+        let heard = mix_db_at(&s, 0, N, false);
+        let written = mix_db_at(&s, N as i64, N, true);
+        let again = mix_db_at(&s, 2 * N as i64, N, false);
+        HALVE_OFFLINE.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!((heard - reference[0]).abs() < 0.01, "track {on_track}: {heard} {reference:?}");
+        assert!(reference[1] - written > 1.0, "track {on_track}: the offline instance ran: {written} {reference:?}");
+        assert!((again - reference[2]).abs() < 0.01, "track {on_track}: the realtime one ran: {again} {reference:?}");
+    }
 }

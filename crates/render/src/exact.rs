@@ -18,4 +18,24 @@ impl SourceProvider for ExactSources<'_> {
     fn plugin_passed_through(&self, effect: &str, why: &str) {
         self.0.plugin_passed_through(effect, why);
     }
+    fn renders_offline(&self) -> bool {
+        self.0.renders_offline()
+    }
+}
+
+/// A [`SourceProvider`] for audio that is written out, not heard while it renders (an export,
+/// Render Audio): a plug-in effect is started in its format's offline mode, where it may take as
+/// long as it needs. Chains and graphs with plug-ins are not shared with realtime renders.
+pub struct OfflineSources<'a>(pub &'a dyn SourceProvider);
+
+impl SourceProvider for OfflineSources<'_> {
+    fn source(&self, item: ItemId) -> Option<SharedSource> {
+        self.0.source(item)
+    }
+    fn plugin_passed_through(&self, effect: &str, why: &str) {
+        self.0.plugin_passed_through(effect, why);
+    }
+    fn renders_offline(&self) -> bool {
+        true
+    }
 }

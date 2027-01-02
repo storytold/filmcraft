@@ -268,11 +268,12 @@ pub(crate) fn binary_of(bundle: &Path) -> PathBuf {
     if !bundle.is_dir() {
         return bundle.to_path_buf();
     }
+    if cfg!(target_os = "macos") {
+        return crate::bundle::macos_executable(bundle);
+    }
     let stem = bundle.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let contents = bundle.join("Contents");
-    if cfg!(target_os = "macos") {
-        contents.join("MacOS").join(stem)
-    } else if cfg!(windows) {
+    if cfg!(windows) {
         contents.join(if cfg!(target_arch = "aarch64") { "arm64-win" } else { "x86_64-win" }).join(format!("{stem}.vst3"))
     } else {
         contents.join(format!("{}-linux", std::env::consts::ARCH)).join(format!("{stem}.so"))
@@ -1001,6 +1002,8 @@ unsafe impl Send for Parts {}
 
 /// A running component.
 struct Vst3Instance {
+    /// `kRealtime` or `kOffline`, as set up.
+    process_mode: i32,
     /// `None` only while dropping.
     parts: Option<Parts>,
     /// `setProcessing(true)` was sent (by the thread that processes).
@@ -1040,13 +1043,13 @@ struct Vst3Instance {
 // the instance's own vectors.
 unsafe impl Send for Vst3Instance {}
 
-pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let d = d.clone();
-    UI.run(move || instantiate_here(&d, sample_rate, channels, max_block)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
+    UI.run(move || instantiate_here(&d, sample_rate, channels, max_block, offline)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
 }
 
 /// Creates, configures and activates the component (on the UI thread).
-fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let cid = parse_hex(&d.uid).ok_or("bad class id")?;
     let module = load(Path::new(&d.path))?;
     let host = ComWrapper::new(HostContext);
@@ -1104,8 +1107,10 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
             aux_ptrs[k][b as usize] = vec![std::ptr::null_mut(); width as usize];
         }
     }
+    // the same in the set-up and in every block, as the SDK requires
+    let mode = int(if offline { ProcessModes_::kOffline } else { ProcessModes_::kRealtime });
     let mut setup = ProcessSetup {
-        processMode: int(ProcessModes_::kRealtime),
+        processMode: mode,
         symbolicSampleSize: int(SymbolicSampleSizes_::kSample32),
         maxSamplesPerBlock: max_block as i32,
         sampleRate: f64::from(sample_rate),
@@ -1150,6 +1155,7 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
         aux_ptrs,
         context,
         sample_rate: f64::from(sample_rate),
+        process_mode: mode,
         position: 0,
         latency,
         latency_stale: false,
@@ -1198,9 +1204,9 @@ impl Vst3Instance {
             unsafe { parts.processor.setProcessing(1) };
             self.processing = true;
         }
-        let last = channels.len() - 1;
+        let width = self.ins.len();
         for (i, buf) in self.ins.iter_mut().enumerate() {
-            buf[..n].copy_from_slice(&channels[i.min(last)][..n]);
+            crate::feed(&mut buf[..n], channels, i, width);
         }
         // (set again each block: a plug-in may write to these entries)
         for (k, b) in self.in_buses.iter_mut().enumerate() {
@@ -1232,7 +1238,7 @@ impl Vst3Instance {
         let changes = self.changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
         let out_changes = self.out_changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
         let mut data = ProcessData {
-            processMode: int(ProcessModes_::kRealtime),
+            processMode: self.process_mode,
             symbolicSampleSize: int(SymbolicSampleSizes_::kSample32),
             numSamples: n as i32,
             numInputs: self.in_buses.len() as i32,

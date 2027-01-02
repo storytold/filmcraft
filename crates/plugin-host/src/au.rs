@@ -59,6 +59,8 @@ const PROP_LATENCY: u32 = 12;
 const PROP_MAX_FRAMES: u32 = 14;
 const PROP_PARAMETER_VALUE_STRINGS: u32 = 16;
 const PROP_SET_RENDER_CALLBACK: u32 = 23;
+/// `kAudioUnitProperty_OfflineRender`.
+const PROP_OFFLINE_RENDER: u32 = 37;
 
 const SCOPE_GLOBAL: u32 = 0;
 const SCOPE_INPUT: u32 = 1;
@@ -883,13 +885,13 @@ impl PluginInstance for AuInstance {
         if n == 0 || channels.is_empty() {
             return;
         }
-        let last = channels.len() - 1;
         {
             // SAFETY: no render is running while we hold `&mut self` (see `Unit::configure`).
             let input = unsafe { &mut *self.unit.input };
+            let width = input.bufs.len();
             for (i, buf) in input.bufs.iter_mut().enumerate() {
-                if let (Some(dst), Some(src)) = (buf.get_mut(..n), channels.get(i.min(last)).and_then(|c| c.get(..n))) {
-                    dst.copy_from_slice(src);
+                if let Some(dst) = buf.get_mut(..n) {
+                    crate::feed(dst, channels, i, width);
                 }
             }
         }
@@ -936,9 +938,13 @@ impl PluginInstance for AuInstance {
 }
 
 /// Opens and starts the unit for `d`.
-pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let desc = parse_uid(&d.uid).ok_or("bad Audio Unit id")?;
     let mut unit = Unit::new(desc)?;
+    if offline {
+        // set before the unit is initialised; a unit without the property refuses it, which is fine
+        let _ = unit.set_property(PROP_OFFLINE_RENDER, SCOPE_GLOBAL, 0, &1u32);
+    }
     unit.configure(f64::from(sample_rate), max_block, channels)?;
     let latency = unit.latency();
     let ids = d.params.iter().map(|p| p.id.parse::<u32>().ok()).collect();

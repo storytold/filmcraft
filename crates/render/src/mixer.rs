@@ -329,6 +329,9 @@ struct RouteSpec {
 struct Plan<'a> {
     strips: Vec<Strip<'a>>,
     routes: Vec<RouteSpec>,
+    /// The render is written out ([`crate::SourceProvider::renders_offline`]): its plug-in
+    /// inserts are started offline.
+    offline: bool,
 }
 
 fn inserts<'a>(track: &'a Track, post: bool) -> Vec<Insert<'a>> {
@@ -435,7 +438,7 @@ impl<'a> Plan<'a> {
             let target = s.track.mixer.output.and_then(index_of).filter(|&ti| valid(ti)).unwrap_or(mi);
             routes.push(RouteSpec { src: si, tap: Tap::Out, send: None, target });
         }
-        let mut plan = Plan { strips, routes };
+        let mut plan = Plan { strips, routes, offline: false };
         plan.solo(ovs);
         plan
     }
@@ -502,6 +505,8 @@ impl<'a> Plan<'a> {
                         // so does another saved copy of it (other units for its values)
                         filmcraft_project::plugin::generation().hash(&mut h);
                         crate::plugins::conversion_hash(&i.effect).hash(&mut h);
+                        // an offline render's instances are started so: not shared with realtime
+                        self.offline.hash(&mut h);
                     }
                     if i.effect.effect == "convolution_reverb" {
                         i.effect.uses_convolution_room_decay().hash(&mut h);
@@ -611,8 +616,9 @@ struct GraphState {
 /// `at`: the timeline time the graph starts at, whose values the inserts start with (so their
 /// latency is the one of those values).
 fn build_state(plan: &Plan, sr: u32, at: Tick) -> Option<GraphState> {
-    let mk =
-        |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> { v.iter().filter_map(|i| crate::audio_fx::create_at(&i.effect, &i.map, sr, w, at)).collect() };
+    let mk = |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> {
+        v.iter().filter_map(|i| crate::audio_fx::create_at(&i.effect, &i.map, sr, w, at, plan.offline)).collect()
+    };
     let mut strips: Vec<StripState> = plan
         .strips
         .iter()
@@ -1087,7 +1093,8 @@ fn mix_graph_once(
     // would otherwise multiply every nested request by the clamp at each level
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
-    let plan = Plan::build(seq, &ovs);
+    let mut plan = Plan::build(seq, &ovs);
+    plan.offline = sources.renders_offline();
     let key = plan.structure_hash(sr);
     let taken = if continue_cached {
         let mut c = lock(cache());

@@ -76,6 +76,8 @@ pub(crate) enum Designation {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Port {
+    /// `lv2:isSideChain`: an audio input that is not part of the main signal (fed silence).
+    pub side_chain: bool,
     pub index: u32,
     pub kind: PortKind,
     pub input: bool,
@@ -224,6 +226,7 @@ fn read_port(g: &Graph, p: &Node) -> Option<Port> {
         unit: if g.has(p, &lv2("portProperty"), &lv2("sampleRate")) { "× sample rate".to_string() } else { unit_symbol(g, p) },
         sample_rate: g.has(p, &lv2("portProperty"), &lv2("sampleRate")),
         optional: g.has(p, &lv2("portProperty"), &lv2("connectionOptional")),
+        side_chain: g.has(p, &lv2("portProperty"), &lv2("isSideChain")),
     })
 }
 
@@ -510,7 +513,7 @@ pub(crate) fn executable_identity(d: &PluginDescriptor) -> Option<(String, u64, 
     ffi::executable_identity(&binary?)
 }
 
-pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let bundle = read_bundle(Path::new(&d.path))?.into_iter().find(|b| b.uri == d.uid).ok_or_else(|| format!("{} is no longer in {}", d.uid, d.path))?;
     if let Some(why) = binary_outside(&bundle) {
         return Err(why);
@@ -522,7 +525,7 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
     if bundle.descriptor() != *d {
         return Err(format!("{} changed since the plug-ins were scanned; rescan the plug-in folders", d.path));
     }
-    ffi::start(&bundle, d, sample_rate, channels, max_block)
+    ffi::start(&bundle, d, sample_rate, channels, max_block, offline)
 }
 
 #[cfg(test)]

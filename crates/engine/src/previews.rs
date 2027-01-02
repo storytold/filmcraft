@@ -824,7 +824,8 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                         return Ok(None);
                     }
                     let n = (g.first_sample + g.samples - pos).min(sr) as usize;
-                    let buf = filmcraft_render::audio::mix_sequence(&project, q, pos, n, &provider);
+                    // kept as a preview file, not heard as it renders: plug-ins run offline
+                    let buf = filmcraft_render::audio::mix_sequence(&project, q, pos, n, &filmcraft_render::OfflineSources(&provider));
                     floats.clear();
                     for i in 0..n {
                         floats.push(buf.channels[0][i]);

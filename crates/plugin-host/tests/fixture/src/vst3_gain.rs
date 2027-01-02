@@ -25,6 +25,15 @@ pub extern "C" fn filmcraft_fixture_vst3_channels(n: i32) {
     MAIN_CHANNELS.store(n, Ordering::SeqCst);
 }
 
+/// The process mode of the last set-up and of the last block (-1: none).
+static MODES: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+
+/// For the host's tests: the process mode of the last set-up (`which` 0) or block (1).
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_vst3_mode(which: u32) -> i32 {
+    MODES.get(which as usize).map_or(-1, |m| m.load(Ordering::SeqCst))
+}
+
 /// Blocks fail (`kResultFalse`) while set.
 static FAIL_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -324,8 +333,9 @@ impl IAudioProcessorTrait for GainProcessor {
         if f64::from_bits(self.gain.load(Ordering::Relaxed)) < 0.25 { 16 } else { 0 }
     }
 
-    unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
+    unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
         record(1);
+        MODES[0].store((*setup).processMode, Ordering::SeqCst);
         kResultOk
     }
 
@@ -340,6 +350,7 @@ impl IAudioProcessorTrait for GainProcessor {
             return kResultFalse;
         }
         let process_data = &*data;
+        MODES[1].store(process_data.processMode, Ordering::SeqCst);
 
         if let Some(param_changes) = ComRef::from_raw(process_data.inputParameterChanges) {
             let param_count = param_changes.getParameterCount();
@@ -388,7 +399,8 @@ impl IAudioProcessorTrait for GainProcessor {
             return kResultOk;
         }
 
-        if input_buses[0].numChannels != 2 || output_buses[0].numChannels != 2 {
+        let width = MAIN_CHANNELS.load(Ordering::SeqCst);
+        if input_buses[0].numChannels != width || output_buses[0].numChannels != width {
             return kResultOk;
         }
 
@@ -401,14 +413,12 @@ impl IAudioProcessorTrait for GainProcessor {
             output_buses[0].numChannels as usize,
         );
 
-        let input_l = slice::from_raw_parts(input_channels[0], num_samples);
-        let input_r = slice::from_raw_parts(input_channels[1], num_samples);
-        let output_l = slice::from_raw_parts_mut(output_channels[0], num_samples);
-        let output_r = slice::from_raw_parts_mut(output_channels[1], num_samples);
-
-        for i in 0..num_samples {
-            output_l[i] = gain * input_l[i];
-            output_r[i] = gain * input_r[i];
+        for (input, output) in input_channels.iter().zip(output_channels) {
+            let input = slice::from_raw_parts(*input, num_samples);
+            let output = slice::from_raw_parts_mut(*output, num_samples);
+            for (o, i) in output.iter_mut().zip(input) {
+                *o = gain * i;
+            }
         }
 
         kResultOk

@@ -31,6 +31,7 @@ use clap_sys::ext::params::{
     CLAP_EXT_PARAMS, CLAP_PARAM_IS_BYPASS, CLAP_PARAM_IS_ENUM, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED, clap_param_info,
     clap_plugin_params,
 };
+use clap_sys::ext::render::{CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, clap_plugin_render};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::clap_plugin;
@@ -191,8 +192,7 @@ fn loaded_identities() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::S
 /// The binary of a `.clap` bundle (macOS) or the file itself.
 fn binary_of(path: &Path) -> PathBuf {
     if cfg!(target_os = "macos") && path.is_dir() {
-        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        return path.join("Contents").join("MacOS").join(stem);
+        return crate::bundle::macos_executable(path);
     }
     path.to_path_buf()
 }
@@ -391,6 +391,21 @@ impl Plugin {
         // SAFETY: a valid, initialised plug-in; the result is the extension's struct of type `T`
         // (by the id) or null, valid while the plug-in lives.
         unsafe { get(self.plugin, id.as_ptr()).cast::<T>().as_ref() }
+    }
+
+    /// Tells the plug-in (through `clap.render`, when it has it) that what it renders is not
+    /// heard as it runs. One that can only run in real time is left so; so is one that refuses.
+    /// Call on the main thread, before `activate`.
+    fn render_offline(&self) {
+        let Some(render) = self.extension::<clap_plugin_render>(CLAP_EXT_RENDER) else { return };
+        // SAFETY: a valid plug-in and its own extension, on the main thread.
+        if render.has_hard_realtime_requirement.is_some_and(|f| unsafe { f(self.plugin) }) {
+            return;
+        }
+        if let Some(set) = render.set {
+            // SAFETY: as above.
+            unsafe { set(self.plugin, CLAP_RENDER_OFFLINE) };
+        }
     }
 
     fn params(&self) -> Vec<PluginParam> {
@@ -604,18 +619,21 @@ struct ClapInstance {
 // the pointers point into the instance's own buffers; main-thread calls go to the main thread.
 unsafe impl Send for ClapInstance {}
 
-pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let _ = channels;
     let d = d.clone();
-    on_main(move || instantiate_here(&d, sample_rate, max_block)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
+    on_main(move || instantiate_here(&d, sample_rate, max_block, offline)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
 }
 
 /// Creates, checks and activates the plug-in (on the main thread).
-fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let module = load(Path::new(&d.path))?;
     let id = CString::new(d.uid.clone()).map_err(|_| "bad plug-in id")?;
     let plugin = Plugin::create(&module, &id).ok_or("the plug-in could not be created")?;
     let (ins, outs) = (plugin.ports(true)?, plugin.ports(false)?);
+    if offline {
+        plugin.render_offline();
+    }
     // SAFETY: a valid plug-in.
     let activate = unsafe { (*plugin.plugin).activate }.ok_or("no activate")?;
     // SAFETY: an initialised, inactive plug-in, on the main thread.
@@ -764,9 +782,9 @@ impl PluginInstance for ClapInstance {
                 return;
             }
         }
-        let last = channels.len() - 1;
+        let width = self.ins.data[0].len();
         for (i, buf) in self.ins.data[0].iter_mut().enumerate() {
-            buf[..n].copy_from_slice(&channels[i.min(last)][..n]);
+            crate::feed(&mut buf[..n], channels, i, width);
         }
         // side-chain and other inputs are silent (a plug-in may have used them as scratch)
         for port in self.ins.data.iter_mut().skip(1) {

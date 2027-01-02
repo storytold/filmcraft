@@ -66,6 +66,20 @@ Values are shown in the plug-in's own units:
   on a computer without the plug-in. Keyframes are in these numbers, so a ramp in dB is linear in
   dB.
 
+## Export and Render Audio
+
+What is written out (a media export, the audio an AAF or OMF export renders, and Render Audio) is not heard as it renders, and FilmCraft
+tells each plug-in so, so that it may take as long as it needs: VST3 gets the `kOffline` process
+mode, CLAP `CLAP_RENDER_OFFLINE` through its `render` extension (unless it says it can only run in
+real time), LV2 1 on its `lv2:freeWheeling` port, and an Audio Unit the `OfflineRender` property.
+Playback runs them in real-time mode; the two never share a running instance.
+
+## macOS bundles
+
+The executable of a VST3 or CLAP bundle is the one its `Info.plist` names
+(`CFBundleExecutable`, read from an XML property list), else the one named like the bundle, else
+the only file in `Contents/MacOS`.
+
 ## Projects
 
 The project saves each plug-in effect with its format, its identifier, where it was found, its
@@ -142,8 +156,9 @@ on (it may turn it off).
 - Only effects with audio in and out are listed; instruments are not.
 - Plug-in editor windows are not opened; plug-in presets and saved plug-in state (beyond the
   parameter values) are not kept yet.
-- A plug-in gets at most two channels: a mono plug-in fills both channels of a stereo pair, and the
-  channels past a plug-in's own (the surrounds of a 5.1 clip) pass through unchanged. A plug-in
+- A plug-in gets at most two channels: a mono plug-in hears the average of a stereo pair and fills
+  both channels of it, and the channels past a plug-in's own (the surrounds of a 5.1 clip) pass
+  through unchanged. A plug-in
   with latency on audio wider than it writes would leave those channels out of sync: its audio
   passes through instead, with the reason. A plug-in
   whose main input or output is wider than stereo (after FilmCraft asks for mono or stereo) is
@@ -152,6 +167,9 @@ on (it may turn it off).
   deactivated and handed over with their declared channel count and a channel-pointer array of
   null pointers (FilmCraft feeds and reads only the main bus); a bus of more than 64 channels
   refuses the plug-in.
+- LV2 audio inputs after the first two, and any marked `lv2:isSideChain`, get silence; outputs
+  after the second are not used. The main signal is the first two other inputs, so a side-chain a
+  plug-in does not mark, as the second input of a mono one, is fed as the right channel.
 - An LV2 bundle whose description names a binary outside the bundle folder (after links) is
   refused, at the scan and when started.
 - LV2 parameters listed as `patch:writable` are offered only when the plug-in has an input atom

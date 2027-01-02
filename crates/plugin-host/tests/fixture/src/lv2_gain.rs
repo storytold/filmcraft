@@ -33,8 +33,22 @@ struct UridMap {
     map: unsafe extern "C" fn(*mut c_void, *const c_char) -> u32,
 }
 
+/// Ports 8 to 11 are there only in the descriptions some tests write: 8 `lv2:freeWheeling`, 9 a
+/// side-chain input (added to the left output, so that a host feeding it is heard), 10 and 11
+/// further outputs (filled with 0.77).
+const PORTS: usize = 12;
+
+/// What the free-wheeling port last held (-1: not connected).
+static FREE_WHEELING: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// For the host's tests: what the free-wheeling port held in the last block.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_lv2_free_wheeling() -> i32 {
+    FREE_WHEELING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 struct Gain {
-    ports: [*mut f32; 8],
+    ports: [*mut f32; PORTS],
     trim_db: f32,
     urids: [u32; 6],
 }
@@ -67,7 +81,7 @@ unsafe extern "C" fn instantiate(_d: *const Descriptor, _sr: f64, _path: *const 
             m(c"urn:filmcraft:test-gain:trim"),
             m(c"http://lv2plug.in/ns/ext/atom#Object"),
         ];
-        Box::into_raw(Box::new(Gain { ports: [std::ptr::null_mut(); 8], trim_db: 0.0, urids })) as *mut c_void
+        Box::into_raw(Box::new(Gain { ports: [std::ptr::null_mut(); PORTS], trim_db: 0.0, urids })) as *mut c_void
     }
 }
 
@@ -127,11 +141,31 @@ unsafe extern "C" fn run(h: *mut c_void, n: u32) {
         // a setting that brings latency, as a look-ahead does: twice as much below -18 dB
         *g.ports[6] = if gain_db < -18.0 { 2.0 * LATENCY } else { LATENCY };
         let k = if enabled { crate::db(gain_db + g.trim_db) } else { 1.0 };
+        if !g.ports[8].is_null() {
+            FREE_WHEELING.store(*g.ports[8] as i32, std::sync::atomic::Ordering::SeqCst);
+        }
+        let frames = n as usize;
         for ch in 0..2 {
-            let src = std::slice::from_raw_parts(g.ports[ch], n as usize);
-            let dst = std::slice::from_raw_parts_mut(g.ports[ch + 2], n as usize);
+            // (a mono description connects only the left pair)
+            if g.ports[ch].is_null() || g.ports[ch + 2].is_null() {
+                continue;
+            }
+            let src = std::slice::from_raw_parts(g.ports[ch], frames);
+            let dst = std::slice::from_raw_parts_mut(g.ports[ch + 2], frames);
             for (d, s) in dst.iter_mut().zip(src) {
                 *d = s * k;
+            }
+        }
+        if !g.ports[9].is_null() {
+            let side = std::slice::from_raw_parts(g.ports[9], frames);
+            let dst = std::slice::from_raw_parts_mut(g.ports[2], frames);
+            for (d, s) in dst.iter_mut().zip(side) {
+                *d += s;
+            }
+        }
+        for port in [10, 11] {
+            if !g.ports[port].is_null() {
+                std::slice::from_raw_parts_mut(g.ports[port], frames).fill(0.77);
             }
         }
     }

@@ -68,8 +68,16 @@ pub trait PluginHost: Send + Sync {
     /// Starts an instance of `plugin` for `channels` channels, processing at most `max_block` frames a call.
     /// Only a plug-in the local scan found is started, and from the scanned library: `plugin` may be a
     /// project's saved reference, whose path must never be loaded on its own authority
-    /// ([`filmcraft_project::plugin::scanned_descriptor`]).
-    fn instantiate(&self, plugin: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String>;
+    /// ([`filmcraft_project::plugin::scanned_descriptor`]). `offline`: the audio is written out, not
+    /// heard while it renders, and the plug-in is told so (its format's offline mode).
+    fn instantiate(
+        &self,
+        plugin: &PluginDescriptor,
+        sample_rate: f32,
+        channels: usize,
+        max_block: usize,
+        offline: bool,
+    ) -> Result<Box<dyn PluginInstance>, String>;
     /// The executable this process runs for `plugin`: its path, size and modification time
     /// (nanoseconds since the epoch) as it was loaded, or as it is on disk while it is not loaded
     /// (what loading it would take). `None` when that cannot be told (an Audio Unit, which the
@@ -145,8 +153,9 @@ pub const MAX_CHANNELS: usize = 16;
 /// Pre-roll for a fresh chain, in seconds: plug-ins don't say how long their tails are.
 pub const PREROLL_S: f64 = 0.5;
 
-/// Plug-in, path, sample rate, channel count, the scan's generation and the parameter layout.
-type PoolKey = (String, String, u32, usize, u64, u64);
+/// Plug-in, path, sample rate, channel count, the scan's generation, the parameter layout and
+/// whether it was started offline.
+type PoolKey = (String, String, u32, usize, u64, u64, bool);
 
 /// Idle instances by [`PoolKey`]: an instance is reused only for the scan it was started under (a
 /// rescan may have removed the plug-in or changed its parameters) and the same parameter layout
@@ -484,6 +493,9 @@ impl crate::SourceProvider for Deferred<'_> {
     fn source(&self, item: filmcraft_project::ItemId) -> Option<filmcraft_media::SharedSource> {
         self.inner.source(item)
     }
+    fn renders_offline(&self) -> bool {
+        self.inner.renders_offline()
+    }
     fn plugin_passed_through(&self, effect: &str, why: &str) {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         // allocates only the first time per effect
@@ -522,15 +534,16 @@ fn start(
     generation: u64,
     sample_rate: u32,
     channels: usize,
+    offline: bool,
 ) -> (PluginDescriptor, u64, Result<Box<dyn PluginInstance>, String>) {
-    let first = h.instantiate(&d, sample_rate as f32, channels, MAX_BLOCK);
+    let first = h.instantiate(&d, sample_rate as f32, channels, MAX_BLOCK, offline);
     match first {
         Err(why) if why == LIST_CHANGED => {
             // the entry and its list's generation, read together as `instantiate` does
             let (now, now_generation) = descriptor_at(e);
             match now {
                 Some(now) => {
-                    let again = h.instantiate(&now, sample_rate as f32, channels, MAX_BLOCK);
+                    let again = h.instantiate(&now, sample_rate as f32, channels, MAX_BLOCK, offline);
                     (now, now_generation, again)
                 }
                 None => (d, now_generation, Err(why)),
@@ -544,8 +557,13 @@ fn start(
 pub const LIST_CHANGED: &str = "the plug-in list changed while starting it";
 
 /// The chain effect for a plug-in effect instance: a running instance, or a pass-through that
-/// records why the plug-in could not run.
+/// records why the plug-in could not run. For a realtime render: [`instantiate_for`] takes the mode.
 pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> PluginEffect {
+    instantiate_for(e, sample_rate, channels, false)
+}
+
+/// [`instantiate`] for a render that is `offline` ([`crate::SourceProvider::renders_offline`]) or not.
+pub fn instantiate_for(e: &EffectInstance, sample_rate: u32, channels: usize, offline: bool) -> PluginEffect {
     // the entry and the list it is from, read together: what is learned about the entry is
     // recorded only while that list is still the current one
     let (exec, mut generation) = descriptor_at(e);
@@ -557,7 +575,7 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
         let old: Vec<PoolKey> = p.keys().filter(|k| k.4 != generation).cloned().collect();
         let retired: Vec<Vec<Box<dyn PluginInstance>>> = old.iter().filter_map(|k| p.remove(k)).collect();
         let pooled = exec.as_ref().filter(|_| reusable).and_then(|d| {
-            let key = (e.effect.clone(), d.path.clone(), sample_rate, channels, generation, layout(&d.params));
+            let key = (e.effect.clone(), d.path.clone(), sample_rate, channels, generation, layout(&d.params), offline);
             p.get_mut(&key).and_then(Vec::pop)
         });
         (pooled, retired)
@@ -581,7 +599,7 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
                 filmcraft_project::plugin::set_failure_at(&e.effect, generation, Some(why));
                 (Some(d), None)
             }
-            Some(h) => match start(&*h, e, d, generation, sample_rate, channels) {
+            Some(h) => match start(&*h, e, d, generation, sample_rate, channels, offline) {
                 (d, tried, Ok(inst)) => {
                     filmcraft_project::plugin::set_failure_at(&e.effect, tried, None);
                     generation = tried; // the instance belongs to the list it was started from
@@ -600,7 +618,7 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
     };
     let layout_params = layout_desc.as_ref().map(|d| d.params.clone()).unwrap_or_default();
     let path = layout_desc.as_ref().map(|d| d.path.clone()).unwrap_or_default();
-    let key = (e.effect.clone(), path, sample_rate, channels, generation, layout(&layout_params));
+    let key = (e.effect.clone(), path, sample_rate, channels, generation, layout(&layout_params), offline);
     let index = layout_params.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
     let sent = layout_params.iter().map(|p| p.default).collect();
     // values are read in the units the project saved them in
@@ -702,7 +720,7 @@ mod tests {
             display: Vec::new(),
         };
         let mut fx = PluginEffect {
-            key: (String::new(), String::new(), 48_000, 2, 0, 0),
+            key: (String::new(), String::new(), 48_000, 2, 0, 0, false),
             params: vec![wide],
             index: [("count".to_string(), 0)].into_iter().collect(),
             sent: vec![0.0],

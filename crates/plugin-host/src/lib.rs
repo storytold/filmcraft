@@ -105,7 +105,14 @@ mod native {
             report
         }
 
-        fn instantiate(&self, plugin: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+        fn instantiate(
+            &self,
+            plugin: &PluginDescriptor,
+            sample_rate: f32,
+            channels: usize,
+            max_block: usize,
+            offline: bool,
+        ) -> Result<Box<dyn PluginInstance>, String> {
             if !(sample_rate.is_finite() && sample_rate > 0.0) || channels == 0 || max_block == 0 {
                 return Err("bad processing set-up".into());
             }
@@ -126,11 +133,11 @@ mod native {
                 return Err(format!("not found at {}", plugin.path));
             }
             let run = || match plugin.format {
-                PluginFormat::Vst3 => crate::vst3::instantiate(plugin, sample_rate, channels, max_block),
-                PluginFormat::Clap => crate::clap::instantiate(plugin, sample_rate, channels, max_block),
-                PluginFormat::Lv2 => crate::lv2::instantiate(plugin, sample_rate, channels, max_block),
+                PluginFormat::Vst3 => crate::vst3::instantiate(plugin, sample_rate, channels, max_block, offline),
+                PluginFormat::Clap => crate::clap::instantiate(plugin, sample_rate, channels, max_block, offline),
+                PluginFormat::Lv2 => crate::lv2::instantiate(plugin, sample_rate, channels, max_block, offline),
                 #[cfg(target_os = "macos")]
-                PluginFormat::AudioUnit => crate::au::instantiate(plugin, sample_rate, channels, max_block),
+                PluginFormat::AudioUnit => crate::au::instantiate(plugin, sample_rate, channels, max_block, offline),
                 #[cfg(not(target_os = "macos"))]
                 PluginFormat::AudioUnit => Err("Audio Units are hosted on macOS only".into()),
             };
@@ -160,9 +167,30 @@ pub use native::{Host, register};
 #[cfg(target_arch = "wasm32")]
 pub fn register() {}
 
+/// Fills channel `i` of a plug-in's `width`-channel main input from the clip's `channels`. A mono
+/// plug-in hears the average of a stereo pair, so neither side is lost.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn feed(dst: &mut [f32], channels: &[&mut [f32]], i: usize, width: usize) {
+    match channels {
+        [] => dst.fill(0.0),
+        [l, r, ..] if width == 1 => {
+            for ((d, l), r) in dst.iter_mut().zip(l.iter()).zip(r.iter()) {
+                *d = 0.5 * (l + r);
+            }
+        }
+        all => {
+            for (d, s) in dst.iter_mut().zip(all[i.min(all.len() - 1)].iter()) {
+                *d = *s;
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod au;
+#[cfg(not(target_arch = "wasm32"))]
+mod bundle;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unsafe_code)]
 mod clap;
