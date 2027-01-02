@@ -3,7 +3,7 @@
 use craft::timeline::ui::RowEvent;
 use craft::timeline::ui::{NavigatorState, PropertyRowInfo, PropertyRowsOutput, RowKey, RowKind};
 use craft::ui::contract::CollectionEvent;
-use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, EffectDef, EffectInstance, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
 use std::hash::{Hash, Hasher};
@@ -23,6 +23,12 @@ pub(crate) enum RowContent {
     ParamGroup { effect: usize, group: &'static str },
     /// The button opening an effect's custom editor.
     CustomSetup { effect: usize },
+    /// Why an audio plug-in effect cannot run here.
+    PluginMissing { effect: usize },
+    /// The button opening an audio plug-in's own editor window.
+    PluginEditor { effect: usize },
+    /// The disclosure over an audio plug-in's parameters, closed until opened.
+    PluginParams { effect: usize },
     /// The mask creation tools for an effect.
     MaskTools { effect: usize },
     /// A mask's group row.
@@ -70,26 +76,50 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         let open = !app.ui.collapsed_fx.contains(&format!("{}:{idx}", clip.0));
         let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
         let content = RowContent::Group { effect: idx };
+        let missing =
+            filmcraft_project::plugin::is_plugin_id(&e.effect).then(|| filmcraft_project::plugin::missing_reason(&e.effect, e.plugin.as_deref())).flatten();
+        let title = if missing.is_some() {
+            tlf!("{name} (missing)", name = def.name)
+        } else {
+            effect_name(&e.effect, def.name, app.session.prefs.general.show_english_labels)
+        };
         b.infos.push(
-            PropertyRowInfo::new(
-                row_key(clip, &content),
-                RowKind::group(open, Some(e.enabled), None, true),
-                crate::i18n::display_name(def.name, app.session.prefs.general.show_english_labels).into_owned(),
-            )
-            .selected(selected)
-            .separator_above(separator)
-            .automation_key(format!("effectControls.effect.{}", e.effect)),
+            PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), title)
+                .selected(selected)
+                .separator_above(separator)
+                .automation_key(format!("effectControls.effect.{}", e.effect)),
         );
         b.content.push(content);
         b.lanes.push(LaneKeys::default());
         if !open {
             continue;
         }
+        if missing.is_some() {
+            // a short name, so a narrow panel does not cut it; the reason is the row's info button
+            let content = RowContent::PluginMissing { effect: idx };
+            b.infos.push(
+                PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, tl!("Plug-in missing").to_owned())
+                    .depth(1)
+                    .automation_key(format!("effectControls.effect.{}.missing", e.effect)),
+            );
+            b.content.push(content);
+            b.lanes.push(LaneKeys::default());
+        }
         if crate::panels::audio_fx_editor::has_editor(&e.effect) {
             let content = RowContent::CustomSetup { effect: idx };
             b.infos.push(PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, tl!("Custom Setup").to_owned()).depth(1));
             b.content.push(content);
             b.lanes.push(LaneKeys::default());
+        }
+        // A plug-in can have hundreds of parameters: they fold under one closed disclosure.
+        if filmcraft_project::plugin::is_plugin_id(&e.effect) && missing.is_none() {
+            let content = RowContent::PluginEditor { effect: idx };
+            b.infos.push(PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, tl!("Plug-in Window").to_owned()).depth(1));
+            b.content.push(content);
+            b.lanes.push(LaneKeys::default());
+        }
+        if filmcraft_project::plugin::is_plugin_id(&e.effect) && !plugin_params_row(app, b, clip, idx, e, def) {
+            continue;
         }
         // Emit each group at its first member. Extensions can append more members after other groups.
         let mut seen = std::collections::HashSet::new();
@@ -104,7 +134,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             let open = !app.ui.collapsed_fx.contains(&group_key(clip, idx, group));
             let content = RowContent::ParamGroup { effect: idx, group };
             b.infos.push(
-                PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, None, None, false), crate::i18n::t(group).to_owned())
+                PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, None, None, false), effect_text(&e.effect, group))
                     .depth(1)
                     .automation_key(format!("effectControls.{}.group.{}", e.effect, pd.id)),
             );
@@ -126,12 +156,58 @@ fn group_key(clip: ClipId, idx: usize, group: &str) -> String {
     format!("group:{}:{idx}:{group}", clip.0)
 }
 
+/// The key under which `expanded_fx` keeps a plug-in instance's Parameters section open.
+fn plugin_params_key(clip: ClipId, idx: usize, effect: &str) -> String {
+    format!("params:{}:{idx}:{effect}", clip.0)
+}
+
+/// Adds the Parameters disclosure of plug-in instance `e` (none without parameters) and says
+/// whether its parameter rows follow.
+fn plugin_params_row(app: &FilmcraftApp, b: &mut RowsBuild, clip: ClipId, idx: usize, e: &EffectInstance, def: &EffectDef) -> bool {
+    if !def.params.iter().any(|p| e.params.contains_key(p.id)) {
+        return false;
+    }
+    let open = app.ui.expanded_fx.contains(&plugin_params_key(clip, idx, &e.effect));
+    let content = RowContent::PluginParams { effect: idx };
+    b.infos.push(
+        PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, None, None, false), tl!("Parameters").to_owned())
+            .depth(1)
+            .automation_key(format!("effectControls.effect.{}.parameters", e.effect)),
+    );
+    b.content.push(content);
+    b.lanes.push(LaneKeys::default());
+    open
+}
+
+/// A word effect `effect` shows: a built-in effect's is translated, while a third-party plug-in's
+/// names (its own, its parameters', its choices') are the vendor's words and stay as they are, so
+/// a plug-in's "Shape" never turns into a catalog entry's translation.
+pub(crate) fn effect_text(effect: &str, text: &str) -> String {
+    if filmcraft_project::plugin::is_plugin_id(effect) { text.to_owned() } else { crate::i18n::t(text).to_owned() }
+}
+
+/// An effect's heading: a built-in effect's name follows the "show English labels" preference, a
+/// third-party plug-in's stays the vendor's.
+fn effect_name(effect: &str, name: &str, show_english: bool) -> String {
+    if filmcraft_project::plugin::is_plugin_id(effect) { name.to_owned() } else { crate::i18n::display_name(name, show_english).into_owned() }
+}
+
 /// Keep the visible property name first, including when the group heading has scrolled away.
-pub(super) fn param_label(pd: &filmcraft_project::ParamDef) -> String {
-    let label = crate::i18n::t(pd.label);
+/// The info button of a missing plug-in's row: why it cannot run here, in full.
+pub(super) fn plugin_missing_cell(ui: &mut egui::Ui, e: &filmcraft_project::EffectInstance) {
+    use craft::behavior::IconId;
+    use craft::ui::buttons::IconButton;
+    use craft::ui::contract::{Props as _, Show as _};
+    let Some(reason) = filmcraft_project::plugin::missing_reason(&e.effect, e.plugin.as_deref()) else { return };
+    let text = tlf!("Missing plug-in: {reason}. The audio passes through unchanged.", reason);
+    IconButton::new(IconId::new("info")).label(text.clone()).tooltip(text).automation_key(format!("effectControls.effect.{}.missingInfo", e.effect)).show(ui);
+}
+
+pub(super) fn param_label(effect: &str, pd: &filmcraft_project::ParamDef) -> String {
+    let label = effect_text(effect, pd.label);
     match pd.group {
-        Some(group) => format!("{label} ({})", crate::i18n::t(group)),
-        None => label.to_owned(),
+        Some(group) => format!("{label} ({})", effect_text(effect, group)),
+        None => label,
     }
 }
 
@@ -156,9 +232,10 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     let row = PropertyRowInfo::new(
         key,
         RowKind::property(pd.animatable.then_some(animated), (animated && graphable).then_some(open), navigator, mask.is_none()),
-        param_label(pd),
+        param_label(&e.effect, pd),
     )
-    .depth(if pd.group.is_some() { 2 } else { 1 })
+    // a plug-in's parameters stand inside its Parameters disclosure
+    .depth(if pd.group.is_some() || filmcraft_project::plugin::is_plugin_id(&e.effect) { 2 } else { 1 })
     .enabled(enabled)
     .bounds(craft::timeline::time::TimeRange::new(craft::timeline::time::Tick(it.start.0), craft::timeline::time::Tick(it.duration.0)))
     .automation_key(format!("effectControls.{}.{pkey}", e.effect));
@@ -195,6 +272,21 @@ pub(crate) fn custom_setup_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: 
     }
 }
 
+/// The button of a plug-in's own editor window; disabled, saying why, without one.
+pub(crate) fn plugin_editor_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, idx: usize, effect: &str) {
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{Props as _, Show as _};
+
+    let unavailable = crate::panels::plugin_editor::unavailable(effect);
+    let mut button = Button::new(tl!("Open editor")).enabled(unavailable.is_none()).automation_key(format!("effectControls.effect.{effect}.openEditor"));
+    if let Some(why) = unavailable {
+        button = button.tooltip(why);
+    }
+    if button.show(ui).clicked() {
+        crate::panels::plugin_editor::open(app, ui.ctx(), &crate::panels::audio_fx_editor::FxTarget::Clip { clip: clip.0, index: idx });
+    }
+}
+
 /// Shows the menu requested for an effect group in the collection.
 pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, out: &PropertyRowsOutput, build: &RowsBuild) {
     use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
@@ -222,7 +314,20 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let mut apply_preset: Option<String> = None;
     let fx_id = effect.effect.clone();
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
-    Menu::context(crate::i18n::display_name(def.name, app.session.prefs.general.show_english_labels).into_owned(), &out.items.response).show(ui, |ui, _| {
+    let (up, down) = if def.intrinsic { (None, None) } else { crate::panels::effect_order::neighbours(it, *idx) };
+    let mut move_to = None;
+    let title = effect_name(&effect.effect, def.name, app.session.prefs.general.show_english_labels);
+    Menu::context(title, &out.items.response).show(ui, |ui, _| {
+        if let Some(up) = up
+            && MenuItem::new(tl!("Move Up")).automation_key(format!("effectControls.effect.{}.moveUp", effect.effect)).show(ui).ran
+        {
+            move_to = Some(up);
+        }
+        if let Some(down) = down
+            && MenuItem::new(tl!("Move Down")).automation_key(format!("effectControls.effect.{}.moveDown", effect.effect)).show(ui).ran
+        {
+            move_to = Some(down);
+        }
         save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
         // Presets that configure this effect: choosing one replaces this instance's settings in
         // place instead of adding a duplicate effect below it.
@@ -248,6 +353,11 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     }
     if let Some(name) = apply_preset
         && let Err(err) = app.session.execute("presets.applyEffect", json!({"clip": clip.0, "index": idx, "preset": name}))
+    {
+        app.ui.status = err.to_string();
+    }
+    if let Some(to) = move_to
+        && let Err(err) = app.session.execute("effects.move", json!({"clip": clip.0, "from": idx, "to": to}))
     {
         app.ui.status = err.to_string();
     }
@@ -292,6 +402,18 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 }
                 _ => None,
             },
+            RowContent::PluginParams { effect } => {
+                if let RowEvent::Open(open) = event
+                    && let Some(e) = it.effects.get(*effect)
+                {
+                    let key = plugin_params_key(clip, *effect, &e.effect);
+                    app.ui.expanded_fx.retain(|k| k != &key);
+                    if *open {
+                        app.ui.expanded_fx.push(key);
+                    }
+                }
+                None
+            }
             RowContent::ParamGroup { effect, group } => {
                 if let RowEvent::Open(open) = event {
                     let key = group_key(clip, *effect, group);
@@ -429,6 +551,67 @@ mod tests {
         assert!(super::super::select_all_keyframes(&mut app));
         assert_eq!(app.ui.keyframe_selection.len(), 2);
         assert!(app.ui.keyframe_selection.iter().all(|k| k.param == "p4_lon"));
+    }
+
+    /// A third-party plug-in's names are the vendor's words: in a translated interface its name,
+    /// its parameters and its choices stay as written even where they match a catalog entry
+    /// (Italian "Shape" is "Forma"), while a built-in effect's labels still translate.
+    #[test]
+    fn plugin_names_stay_verbatim_in_translated_ui() {
+        use filmcraft_project::plugin::{PluginDescriptor, PluginFormat, PluginParam, PluginParamKind};
+        struct RestoreLang(egui::Context, craft::i18n::Lang);
+        impl Drop for RestoreLang {
+            fn drop(&mut self) {
+                crate::i18n::set_lang(&self.0, self.1);
+            }
+        }
+        let ctx = egui::Context::default();
+        let _restore = RestoreLang(ctx.clone(), crate::i18n::lang());
+        crate::i18n::set_lang(&ctx, crate::i18n::code_lang("it").expect("Italian catalog is bundled"));
+        assert_eq!(crate::i18n::t("Shape"), "Forma", "sanity check: Shape is an Italian catalog key");
+
+        let plugin = PluginDescriptor {
+            format: PluginFormat::Clap,
+            uid: "test.verbatim".into(),
+            name: "Shape".into(),
+            vendor: String::new(),
+            version: String::new(),
+            path: "/nonexistent/verbatim.clap".into(),
+            params: vec![PluginParam {
+                id: "0".into(),
+                name: "Shape".into(),
+                min: 0.0,
+                max: 1.0,
+                default: 0.0,
+                kind: PluginParamKind::Choice { options: vec![("Shape".into(), 0.0), ("Other".into(), 1.0)] },
+                display: Vec::new(),
+            }],
+            inputs: 2,
+            outputs: 2,
+            native_layout: String::new(),
+        };
+        filmcraft_project::plugin::remember(&plugin);
+        let def = filmcraft_project::find_effect(&plugin.effect_id()).expect("a plug-in definition");
+        let pd = def.param("0").unwrap();
+        assert_eq!(param_label(def.id, pd), "Shape");
+        let filmcraft_project::ParamKind::Choice(options) = &pd.kind else { panic!("a choice") };
+        assert_eq!(effect_text(def.id, options[0]), "Shape");
+
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut item = session.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+        item.effects = vec![def.instance()];
+        let mut app = FilmcraftApp::new(session, &ctx);
+        app.ui.expanded_fx.push(plugin_params_key(item.id, 0, def.id));
+        let mut rows = RowsBuild::default();
+        effect_rows(&mut app, &mut rows, item.id, &item, Tick::ZERO);
+        let labels: Vec<&str> = rows.infos.iter().map(|r| r.label.as_str()).collect();
+        assert!(labels.iter().all(|l| !l.contains("Forma")), "{labels:?}");
+        assert!(labels.iter().filter(|l| l.starts_with("Shape")).count() >= 2, "the name and the parameter: {labels:?}");
+
+        // a built-in effect's words in the same interface are translated
+        let builtin = filmcraft_project::effect_defs().iter().find(|d| d.kind == filmcraft_project::EffectKind::Audio).unwrap();
+        assert_eq!(effect_text(builtin.id, "Shape"), "Forma");
     }
 
     #[test]

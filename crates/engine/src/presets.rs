@@ -581,6 +581,7 @@ fn kf(t_secs: f64, v: ParamValue) -> Keyframe {
 /// which the preset tests rule out).
 pub(crate) fn effect_instance(id: &str) -> EffectInstance {
     filmcraft_project::find_effect(id).map(|d| d.instance()).unwrap_or_else(|| EffectInstance {
+        instance: Default::default(),
         effect: id.to_string(),
         enabled: true,
         params: Default::default(),
@@ -589,6 +590,7 @@ pub(crate) fn effect_instance(id: &str) -> EffectInstance {
         essential: false,
         layer: None,
         analysis: None,
+        plugin: None,
     })
 }
 
@@ -747,6 +749,8 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Ve
     let geometric = (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9;
     let mut out = p.effects.clone();
     for e in &mut out {
+        // a copy is a new effect: it must not take the identity of the one the preset was saved from
+        e.instance = Default::default();
         // an analysis belongs to the clip it was taken from (a preset file may carry one)
         crate::stabilizer::clear_analysis(e);
         // Point params scale only when they are positions (the def kind says so)

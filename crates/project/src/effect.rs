@@ -104,6 +104,7 @@ impl EffectDef {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
         }
         EffectInstance {
+            instance: Default::default(),
             effect: self.id.to_string(),
             enabled: true,
             params,
@@ -112,6 +113,9 @@ impl EffectDef {
             essential: false,
             layer: None,
             analysis: None,
+            // the descriptor this definition was made from: a rescan meanwhile may have published
+            // another, with other ranges than the defaults above
+            plugin: crate::plugin::descriptor_of_def(self).map(Box::new),
         }
     }
 }
@@ -155,8 +159,81 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
     }
 }
 
+/// Tells one effect instance from another while the project is open, however alike their settings:
+/// copies of the project (undo states) keep it, it is not saved, and it takes no part in equality.
+#[derive(Clone, Copy)]
+pub struct InstanceId(u32);
+
+/// Constant: nothing built from an effect's `{:?}` may differ between runs or between equal effects.
+impl std::fmt::Debug for InstanceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InstanceId")
+    }
+}
+
+impl InstanceId {
+    /// Whether both name one instance.
+    pub fn is(self, other: Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Default for InstanceId {
+    /// An id no other instance has.
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for InstanceId {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Where each effect of the chain `was` is in `now`; `None` for one that left. In a chain of the
+/// same length, one replaced where it is by another of its kind keeps its place.
+pub fn places(was: &[EffectInstance], now: &[EffectInstance]) -> Vec<Option<usize>> {
+    let find = |chain: &[EffectInstance], e: &EffectInstance| chain.iter().position(|n| n.instance.is(e.instance));
+    was.iter()
+        .enumerate()
+        .map(|(slot, e)| {
+            find(now, e).or_else(|| {
+                let replaced = now.get(slot).is_some_and(|n| was.len() == now.len() && n.effect == e.effect && find(was, n).is_none());
+                replaced.then_some(slot)
+            })
+        })
+        .collect()
+}
+
+/// Whether both chains hold the same instances in the same order (their settings aside).
+pub fn same_instances(a: &[EffectInstance], b: &[EffectInstance]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.instance.is(b.instance))
+}
+
+/// Gives every effect of `chain` that shares its id with an earlier one (a copy pasted next to its
+/// original) its own.
+pub(crate) fn separate_instances(chain: &mut [EffectInstance]) {
+    for at in 1..chain.len() {
+        let (before, rest) = chain.split_at_mut(at);
+        if let Some(e) = rest.first_mut()
+            && before.iter().any(|b| b.instance.is(e.instance))
+        {
+            e.instance = InstanceId::default();
+        }
+    }
+}
+
+/// Whether two effects of `chain` share an id.
+pub(crate) fn shares_instances(chain: &[EffectInstance]) -> bool {
+    chain.iter().enumerate().any(|(at, e)| chain.iter().skip(at + 1).any(|o| o.instance.is(e.instance)))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectInstance {
+    #[serde(skip)]
+    pub instance: InstanceId,
     pub effect: String,
     pub enabled: bool,
     pub params: BTreeMap<String, Param>,
@@ -178,6 +255,13 @@ pub struct EffectInstance {
     /// step: a build without it drops the analysis on save, and pressing Stabilize recomputes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<StabilizerAnalysis>,
+    /// Third-party audio plug-ins only: the plug-in this instance runs (format, id, location, name
+    /// and parameters), so a project opened where the plug-in is missing still shows it
+    /// ([`crate::plugin`]). An optional field, so no schema step. Reading it remembers the
+    /// descriptor ([`crate::plugin::remember`]), so the effect has a definition wherever the
+    /// project (or an undo state, or a pasted clip) is read.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::plugin::read_saved")]
+    pub plugin: Option<Box<crate::plugin::PluginDescriptor>>,
 }
 
 /// A stored Warp Stabilizer analysis (see [`EffectInstance::analysis`]).
@@ -250,7 +334,12 @@ pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
 }
 
 impl EffectInstance {
+    /// The definition: for a plug-in effect, the one of the descriptor the instance was saved
+    /// with (its parameters and units, which its values are in), else the effect id's.
     pub fn def(&self) -> Option<&'static EffectDef> {
+        if let Some(d) = self.plugin.as_deref().filter(|d| d.effect_id() == self.effect) {
+            return Some(crate::plugin::def_for(d));
+        }
         find_effect(&self.effect)
     }
     pub fn param(&self, id: &str) -> Option<&Param> {
@@ -1135,10 +1224,12 @@ pub fn effect_defs() -> &'static [EffectDef] {
 }
 
 pub fn find_effect(id: &str) -> Option<&'static EffectDef> {
-    effect_defs().iter().find(|e| e.id == id)
+    effect_defs().iter().find(|e| e.id == id).or_else(|| crate::plugin::find_def(id))
 }
 
-/// Case-insensitive lookup by id or display name.
+/// Case-insensitive lookup by id or display name. A plug-in effect is found only by its own id
+/// (`plugin:<format>:<id>`), never by its display name: an imported file naming a foreign effect
+/// must not select a plug-in that happens to share the name (the import skips it, with a warning).
 pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
     let n = name.to_ascii_lowercase();
     // Old human-readable names are import/automation aliases, never display labels.
@@ -1146,7 +1237,10 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
         "lumetri" | "lumetri color" | "color grade" => Some("lumetri"),
         _ => None,
     };
-    legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
+    legacy_id
+        .and_then(find_effect)
+        .or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
+        .or_else(|| crate::plugin::find_def(name))
 }
 
 /// Names a user may type into the Effects panel search for an effect whose display label

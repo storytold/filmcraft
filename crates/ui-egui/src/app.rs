@@ -51,6 +51,8 @@ impl FilmcraftApp {
             fired: Vec::new(),
             cut_chords: [false; 2],
             edit_marks: Default::default(),
+            plugin_editors: Default::default(),
+            effect_order: None,
             key_moves: Default::default(),
             line_grabs: Default::default(),
             volumes_drag: None,
@@ -462,6 +464,8 @@ impl FilmcraftApp {
         self.theme.sync();
         appearance::save_accepted(self);
         self.drain_control(ctx);
+        // a reorder since the last pass, before a shortcut acts on the selected effect places
+        panels::effect_order::follow(self, ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();
@@ -472,6 +476,8 @@ impl FilmcraftApp {
             self.advance_source_playback(ctx);
         }
         self.poll_jobs(ctx);
+        panels::effect_order::follow(self, ctx);
+        panels::plugin_editor::poll(self, ctx, now);
     }
 
     /// Draw one real UI pass. Establish the UI clock offset once, run first-pass input handling

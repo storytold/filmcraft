@@ -127,3 +127,51 @@ fn audio_effect_on_video_clip_applies_to_linked_audio() {
     assert_eq!(a.effects.last().unwrap().effect, "parametric_eq");
     assert!(v.effects.iter().all(|e| e.effect != "parametric_eq"), "EQ stays off the picture clip");
 }
+
+#[test]
+fn effects_move_reorders_standard_effects_keeps_intrinsic_ones_and_undoes_in_one_step() {
+    let mut s = demo();
+    let clip = a1_clip(&s);
+    for id in ["hard_limiter", "parametric_eq", "distortion"] {
+        s.execute("effects.apply", json!({"clips": [clip], "effect": id})).unwrap();
+    }
+    let ids = |s: &Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects.iter().map(|e| e.effect.clone()).collect::<Vec<_>>();
+    let before = ids(&s);
+    let at = |id: &str| before.iter().position(|e| e == id).unwrap();
+    let first = at("hard_limiter");
+    s.execute("effects.select", json!({"clip": clip, "effect": "hard_limiter"})).unwrap();
+    s.execute("effects.move", json!({"clip": clip, "from": first, "to": at("distortion")})).unwrap();
+    let mut want = before.clone();
+    let moved = want.remove(first);
+    want.insert(at("distortion"), moved);
+    assert_eq!(ids(&s), want);
+    assert_eq!(s.state.selected_effect.as_ref().map(|e| e.effect.as_str()), Some("hard_limiter"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(ids(&s), before);
+    // intrinsic effects neither move nor give up their place
+    assert!(first > 0, "the demo clip has intrinsic effects");
+    assert!(s.execute("effects.move", json!({"clip": clip, "from": first, "to": 0})).is_err());
+    assert!(s.execute("effects.move", json!({"clip": clip, "from": 0, "to": first})).is_err());
+    assert!(s.execute("effects.move", json!({"clip": clip, "from": first, "to": first})).is_err());
+    assert_eq!(ids(&s), before);
+}
+
+#[test]
+fn effects_move_takes_a_video_effects_keyframes_along() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    for id in ["gaussian_blur", "tint"] {
+        s.execute("effects.apply", json!({"clips": [clip], "effect": id})).unwrap();
+    }
+    let effects = |s: &Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects.clone();
+    let blur = effects(&s).iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": blur, "param": "blurriness"})).unwrap();
+    let before = effects(&s);
+    s.execute("effects.move", json!({"clip": clip, "from": blur, "to": blur + 1})).unwrap();
+    let after = effects(&s);
+    assert_eq!(after[blur].effect, "tint");
+    assert_eq!(after[blur + 1], before[blur]);
+    assert!(after[blur + 1].params["blurriness"].is_animated());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(effects(&s), before);
+}

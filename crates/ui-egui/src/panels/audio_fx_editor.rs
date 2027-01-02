@@ -18,6 +18,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::panels::effect_controls::rows::effect_text;
 
 /// What an editor window edits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -100,7 +101,7 @@ impl craft::ui::dialog::StackDialog for FxEditorDialog {
         use craft::ui::sections::{DialogRole, FooterButton};
 
         let view = self.view.as_ref()?;
-        let name = view.inst.def().map_or(tl!("Effect"), |def| crate::i18n::t(def.name));
+        let name = view.inst.def().map_or_else(|| tl!("Effect").to_owned(), |def| effect_text(&view.inst.effect, def.name));
         let kind = if matches!(self.target, FxTarget::Clip { .. }) { tl!("Clip Fx Editor") } else { tl!("Track Fx Editor") };
         let title = format!("{kind} - {name}: {}", view.place);
         let owner = format!("fxEditor.{}", view.inst.effect);
@@ -528,7 +529,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     Stack::new().show(ui, |ui, _| {
         for param in generic_params(&view.inst.effect) {
             let value = view.inst.f64_at(param.id, view.mt);
-            let label = crate::i18n::t(param.label).to_owned();
+            let label = effect_text(&view.inst.effect, param.label);
             let prefix = format!("fxEditor.{}", view.inst.effect);
             match &param.kind {
                 ParamKind::Float { min, max, soft_min, soft_max, unit, decimals } => {
@@ -562,7 +563,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                 }
                 ParamKind::Choice(options) => {
                     let entries: Vec<Entry<u32>> =
-                        options.iter().enumerate().map(|(i, option)| Entry::new(i as u32, crate::i18n::t(option).to_owned()).key(i.to_string())).collect();
+                        options.iter().enumerate().map(|(i, option)| Entry::new(i as u32, effect_text(&view.inst.effect, option)).key(i.to_string())).collect();
                     Row::new().show(ui, |ui, _| {
                         let out = Select::new(label.clone(), Bind::given(value.max(0.0) as u32), &entries)
                             .automation_key(format!("{prefix}.choice.{}", param.id))
@@ -620,6 +621,30 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 None => 0,
             };
             dialog.view = Some(FxView { inst, mt, place, inputs, revision });
+        }
+    });
+}
+
+/// Points every open editor at where its effect went after a reorder.
+pub(crate) fn retarget(ctx: &egui::Context, moved: impl Fn(&FxTarget) -> Option<FxTarget>) {
+    use craft::ui::dialog::StackDialog as _;
+
+    super::dialogs::host(ctx).with(|host| {
+        // An editor is found by the id its target makes, and editors trade places: park each moved one on a target of
+        // its own first, so that no lookup finds an editor that already moved.
+        let mut parked = Vec::new();
+        for (at, open) in host.open_dialogs().into_iter().enumerate() {
+            if let Some(dialog) = host.get_dyn_mut(open.id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>())
+                && let Some(target) = moved(&dialog.target)
+            {
+                dialog.target = FxTarget::Insert { strip: u64::MAX, slot: at };
+                parked.push((dialog.id(), target));
+            }
+        }
+        for (id, target) in parked {
+            if let Some(dialog) = host.get_dyn_mut(id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>()) {
+                dialog.target = target;
+            }
         }
     });
 }
@@ -789,7 +814,7 @@ pub fn open(_app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
 
 /// The edited effect instance (current project state), its media time at the playhead, and a
 /// display label.
-fn resolve(app: &FilmcraftApp, target: &FxTarget) -> Option<(EffectInstance, Tick, String)> {
+pub(crate) fn resolve(app: &FilmcraftApp, target: &FxTarget) -> Option<(EffectInstance, Tick, String)> {
     let seq = app.session.active_sequence()?;
     let ph = app.session.playhead();
     match target {
@@ -837,3 +862,34 @@ const PEQ_NODES: [(&str, &str, bool); 9] = [
     ("H", "high", true),
     ("LP", "lp", false),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each open editor's target, in opening order.
+    fn targets(ctx: &egui::Context) -> Vec<FxTarget> {
+        super::super::dialogs::host(ctx).with(|host| {
+            let ids: Vec<_> = host.open_dialogs().into_iter().map(|open| open.id).collect();
+            ids.into_iter().filter_map(|id| host.get_dyn_mut(id)?.downcast_mut::<FxEditorDialog>().map(|d| d.target.clone())).collect()
+        })
+    }
+
+    #[test]
+    fn two_editors_that_trade_places_each_follow_their_effect() {
+        let insert = |slot| FxTarget::Insert { strip: 7, slot };
+        for [first, second] in [[0, 1], [1, 0]] {
+            let ctx = egui::Context::default();
+            super::super::dialogs::host(&ctx).with(|host| {
+                for slot in [first, second] {
+                    host.open(FxEditorDialog { target: insert(slot), view: None, edits: Vec::new() });
+                }
+            });
+            retarget(&ctx, |target| match *target {
+                FxTarget::Insert { slot, .. } => Some(insert(1 - slot)),
+                FxTarget::Clip { .. } => None,
+            });
+            assert_eq!(targets(&ctx), [insert(second), insert(first)], "opened {first} then {second}");
+        }
+    }
+}

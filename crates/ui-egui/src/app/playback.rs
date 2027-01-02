@@ -147,6 +147,7 @@ impl FilmcraftApp {
         self.playback.audio_clock = false;
         self.playback.audio_retry_at = 0.0;
         if self.session.mixrec.active() {
+            panels::plugin_editor::flush(self, self.now());
             let t = self.session.playhead();
             if let Err(e) = self.session.execute("mixer.recordStop", json!({"time": t.0})) {
                 self.ui.status = e.to_string();

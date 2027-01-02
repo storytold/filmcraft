@@ -670,7 +670,10 @@ fn resolve_effect_name(s: &Session, p: &Value, name: &str) -> Option<&'static fi
     let n = name.to_ascii_lowercase();
     let cands: Vec<_> = filmcraft_project::effect_defs().iter().filter(|e| e.name.to_ascii_lowercase() == n).collect();
     if cands.len() <= 1 {
-        return cands.first().copied().or_else(|| filmcraft_project::find_effect(&n));
+        // the lower-cased id only for a built-in effect: a plug-in id is matched as written, so a
+        // caller naming another id never gets this one
+        let builtin_id = || filmcraft_project::find_effect(&n).filter(|d| !filmcraft_project::plugin::is_plugin_id(d.id));
+        return cands.first().copied().or_else(builtin_id).or_else(|| filmcraft_project::plugin::find_def_by_name(name));
     }
     let on_audio = s.active_sequence().is_some_and(|q| {
         let clips = clips_p(s, p);
@@ -2398,6 +2401,15 @@ fn build() -> Vec<CommandSpec> {
                     next.set(k, v.clone()).map_err(|e| bad("prefs.set", e))?;
                 }
             }
+            // a scan at startup loads the code of whatever plug-ins the folders hold then: only the
+            // person turns it on (Settings ▸ Audio Plug-ins, through
+            // `Session::set_plugin_scan_at_startup`); a command may turn it off
+            if next.plugins.scan_at_startup && !s.prefs.plugins.scan_at_startup {
+                return Err(bad(
+                    "prefs.set",
+                    "the startup plug-in scan (`plugins.scanAtStartup`) is turned on only in Settings ▸ Audio Plug-ins, by the person using FilmCraft",
+                ));
+            }
             s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
             Ok(s.prefs.to_value())
         }),
@@ -4102,6 +4114,46 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(json!({"applied": applied}))
         }),
+        cmd!("effects.move", "Move Effect", [], None, r#"{"clip":id,"from":n,"to":n}"#, has_seq, |s, p| {
+            const CMD: &str = "effects.move";
+            let c = clip_p(p, "clip").ok_or_else(|| bad(CMD, "need `clip`"))?;
+            let from = u64_p(p, "from").ok_or_else(|| bad(CMD, "need `from` (effect index)"))? as usize;
+            let to = u64_p(p, "to").ok_or_else(|| bad(CMD, "need `to` (effect index)"))? as usize;
+            let effects = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| it.effects.clone()).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+            // intrinsic effects (Motion, Opacity, Volume…) keep their places
+            let movable: Vec<usize> = (0..effects.len()).filter(|&i| !effects.get(i).and_then(|e| e.def()).is_some_and(|d| d.intrinsic)).collect();
+            let order =
+                moved_order(effects.len(), &movable, from, to).ok_or_else(|| bad(CMD, "`from` and `to` must be different standard effects of the clip"))?;
+            let reordered: Vec<_> = order.iter().filter_map(|&i| effects.get(i).cloned()).collect();
+            let now_at = |old: usize| order.iter().position(|&i| i == old);
+            let selected = s.state.selected_effect.as_ref().filter(|e| e.clip == c).and_then(|e| e.index(&effects)).and_then(now_at);
+            let mask = s.state.selected_mask.filter(|m| m.clip == c).and_then(|m| Some((m, now_at(m.effect)?)));
+            // the layer selection belongs to one graphic clip
+            let holds_layers = crate::graphics::target_clip(s, &Value::Null) == Some(c);
+            let new = reordered.clone();
+            s.edit_sequence("Move Effect", move |q, _, _| {
+                let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+                it.effects = new;
+                Ok(())
+            })?;
+            // pending mask tracking writes by effect index
+            for job in s.mask_jobs.iter_mut().filter(|j| j.target.clip == c && Some(j.seq) == s.state.active_sequence) {
+                if let Some(i) = now_at(job.target.effect) {
+                    job.target.effect = i;
+                }
+            }
+            if holds_layers {
+                crate::graphics::follow_layers(&mut s.state.graphic_layers, &effects, &reordered);
+            }
+            if let Some(i) = selected {
+                s.state.selected_effect = crate::EffectSel::of(c, &reordered, i);
+            }
+            if let Some((mut m, i)) = mask {
+                m.effect = i;
+                s.state.selected_mask = Some(m);
+            }
+            Ok(Value::Null)
+        }),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
             let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
@@ -4830,6 +4882,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("project.cleanUpBackups", "Clean Up Backups", [], None, r#"{"confirmation":str}"#, crate::folder_recovery::available, Session::clean_up_backups),
     ]);
     v.extend(crate::presets::commands());
+    v.extend(crate::audio_plugins::commands());
     v.extend(crate::export_tools::commands());
     v.extend(crate::transcript::commands());
     v.extend(crate::panels::commands());
@@ -5565,8 +5618,12 @@ fn list_effects(p: &Value) -> Value {
     let kind = str_p(p, "kind");
     let folder = str_p(p, "folder");
     let detail = p.get("detail").and_then(Value::as_bool).unwrap_or(false);
+    // the audio plug-ins found on this computer are listed after the built-in effects
+    let plugins: Vec<&'static filmcraft_project::EffectDef> =
+        filmcraft_project::plugin::scanned().iter().filter_map(|d| filmcraft_project::plugin::find_def(&d.effect_id())).collect();
     let out = filmcraft_project::effect_defs()
         .iter()
+        .chain(plugins)
         .filter(|d| kind.is_none_or(|k| format!("{:?}", d.kind).eq_ignore_ascii_case(k)))
         .filter(|d| folder.is_none_or(|f| d.category.join("/").starts_with(f)))
         .map(|d| {
@@ -5660,6 +5717,25 @@ fn transition_ids_p(v: &Value) -> Option<Vec<TransitionId>> {
         Value::Array(a) => a.iter().map(|x| x.as_u64().map(TransitionId)).collect(),
         x => x.as_u64().map(|i| vec![TransitionId(i)]),
     }
+}
+
+/// The order of a chain of `len` effects after the one at `from` moves to where `to` is, among the
+/// `movable` indices: entry `i` is the old index of the effect now at `i`. `None` when either end is
+/// not movable or they are the same.
+pub(crate) fn moved_order(len: usize, movable: &[usize], from: usize, to: usize) -> Option<Vec<usize>> {
+    let a = movable.iter().position(|&i| i == from)?;
+    let b = movable.iter().position(|&i| i == to)?;
+    if a == b {
+        return None;
+    }
+    let mut moved = movable.to_vec();
+    let item = moved.remove(a);
+    moved.insert(b, item);
+    let mut order: Vec<usize> = (0..len).collect();
+    for (&place, old) in movable.iter().zip(moved) {
+        *order.get_mut(place)? = old;
+    }
+    Some(order)
 }
 
 /// `effects.select`: the effect selected in Effect Controls (`effect`: index, or the id of the

@@ -238,7 +238,8 @@ impl AudioOut {
                 &self.seq,
                 pos,
                 real,
-                sources,
+                // written out, not heard as it renders: plug-ins run in their offline mode
+                &filmcraft_render::OfflineSources(sources),
                 layout,
                 filmcraft_audio_dsp::channels::Mixdown::FrontRear,
             )

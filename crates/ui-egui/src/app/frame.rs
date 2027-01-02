@@ -114,6 +114,9 @@ impl FilmcraftApp {
                                 format!("{} {clip}", tl!("Stabilizing"))
                             } else if job.label.starts_with("Transcribe ") {
                                 tl!("Transcribing").to_string()
+                            } else if job.label == filmcraft_engine::audio_plugins::SCAN_JOB {
+                                // Preferences ▸ Audio Plug-ins ▸ Rescan: not an export either
+                                tl!("Scanning audio plug-ins").to_string()
                             } else {
                                 tl!("Exporting").to_string()
                             };
@@ -163,6 +166,7 @@ impl FilmcraftApp {
         panels::dialogs::show(self, &ctx);
         // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
         panels::speech_model::poll(self, &ctx);
+        panels::effects::poll_plugin_scan(self, &ctx);
         updates_ui::show(self, ui);
 
         if cancel_job && let Some(job) = &job {

@@ -32,6 +32,7 @@ impl LumetriPreset {
             Some(def) => def.instance(),
             // A bare instance named after the effect; the preset's parameters are added below.
             None => EffectInstance {
+                instance: Default::default(),
                 effect: "lumetri".into(),
                 enabled: true,
                 params: Default::default(),
@@ -40,6 +41,7 @@ impl LumetriPreset {
                 essential: false,
                 layer: None,
                 analysis: None,
+                plugin: None,
             },
         };
         for (k, v) in &self.params {

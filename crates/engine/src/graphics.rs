@@ -61,6 +61,29 @@ fn has_graphic(s: &Session) -> std::result::Result<(), String> {
     target_clip(s, &Value::Null).map(|_| ()).ok_or_else(|| "select a graphic clip".into())
 }
 
+/// Keeps the selected layers on their layers when the chain `was` of the graphic clip became `now`
+/// (a selection is by place among the layers).
+pub(crate) fn follow_layers(selected: &mut [usize], was: &[filmcraft_project::EffectInstance], now: &[filmcraft_project::EffectInstance]) {
+    let (old, new) = (layer_indices(was), layer_indices(now));
+    let places = filmcraft_project::effect::places(was, now);
+    for l in selected {
+        let at = old.get(*l).and_then(|&i| places.get(i).copied().flatten());
+        if let Some(n) = at.and_then(|at| new.iter().position(|&i| i == at)) {
+            *l = n;
+        }
+    }
+}
+
+/// [`follow_layers`] after undo or redo restored another project than `before`.
+pub(crate) fn follow_history(s: &mut Session, before: &filmcraft_project::Project) {
+    let Some(clip) = target_clip(s, &Value::Null) else { return };
+    let Some(seq) = s.state.active_sequence else { return };
+    let effects = |p: &filmcraft_project::Project| p.sequence(seq).and_then(|q| q.find_item(clip)).map(|(_, it)| it.effects.clone());
+    if let (Some(was), Some(now)) = (effects(before), effects(&s.project)) {
+        follow_layers(&mut s.state.graphic_layers, &was, &now);
+    }
+}
+
 /// Effect index of graphic layer `layer` (or the selected / frontmost layer) of `clip`.
 pub(crate) fn layer_effect_index(s: &Session, clip: ClipId, p: &Value) -> Result<(usize, usize)> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;

@@ -870,6 +870,18 @@ pub fn discard_jobs(s: &mut Session) {
     }
 }
 
+/// After undo or redo restored another project than `before`: pending tracking jobs follow their
+/// effect to its restored place.
+pub(crate) fn follow_history(s: &mut Session, before: &filmcraft_project::Project) {
+    let project = s.project.clone();
+    for job in &mut s.mask_jobs {
+        let effects = |p: &filmcraft_project::Project| p.sequence(job.seq).and_then(|q| q.find_item(job.target.clip)).map(|(_, it)| it.effects.clone());
+        let (Some(was), Some(now)) = (effects(before), effects(&project)) else { continue };
+        // past the end: `poll` reports the mask gone and stops the job
+        job.target.effect = filmcraft_project::effect::places(&was, &now).get(job.target.effect).copied().flatten().unwrap_or(usize::MAX);
+    }
+}
+
 /// Write newly tracked paths as Mask Path keyframes (one merged undo step per tracking job) and
 /// drop finished jobs. Called from [`Session::poll_persistence`] (once per UI frame), before each
 /// top-level [`Session::execute`] (headless sessions) and after synchronous runs.

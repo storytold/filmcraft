@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod aaf_omf;
+pub mod audio_plugins;
 pub mod autosave;
 pub mod captions;
 pub mod clip_ops;
@@ -945,7 +946,10 @@ impl Session {
             match j.exporter.step(&j.provider, &j.progress) {
                 Ok(filmcraft_export::Step::Progress) => {}
                 Ok(filmcraft_export::Step::Pending) => return true,
-                Ok(filmcraft_export::Step::Done(r)) => {
+                Ok(filmcraft_export::Step::Done(mut r)) => {
+                    // never a silent success: a plug-in effect that did not run is in the report,
+                    // as on the threaded path
+                    r.warnings.extend(audio_plugins::export_warnings(&j.provider.plugins_passed_through()));
                     *j.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r));
                     self.stepped.remove(0);
                 }
@@ -980,6 +984,7 @@ impl Session {
         self.export_presets.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
+        audio_plugins::start(&cfg.data_dir, self.prefs.plugins.scan_at_startup);
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
         self.sync_persistence();
         Ok(())
@@ -1057,6 +1062,21 @@ impl Session {
         if saved.is_err() {
             // Nothing else follows the agent settings, so only they go back.
             self.prefs.integrations = before;
+        }
+        saved
+    }
+
+    /// Settings ▸ Audio Plug-ins' "Scan the plug-in folders at every startup", saved with the other
+    /// preferences. Not a command: a startup scan loads whatever plug-ins the folders hold then, so
+    /// only the person turns it on, in the dialog (`prefs.set` may only turn it off). A save that
+    /// fails leaves it as it was.
+    pub fn set_plugin_scan_at_startup(&mut self, on: bool) -> std::io::Result<()> {
+        let before = self.prefs.plugins.scan_at_startup;
+        let mut next = self.prefs.clone();
+        next.plugins.scan_at_startup = on;
+        let saved = self.set_prefs(next);
+        if saved.is_err() {
+            self.prefs.plugins.scan_at_startup = before;
         }
         saved
     }
@@ -1364,6 +1384,7 @@ impl Session {
         // A counter change cannot orphan a transition. Keep the snapshot otherwise identical.
         if !display_only {
             self.drop_orphan_transitions(&mut p);
+            p.separate_effect_instances();
         }
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&old);
@@ -1398,6 +1419,7 @@ impl Session {
         let r = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
+        p.separate_effect_instances();
         let before = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&before);
         self.state = st;
@@ -1606,6 +1628,9 @@ impl Session {
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();
         self.bump_edit(restored.is_some());
+        mixer::follow_history(self, &cur);
+        masks::follow_history(self, &cur);
+        graphics::follow_history(self, &cur);
         (label, cur, origin, restored)
     }
 
@@ -1897,6 +1922,8 @@ mod animated_image_tests;
 mod audio_effects_tests;
 #[cfg(test)]
 mod audio_placement_tests;
+#[cfg(test)]
+mod audio_plugins_tests;
 #[cfg(test)]
 mod autosave_tests;
 #[cfg(test)]
