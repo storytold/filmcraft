@@ -6,9 +6,15 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
+/// The clip whose settings an edit is checked against: the one it places, or the first of its `items`
+/// (an id, or an entry `{"item": id, ..}`).
 fn clip_of(app: &FilmcraftApp, command: &str, params: &Value) -> Option<ItemId> {
+    let first = || {
+        let entry = params.get("items")?.as_array()?.first()?;
+        entry.as_u64().or_else(|| entry.get("item")?.as_u64())
+    };
     match command {
-        "timeline.place" => params.get("item").and_then(Value::as_u64).or_else(|| params.get("items")?.as_array()?.first()?.as_u64()).map(ItemId),
+        "timeline.place" => params.get("item").and_then(Value::as_u64).or_else(first).map(ItemId),
         "source.insert" | "source.overwrite" => app.session.state.source_item,
         _ => None,
     }

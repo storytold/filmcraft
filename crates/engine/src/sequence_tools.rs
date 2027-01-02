@@ -894,17 +894,13 @@ pub(crate) fn wants_new_track(p: &Value) -> bool {
 
 /// `timeline.place` with `"track":"new"` and/or `"audioTrack":"new"` (#483: media dropped in the
 /// empty space above the video tracks or below the audio tracks): a track is added after the
-/// last one of its kind for each stream the item carries (and the call enables), then the clip
+/// last one of its kind for each stream the item has to place (`video`, `audio`), then the clip
 /// goes on it. One undo step; when the placement fails, the new tracks go away again.
-pub(crate) fn place_on_new_tracks(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn place_on_new_tracks(s: &mut Session, p: &Value, (video, audio): (bool, bool)) -> Result<Value> {
     let cmd = "timeline.place";
-    let item = crate::commands::item_p(p, "item").ok_or_else(|| bad(cmd, "need `item`"))?;
-    s.project.item(item).ok_or_else(|| bad(cmd, "no such item"))?;
-    let (video, audio) = s.project.source_streams(item);
     let is_new = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case("new"));
-    let enabled = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(true);
-    let new_v = is_new("track") && video && enabled("video");
-    let new_a = is_new("audioTrack") && audio && enabled("audio");
+    let new_v = is_new("track") && video;
+    let new_a = is_new("audioTrack") && audio;
     if !new_v && !new_a {
         return Err(bad(cmd, "no new track to add: the item has no picture or sound for it"));
     }

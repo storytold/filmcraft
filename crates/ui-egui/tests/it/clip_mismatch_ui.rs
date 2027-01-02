@@ -120,6 +120,26 @@ fn keep_existing_settings_puts_the_clip_in_as_it_is() {
     assert!(!d.dialog());
 }
 
+/// #4916: several clips dropped with A1's source patch off go in as entries that leave the sound out; the
+/// first one is still checked against the empty sequence, and the answer places their pictures only.
+#[test]
+fn several_clips_dropped_without_their_sound_ask_too() {
+    let mut d = Driver::new();
+    let movie = d.movie();
+    let project = &d.app().session.project;
+    let other = project.items.values().find(|i| i.id.0 != movie && project.source_streams(i.id) == (true, true) && i.as_media().is_some());
+    let other = other.expect("a second clip with picture and sound").id.0;
+    d.exec("timeline.setTargeting", json!({"track": "A1", "sourcePatch": false}));
+    d.exec("project.select", json!({"items": [movie, other]}));
+    d.frames(2);
+    d.drag_to_timeline(movie);
+    assert!(d.dialog(), "status: {}", d.app().ui.status);
+    assert_eq!(d.clips(), 0, "nothing goes in before the answer");
+    d.ok("ui.click", json!({"label": "Change Sequence Settings"}));
+    d.frames(3);
+    assert_eq!((d.settings(), d.clips()), (CLIP, 2), "two pictures and no sound");
+}
+
 #[test]
 fn escape_puts_nothing_in() {
     let mut d = Driver::new();
