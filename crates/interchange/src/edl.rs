@@ -325,6 +325,10 @@ fn import_event(ctx: &mut Ctx, ev: &Event, report: &mut Report) {
                             && !blocked
                         {
                             it.duration += d;
+                            // a reversed clip runs on into earlier source
+                            if it.reverse {
+                                it.source_in = (it.source_in - scaled(d, it.speed)).max(Tick::ZERO);
+                            }
                         }
                     }
                     align = TransitionAlign::EndAtCut;
@@ -537,6 +541,16 @@ fn signed_scaled(d: Tick, speed: f64) -> Tick {
     if d.0 < 0 { -scaled(-d, speed) } else { scaled(d, speed) }
 }
 
+/// The lowest source time `item` plays between two record times: where that part of it starts, or
+/// ends when the clip is reversed (it plays from its source out down to `source_in`).
+fn source_from(item: &TrackItem, start: Tick, end: Tick) -> Tick {
+    match item.frame_hold {
+        Some(hold) => hold,
+        None if item.reverse => item.source_in + signed_scaled(item.end() - end, item.speed),
+        None => item.source_in + signed_scaled(start - item.start, item.speed),
+    }
+}
+
 struct TrackExport<'a> {
     kind: TrackKind,
     index: usize,
@@ -610,25 +624,22 @@ fn transition_rows(x: &mut Exp<'_>, context: &TrackExport<'_>, item: &TrackItem,
     let start = transition.start;
     let (from_reel, from_source, from_name, from_item) = match transition.from.and_then(|from| context.track.item(from)) {
         Some(from) => {
-            let source = from.source_in + signed_scaled(start - from.start, from.speed);
+            let source = source_from(from, start, start);
             (x.reel(from.item, report), source, Some(from.name.clone()), Some(from.item))
         }
         None => ("BL".to_string(), Tick::ZERO, None, None),
     };
-    let mut source_start = match item.frame_hold {
-        Some(hold) => hold,
-        None => item.source_in + signed_scaled(start - item.start, item.speed),
-    };
-    if source_start < Tick::ZERO {
-        report.warn("a transition needs more source media than available; its source in was clamped to 0");
-        source_start = Tick::ZERO;
-    }
     let rec_end = context
         .track
         .transitions
         .iter()
         .find(|transition| transition.from == Some(item.id))
         .map_or(item.end(), |transition| item.end().min(transition.start).max(item.start));
+    let mut source_start = source_from(item, start, rec_end);
+    if source_start < Tick::ZERO {
+        report.warn("a transition needs more source media than available; its source in was clamped to 0");
+        source_start = Tick::ZERO;
+    }
     let (code, transition_name) = edl_transition(&transition.effect, report);
     let mut lines = vec![OutLine {
         item: from_item,
@@ -673,7 +684,7 @@ fn cut_rows(x: &Exp<'_>, context: &TrackExport<'_>, item: &TrackItem, reel: &str
     let rec_start = item.start;
     let rec_end =
         context.track.transitions.iter().find(|transition| transition.from == Some(item.id)).map_or(item.end(), |t| t.start).min(item.end()).max(rec_start);
-    let source_start = item.frame_hold.unwrap_or(item.source_in);
+    let source_start = source_from(item, rec_start, rec_end);
     let mut comments = Vec::new();
     if x.opts.edl.clip_names {
         comments.push(format!("FROM CLIP NAME: {}", item.name));
@@ -711,7 +722,7 @@ fn motion_line(item: &TrackItem, speed: f64, rate: FrameRate, reel: &str, source
 fn fade_out_event(x: &Exp<'_>, context: &TrackExport<'_>, item: &TrackItem, reel: &str, report: &mut Report) -> Option<OutEvent> {
     let transition = context.track.transitions.iter().find(|transition| transition.from == Some(item.id) && transition.to.is_none())?;
     let start = transition.start;
-    let source = item.source_in + signed_scaled(start - item.start, item.speed);
+    let source = source_from(item, start, start);
     let (code, name) = edl_transition(&transition.effect, report);
     let duration = transition.duration;
     let mut comments = Vec::new();

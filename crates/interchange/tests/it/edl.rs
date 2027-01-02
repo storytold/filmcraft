@@ -332,6 +332,38 @@ fn freeze_reverse_and_fade_out() {
     assert_eq!(structure(&imp.project, si, TrackKind::Video), structure(&p, s, TrackKind::Video), "{text}");
 }
 
+/// An event ends where the next transition starts. What a reversed clip plays after that is the low
+/// end of its source range, so the event must start that much later in the source.
+#[test]
+fn a_reversed_clip_beside_a_transition_keeps_its_frames() {
+    let r = FrameRate::FPS_24;
+    let mut p = filmcraft_project::Project::new("P");
+    let a = media(&mut p, "/m/a.mov", true, false, r);
+    let s = sequence(&mut p, "S", r, false);
+    let c1 = clip(&mut p, s, TrackKind::Video, 0, a, 0..40, 50);
+    let c2 = clip(&mut p, s, TrackKind::Video, 0, a, 40..80, 150);
+    let c3 = clip(&mut p, s, TrackKind::Video, 0, a, 100..140, 400);
+    for (c, speed) in [(c1, 1.0), (c2, 2.0), (c3, 1.0)] {
+        let item = p.sequence_mut(s).unwrap().find_item_mut(c).unwrap().1;
+        item.reverse = true;
+        item.speed = speed;
+    }
+    transition(&mut p, s, (TrackKind::Video, 0), "cross_dissolve", (Some(c1), Some(c2)), 35..45, TransitionAlign::CenterAtCut);
+    transition(&mut p, s, (TrackKind::Video, 0), "cross_dissolve", (Some(c3), None), 128..140, TransitionAlign::EndAtCut);
+    let (imp, text, _) = roundtrip(&p, s, Format::Edl, &ExportOptions::default());
+    // the first event plays source frames 89 down to 55: 00:00:02:07 up to 00:00:03:18
+    assert!(text.contains("00:00:02:07 00:00:03:18 00:00:00:00 00:00:01:11"), "{text}");
+    let shown = |p: &filmcraft_project::Project, s, frame: i64| {
+        let t = r.tick_of(frame);
+        let track = &p.sequence(s).unwrap().video_tracks[0];
+        track.items.iter().find(|i| i.start <= t && t < i.end()).map(|i| i.source_time_at(t))
+    };
+    // the dissolve itself (35..45) mixes both clips; everywhere else one clip shows
+    for frame in (0..35).chain(45..145) {
+        assert_eq!(shown(&imp.project, only_seq(&imp), frame), shown(&p, s, frame), "frame {frame}: {text}");
+    }
+}
+
 #[test]
 fn media_paths_relative_export() {
     let (p, s) = demo_project(FrameRate::FPS_24, false);
