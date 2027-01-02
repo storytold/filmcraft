@@ -572,6 +572,8 @@ const FOLDER_IMPORT_MAX_DEPTH: usize = 32;
 struct Folder {
     name: String,
     files: Vec<String>,
+    /// The first frame of each raw recording of the folder ([`raw_recordings`]); its frames are not in `files`.
+    recordings: Vec<String>,
     subs: Vec<Folder>,
 }
 
@@ -588,6 +590,49 @@ fn skipped_message(dir: &str, n: usize) -> String {
     format!("{dir}: {projects} in the folder not imported (choose a project file to import it)")
 }
 
+/// Whether the DNG file at `path` says a frame rate, as the frames of a raw recording do and a photo does not.
+fn says_frame_rate(services: &dyn Services, path: &str) -> bool {
+    services
+        .read_file(path)
+        .ok()
+        .and_then(|bytes| filmcraft_media::still::dng::probe(&base_name(path), &bytes).ok())
+        .is_some_and(|(.., info)| info.frame_rate.is_some())
+}
+
+/// Takes the frames of each CinemaDNG recording out of a folder's `files` and gives the first frame of each: two or
+/// more numbered DNG files of one name whose first says its frame rate. Only that first file is read. DNG files without
+/// a rate are photos and stay.
+fn raw_recordings(services: &dyn Services, files: &mut Vec<String>) -> Vec<String> {
+    use filmcraft_media::sequence::Numbered;
+    let mut numbered: Vec<(Numbered, &String)> = files.iter().filter(|f| ext_of(f) == "dng").filter_map(|f| Some((Numbered::parse(f)?, f))).collect();
+    numbered.sort_by_cached_key(|(n, _)| (n.prefix.clone(), n.suffix.to_ascii_lowercase(), n.number));
+    let mut firsts = Vec::new();
+    let mut frames = std::collections::HashSet::new();
+    for named_alike in numbered.chunk_by(|(a, _), (b, _)| a.prefix == b.prefix && a.suffix.eq_ignore_ascii_case(&b.suffix)) {
+        // numbers written with another width are another run
+        let mut rest = named_alike.to_vec();
+        while let Some((first, path)) = rest.first().cloned() {
+            let (run, other): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, p)| *p == path || first.number_of(&base_name(p)).is_some());
+            if run.last().is_some_and(|(last, _)| last.number > first.number) && says_frame_rate(services, path) {
+                firsts.push(path.clone());
+                frames.extend(run.into_iter().map(|(_, p)| p.clone()));
+            }
+            rest = other;
+        }
+    }
+    files.retain(|f| !frames.contains(f));
+    firsts
+}
+
+/// What a folder import takes of a folder's files.
+#[derive(Clone, Copy)]
+struct FolderRules {
+    /// Project files are taken too.
+    include_projects: bool,
+    /// The frames of a raw recording are one clip.
+    join_recordings: bool,
+}
+
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
 /// to `errors` rather than silently left out of the import, and `skipped` counts the files left
@@ -599,7 +644,7 @@ fn walk_folder(
     budget: &mut usize,
     errors: &mut Vec<String>,
     skipped: &mut usize,
-    include_projects: bool,
+    rules: FolderRules,
 ) -> Option<Folder> {
     *budget = budget.checked_sub(1)?;
     let entries = match list(services, dir, "all") {
@@ -609,21 +654,24 @@ fn walk_folder(
             return None;
         }
     };
-    let mut folder = Folder { name: base_name(dir), files: Vec::new(), subs: Vec::new() };
+    let mut folder = Folder { name: base_name(dir), files: Vec::new(), recordings: Vec::new(), subs: Vec::new() };
     for e in entries {
         if !e.is_dir {
             if skipped_in_folder(&e.path) {
                 *skipped += 1;
-            } else if include_projects || !crate::project_import::is_project_file(&e.path) {
+            } else if rules.include_projects || !crate::project_import::is_project_file(&e.path) {
                 folder.files.push(e.path);
             }
         } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects)
+            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, rules)
         {
             folder.subs.push(sub);
         }
     }
-    (!folder.files.is_empty() || !folder.subs.is_empty()).then_some(folder)
+    if rules.join_recordings {
+        folder.recordings = raw_recordings(services, &mut folder.files);
+    }
+    (!folder.files.is_empty() || !folder.recordings.is_empty() || !folder.subs.is_empty()).then_some(folder)
 }
 
 /// Add a `file.import` result to the merged one: arrays add up, other values (the Ingest result)
@@ -641,9 +689,10 @@ fn merge_import(out: &mut serde_json::Map<String, Value>, r: Value) {
     }
 }
 
-/// Run `file.import` and merge its result; a failure becomes an error of the merged result.
-fn import_into(s: &mut Session, files: &[String], bin: Option<u64>, out: &mut serde_json::Map<String, Value>) {
-    let mut q = json!({"paths": files, "imageSequence": false});
+/// Run `file.import` and merge its result; a failure becomes an error of the merged result. `sequences`: each file is
+/// the first frame of an image sequence.
+fn import_into(s: &mut Session, files: &[String], sequences: bool, bin: Option<u64>, out: &mut serde_json::Map<String, Value>) {
+    let mut q = json!({"paths": files, "imageSequence": sequences});
     if let Some(b) = bin {
         q["bin"] = json!(b);
     }
@@ -660,7 +709,10 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
     let bin = s.edit("New Bin", |pr, _| Ok(pr.add_bin(&name, parent.map(filmcraft_project::BinId))))?;
     merge_import(out, json!({"bins": [bin.0]}));
     if !folder.files.is_empty() {
-        import_into(s, &folder.files, Some(bin.0), out);
+        import_into(s, &folder.files, false, Some(bin.0), out);
+    }
+    if !folder.recordings.is_empty() {
+        import_into(s, &folder.recordings, true, Some(bin.0), out);
     }
     // recursion as deep as the walk went, which is bounded
     for sub in &folder.subs {
@@ -671,7 +723,7 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
 
 /// `mediaBrowser.import {paths?, bin?, imageSequence?}`: imports files. A folder becomes a bin
 /// named after it (in `bin`) holding its files, and each sub-folder a bin inside that, as in
-/// Premiere; the result then also lists the new `bins`. Premiere projects in a folder are left out
+/// Premiere; the result then also lists the new `bins`. With Ingest off, the frames of a CinemaDNG recording in a folder are one clip. Premiere projects in a folder are left out
 /// and counted in `errors`; a project given by itself imports. Import as Image Sequence takes the first
 /// image instead, and any project, timeline document or caption file given with it imports as
 /// itself. `includeProjects: false` is used by drags, which carry media clips.
@@ -684,6 +736,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
     let bin = u64_p(p, "bin");
     let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
+    // ingest copies single files only: with it on, a recording's frames stay files of their own, so that each is copied
+    let rules = FolderRules { include_projects, join_recordings: !s.project.settings.ingest.enabled };
     let mut files = Vec::new();
     let mut folders = Vec::new();
     let mut empty = Vec::new();
@@ -714,7 +768,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             }
         } else {
             let mut skipped = 0;
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects) {
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, rules) {
                 Some(f) => folders.push(f),
                 None => empty.push(path.clone()),
             }
@@ -764,7 +818,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     merge_import(&mut out, json!({"items": [], "errors": folder_errors, "bins": []}));
     s.one_undo_step(&label, |s| {
         if !files.is_empty() {
-            import_into(s, &files, bin, &mut out);
+            import_into(s, &files, false, bin, &mut out);
         }
         for f in &folders {
             import_folder(s, f, bin, &mut out)?;

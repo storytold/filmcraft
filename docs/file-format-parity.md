@@ -60,7 +60,9 @@ animated AVIF file is outside this workflow.
    `shot_0002.png` and `shot_0003.png`.
 2. Set **Edit ▸ Preferences ▸ Media ▸ Indeterminate Media Timebase** to the frame rate you want.
 3. Choose **File ▸ Import Image Sequence…** and select the first numbered frame you want. In the
-   **Media Browser**, you can instead right-click that frame and choose **Import as Image Sequence**.
+   **Media Browser**, you can instead right-click that frame and choose **Import as Image Sequence**,
+   or turn on the panel's **Import as Image Sequence** switch and choose **File ▸ Import from Media
+   Browser** or the panel's **Import**.
 4. FilmCraft adds one clip to the Project panel. Drag it to the Timeline as you would a video clip.
 
 The selected image sets the starting frame. If the numbering has a gap later in the sequence,
@@ -69,6 +71,12 @@ FilmCraft holds the previous frame through that gap.
 For CinemaDNG, a valid frame-rate tag on the first imported frame takes precedence. For example,
 frames tagged at 23.976 fps import at that rate with a 25 fps preference. Check the imported clip's
 frame rate in the Project panel.
+
+A folder that is imported or dropped needs none of this: in it, and in the folders below it, two or
+more numbered DNG files of one name whose first carries a frame rate come in as one clip, and the sound
+beside them as its own file. Numbers that are missing are listed in the import's answer. DNG files
+without a frame rate are photos, and so are frames you choose one by one. While Ingest is on, a recording's
+frames come in one by one, so that Ingest copies every frame.
 
 For EffectCraft, see its [image sequence import guide](https://github.com/storytold/effectcraft/blob/main/docs/user/guides/import-footage.md#import-an-image-sequence).
 

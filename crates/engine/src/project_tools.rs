@@ -7,7 +7,7 @@
 //! | `file.close` | File ▸ Close (⌘W): closes the active sequence |
 //! | `file.closeAllProjects` / `file.closeAllOtherProjects` | File ▸ Close All Projects / Close All Other Projects |
 //! | `file.saveAsTemplate` | File ▸ Save as Template… (`file.templates`, `file.newProjectFromTemplate`) |
-//! | `file.importFromMediaBrowser` | File ▸ Import from Media Browser (⌥⌘I) |
+//! | `file.importFromMediaBrowser` | File ▸ Import from Media Browser (⌥⌘I): as `mediaBrowser.import` |
 //! | `file.exportSelectionProject` | File ▸ Export ▸ Selection as FilmCraft Project… |
 //! | `file.exportAle` | File ▸ Export ▸ Avid Log Exchange… |
 //! | `file.mediaPropertiesFile` / `file.mediaProperties` | File ▸ Get Media File Properties for ▸ File… / Selection… (⇧⌘H) |
@@ -109,8 +109,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                 if paths.is_empty() {
                     return Err(bad("file.importFromMediaBrowser", "select files in the Media Browser"));
                 }
-                let seq = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
-                s.execute("file.import", json!({"paths": paths, "imageSequence": seq, "bin": p.get("bin")}))
+                // as the panel's Import: its Import as Image Sequence switch applies unless
+                // `imageSequence` is given; a folder becomes a bin, or with image sequences on
+                // gives its numbered frames as one sequence
+                s.execute("mediaBrowser.import", json!({"paths": paths, "imageSequence": p.get("imageSequence"), "bin": p.get("bin")}))
             },
         ),
         // File ▸ Import with "Image Sequence" checked (the UI asks for the first frame).
