@@ -412,6 +412,37 @@ fn media_time_counts_frames_at_the_source_rate() {
     assert_eq!(env.sequence_time(TimeDisplay::Frames).as_deref(), Some("24"));
 }
 
+/// A Media Timecode burn-in names the frame by the file's own timecode, the one the Timecode panel shows and an EDL
+/// refers to: from the file's start, at its rate, drop-frame when the file is.
+#[test]
+fn a_media_timecode_burn_in_reads_the_files_own_timecode() {
+    use crate::vfx::FxEnv;
+    // half a second into 29.97 drop-frame footage that starts at 01;00;00;00, in a 24 fps sequence
+    let mut s = scene(1);
+    let rate = FrameRate::FPS_29_97;
+    let m = media(&mut s.p, &mut s.map, GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 320, 180, rate, Tick(10 * TICKS_PER_SECOND)));
+    let info = &mut s.p.item_mut(m).unwrap().as_media_mut().unwrap().info;
+    info.start_timecode = Some(107_892);
+    info.drop_frame_timecode = true;
+    let c = place(&mut s.p, s.seq, 0, m);
+    let seq = s.p.sequence(s.seq).unwrap();
+    let env = crate::vfx::ItemEnv {
+        project: &s.p,
+        seq,
+        item: seq.find_item(c).unwrap().1,
+        t: R.tick_of(12),
+        opts: RenderOptions::default(),
+        sources: &s.map,
+        want: 1.0,
+        layer_size: (320, 180),
+        layer_to_output: Affine::IDENTITY,
+        tc: "",
+    };
+    assert_eq!(env.media_timecode(), "01;00;00;14");
+    // the other time formats count the same frames
+    assert_eq!(env.media_time(TimeDisplay::Frames).as_deref(), Some("107906"));
+}
+
 fn set(s: &mut Scene, c: ClipId, effect: &str, param: &str, v: ParamValue) {
     clip(s, c).effect_mut(effect).unwrap().params.get_mut(param).unwrap().value = v;
 }
