@@ -479,6 +479,12 @@ application window, or importing them via **File ▸ Import…** / **Effects ▸
 loads their presets with their nested folder hierarchy, static parameters, animated keyframes,
 Bezier curves, and keyframe scaling/anchoring modes.
 
+The Presets bin groups presets by effect: one folder per effect that has at least one preset, named
+after that effect, with the preset's nested folders inside it. A preset holding several different
+effects is listed once under **Multiple Effects**, and one without effects under **No Effects**.
+Searching the Effects panel finds a preset by its own name or by the name of an effect it holds.
+`presets.list` reports the names of the effects each preset holds.
+
 ### Cost
 
 The UI thread only gives the worker thread an `Arc<Project>`: the immutable snapshot the engine

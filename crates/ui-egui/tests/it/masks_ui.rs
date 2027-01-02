@@ -351,6 +351,9 @@ fn presets_bin_drag_and_save_dialog() {
     // Presets bin: open the folder, double-click a built-in preset
     d.ok("ui.click", json!({"id": "effects.folder.Presets"}));
     d.frames(2);
+    // Soft Vignette is a Brightness & Contrast preset: open that effect's group
+    d.ok("ui.click", json!({"id": "effects.presetFolder.Presets/brightness_contrast"}));
+    d.frames(2);
     d.rect("effects.preset.Soft Vignette");
     // drag the preset onto the clip in the timeline
     let (fx0, fy0) = d.center("effects.preset.Soft Vignette");
