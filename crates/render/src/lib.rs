@@ -245,6 +245,14 @@ pub(crate) fn render_seq_tracks(project: &Project, seq: &Sequence, t: Tick, opts
     seq_canvas(project, seq, t, opts, sources, only).into_image()
 }
 
+/// The time that a burn-in shows at `t`: it counts from the sequence's start timecode, as the
+/// timecode track of an exported file does.
+pub(crate) fn sequence_clock(seq: &Sequence, t: Tick, display: TimeDisplay) -> String {
+    let s = &seq.settings;
+    let start = s.frame_rate.tick_of(seq.start_timecode);
+    format_time(Tick(t.0.saturating_add(start.0)), s.frame_rate, s.drop_frame, display, i64::from(s.sample_rate))
+}
+
 /// [`render_seq_tracks`] before its frame is converted to an image.
 fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider, only: Option<usize>) -> Canvas {
     let (w, h) = output_size(seq, opts.scale);
@@ -252,7 +260,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
     if opts.depth > MAX_NEST_DEPTH {
         return canvas;
     }
-    let tc = format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
+    let tc = sequence_clock(seq, t, TimeDisplay::Timecode);
     for (ti, track) in seq.video_tracks.iter().enumerate() {
         // A cancelled frame job (playback moved on) stops here; its result is discarded.
         if filmcraft_media::cancel::cancelled() {
@@ -369,13 +377,12 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         frame_rate: seq.settings.frame_rate.as_f64(),
         working: seq.settings.color.working,
     };
-    let ss = &seq.settings;
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
         // no `env` here: a burn-in's Feet + Frames / Frames format comes as the sequence time in
         // the `timecode` string
         match vfx::film_time_format(e) {
             Some(display) => {
-                let own = format_time(t, ss.frame_rate, ss.drop_frame, display, ss.sample_rate as i64);
+                let own = sequence_clock(seq, t, display);
                 mask::apply_effect(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx });
             }
             None => mask::apply_effect(&mut adj, e, &cx),
@@ -819,7 +826,7 @@ pub fn render_clip(
 ) -> Option<Image> {
     let seq = project.sequence(seq_id)?;
     let (_, item) = seq.find_item(clip)?;
-    let tc = format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
+    let tc = sequence_clock(seq, t, TimeDisplay::Timecode);
     item_layer(project, seq, item, t, opts, sources, &tc).map(|(img, _, _)| img)
 }
 

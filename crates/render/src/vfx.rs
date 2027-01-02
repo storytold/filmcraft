@@ -175,8 +175,7 @@ impl FxEnv for ItemEnv<'_> {
         format_time(self.item.source_time_at(self.t), s.frame_rate, s.drop_frame, TimeDisplay::Timecode, s.sample_rate as i64)
     }
     fn sequence_time(&self, display: TimeDisplay) -> Option<String> {
-        let s = &self.seq.settings;
-        Some(format_time(self.t, s.frame_rate, s.drop_frame, display, s.sample_rate as i64))
+        Some(crate::sequence_clock(self.seq, self.t, display))
     }
     fn media_time(&self, display: TimeDisplay) -> Option<String> {
         let s = &self.seq.settings;

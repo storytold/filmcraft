@@ -384,6 +384,34 @@ fn a_burn_in_on_an_adjustment_layer_honours_its_time_format() {
     assert_ne!(render_with(1), render_with(3));
 }
 
+/// A sequence that starts at 5 frames reads at frame 12 what one that starts at zero reads at
+/// frame 17, on a clip and on an adjustment layer, as timecode and as a frame count.
+#[test]
+fn a_burn_in_counts_from_the_sequence_start_timecode() {
+    for (on_adjustment, format) in [(false, 0), (true, 0), (false, 3), (true, 3)] {
+        let render_from = |start: i64, frame: i64, planned: bool| {
+            let mut s = scene(2);
+            let black = matte(&mut s.p, &mut s.map, [0.0, 0.0, 0.0, 1.0]);
+            let media = place(&mut s.p, s.seq, 0, black);
+            let c = if on_adjustment { adjustment(&mut s.p, s.seq, 1) } else { media };
+            fx(&mut s, c, "metadata_burnin");
+            clip(&mut s, c).effect_mut("metadata_burnin").unwrap().params.get_mut("time_format").unwrap().value = ParamValue::Choice(format);
+            s.p.sequence_mut(s.seq).unwrap().start_timecode = start;
+            let (t, opts) = (R.tick_of(frame), RenderOptions::default());
+            if planned {
+                plan::execute_cpu(&plan::plan_frame(&s.p, s.seq, t, opts, plan::DeviceCaps::ALL, &s.map)).px
+            } else {
+                render_sequence(&s.p, s.seq, t, opts, &s.map).px
+            }
+        };
+        for planned in [false, true] {
+            let what = format!("on an adjustment layer: {on_adjustment}, format {format}, planned {planned}");
+            assert!(render_from(5, 12, planned) == render_from(0, 17, planned), "{what}");
+            assert!(render_from(5, 12, planned) != render_from(0, 12, planned), "{what}");
+        }
+    }
+}
+
 #[test]
 fn media_time_counts_frames_at_the_source_rate() {
     use crate::vfx::FxEnv;
