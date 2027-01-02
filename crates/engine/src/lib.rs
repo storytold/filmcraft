@@ -861,6 +861,10 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        // A recording pass belongs to the project it started in: stopped later, it would write here.
+        self.mixrec = Default::default();
+        self.mcrec = Default::default();
+        self.previews.live.clear_all();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
