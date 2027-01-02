@@ -91,3 +91,33 @@ fn a_saved_shortcut_on_the_key_keeps_it() {
     assert!(!d.harness.state().ui.fullscreen_program);
     assert_ne!(d.harness.state().ui.focused, PanelKind::Timeline, "the saved command runs");
 }
+
+#[test]
+fn window_toggle_uses_the_last_request_until_the_desktop_catches_up() {
+    use crate::support::{builder, demo_session, save_cropped, with_snapshots};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    let mut d = Driver::open(demo_session(), with_snapshots(builder()));
+    let report = |d: &mut Driver, fullscreen| {
+        d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().fullscreen = fullscreen;
+        d.frames(2);
+    };
+    report(&mut d, Some(false));
+    d.click("header.fullscreen");
+    let button = d.harness.get(By::new().predicate(|node| node.author_id() == Some("header.fullscreen")));
+    assert_eq!(button.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    save_cropped(&mut d, "window-fullscreen", Some("header.fullscreen"));
+    assert_eq!(d.menu("window.toggleFullScreen")["fullScreen"], false, "still reporting windowed after entry");
+
+    report(&mut d, Some(true));
+    assert_eq!(d.menu("window.toggleFullScreen")["fullScreen"], false, "external entry");
+    assert_eq!(d.menu("window.toggleFullScreen")["fullScreen"], true, "still reporting full screen after exit");
+
+    report(&mut d, Some(false));
+    assert_eq!(d.menu("window.toggleFullScreen")["fullScreen"], true, "external exit");
+    report(&mut d, None);
+    d.cinema();
+    assert!(d.harness.state().ui.cinema_was_fullscreen);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    assert_eq!(d.menu("window.toggleFullScreen")["fullScreen"], false, "cinema restored full screen");
+}
