@@ -237,7 +237,12 @@ pub(crate) fn set_lumetri_param(s: &mut Session, clip: ClipId, idx: usize, param
     Ok(())
 }
 
+/// Choose a LUT: importing it and adding Color Grading for it belong to the same undo step.
 fn set_lut(s: &mut Session, p: &Value, param: &str) -> Result<Value> {
+    s.one_undo_step_or_none(if param == "input_lut" { "Input LUT" } else { "Creative Look" }, |s| choose_lut(s, p, param))
+}
+
+fn choose_lut(s: &mut Session, p: &Value, param: &str) -> Result<Value> {
     let cmd = if param == "input_lut" { "lumetri.setInputLut" } else { "lumetri.setLook" };
     let r = match (str_p(p, "path"), str_p(p, "lut")) {
         (Some(path), _) => {
@@ -256,6 +261,10 @@ fn set_lut(s: &mut Session, p: &Value, param: &str) -> Result<Value> {
 }
 
 fn set_section(s: &mut Session, p: &Value) -> Result<Value> {
+    s.one_undo_step_or_none("Color Grading Section", |s| switch_section(s, p))
+}
+
+fn switch_section(s: &mut Session, p: &Value) -> Result<Value> {
     let sec = str_p(p, "section").ok_or_else(|| bad("lumetri.setSection", "need `section`"))?;
     let param = match sec.to_ascii_lowercase().as_str() {
         "basic" | "basic correction" => "basic_on",
@@ -515,6 +524,10 @@ fn preset_thumbnails(s: &mut Session, p: &Value) -> Result<Value> {
 /// clip at the playhead to the sequence frame at the reference time. Sets the three wheels, their
 /// lightness and Basic saturation in one undo step.
 fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
+    s.one_undo_step_or_none("Apply Match", |s| match_to_reference(s, p))
+}
+
+fn match_to_reference(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, idx) = lumetri_clip(s, p, "lumetri.applyMatch")?;
     let seq_id = s.state.active_sequence.ok_or_else(|| bad("lumetri.applyMatch", "no active sequence"))?;
     let reference_t = time_p(s, p, "reference").ok_or_else(|| bad("lumetri.applyMatch", "need `referenceTime`, `referenceFrame` or `referenceTimecode`"))?;

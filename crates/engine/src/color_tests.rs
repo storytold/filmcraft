@@ -51,6 +51,7 @@ fn tmp(name: &str) -> String {
 fn import_lut_set_input_and_look_then_undo() {
     let mut s = demo();
     let clip = pick_clip(&mut s);
+    let untouched = s.project.clone();
     let before = mean(&s.render_program(0.125).unwrap());
     // a LUT that swaps red and blue
     let path = tmp("swap.cube");
@@ -82,11 +83,14 @@ fn import_lut_set_input_and_look_then_undo() {
     let js = serde_json::to_string(&*s.project).unwrap();
     let back: filmcraft_project::Project = serde_json::from_str(&js).unwrap();
     assert_eq!(back.luts, s.project.luts);
-    // undo the look, the section toggles and the input LUT
-    for _ in 0..4 {
+    // undo the look and the section toggles
+    for _ in 0..3 {
         s.execute("edit.undo", json!({})).unwrap();
     }
     assert_eq!(lumetri_text(&s, clip, "look_lut"), "");
+    // the input LUT goes with its library entry and the effect it put on the clip
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(*s.project == *untouched);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -135,6 +139,7 @@ fn set_param_fills_in_parameters_missing_from_old_instances() {
 fn apply_match_grades_the_clip_towards_the_reference() {
     let mut s = demo();
     let clip = pick_clip(&mut s);
+    let untouched = s.project.clone();
     let q = s.active_sequence().unwrap();
     // reference: the middle of the last clip on V1 (a different shot)
     let other = q.video_tracks[0].items.iter().rfind(|i| i.id != clip).unwrap();
@@ -148,11 +153,9 @@ fn apply_match_grades_the_clip_towards_the_reference() {
         .iter()
         .any(|w| e.param(w).and_then(|p| p.value.as_vec2()).is_some_and(|v| v.x.abs() + v.y.abs() > 1e-3));
     assert!(moved, "{r}");
-    // one undo step
+    // one undo step, with the effect it put on the clip
     s.execute("edit.undo", json!({})).unwrap();
-    let q = s.active_sequence().unwrap();
-    let e = q.find_item(clip).unwrap().1.effects.iter().find(|e| e.effect == "lumetri").unwrap();
-    assert_eq!(e.param("wheel_midtones").and_then(|p| p.value.as_vec2()).map(|v| v.x), Some(0.0));
+    assert!(*s.project == *untouched);
     // a reference inside the clip itself is refused
     let inside = s.playhead();
     assert!(s.execute("lumetri.applyMatch", json!({"referenceTime": inside.0})).is_err());

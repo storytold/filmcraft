@@ -298,3 +298,47 @@ fn unstacking_cards() {
         json!({"items": [ids[0]]})
     });
 }
+
+fn command(label: &str) -> &'static str {
+    crate::command_specs().iter().find(|c| c.label == label).unwrap_or_else(|| panic!("no command {label}")).id
+}
+
+/// The commands of the Color Grading panel put the effect on a clip that has none.
+#[test]
+fn color_grading_of_a_clip_without_it() {
+    // a text clip, selected, with the playhead on it
+    let ungraded = |s: &mut Session| {
+        run(s, "playhead.set", json!({"seconds": 8}));
+        text_clip(s)
+    };
+    for (label, cmd, p) in [
+        ("Creative Look", "Set Creative Look", json!({"lut": "builtin:look-monochrome"})),
+        ("Input LUT", "Set Input LUT", json!({"lut": "builtin:look-monochrome"})),
+        ("Color Grading Section", "Toggle Color Grading Section", json!({"section": "vignette", "on": false})),
+        ("Apply Match", "Apply Match", json!({"referenceTime": 0})),
+    ] {
+        one_step(label, command(cmd), |s| {
+            ungraded(s);
+            p.clone()
+        });
+    }
+    // the reference frame is in the clip itself
+    fails_whole(command("Apply Match"), |s| {
+        let clip = ungraded(s);
+        json!({"clip": clip, "referenceTime": s.playhead().0})
+    });
+}
+
+#[test]
+fn a_look_from_a_file() {
+    let file = std::path::Path::new(&dir("look")).join("half.cube");
+    std::fs::write(&file, "LUT_3D_SIZE 2\n0 0 0\n0.5 0 0\n0 0.5 0\n0.5 0.5 0\n0 0 0.5\n0.5 0 0.5\n0 0.5 0.5\n0.5 0.5 0.5\n").unwrap();
+    for (label, cmd) in [("Creative Look", "Set Creative Look"), ("Input LUT", "Set Input LUT")] {
+        one_step(label, command(cmd), |s| json!({"clip": text_clip(s), "path": file}));
+        // no video clip to put it on
+        fails_whole(command(cmd), |s| {
+            run(s, "edit.deselectAll", json!({}));
+            json!({"path": file})
+        });
+    }
+}
