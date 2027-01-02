@@ -161,6 +161,50 @@ fn find_and_find_next_in_the_project_and_timeline() {
     assert_eq!(s.playhead(), s.sequence_rate().snap(Tick::from_seconds_f64(3.0)));
 }
 
+/// A keyboard can enter the composed form of a name stored decomposed, and vice versa.
+#[test]
+fn timeline_find_matches_decomposed_clip_and_marker_names() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let name = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}_Cafe\u{301}.mov";
+    s.execute("clip.rename", json!({"clip": clip.0, "name": name})).unwrap();
+    for (op, text) in [("contains", "한글"), ("beginsWith", "한글_"), ("endsWith", "CAFÉ.MOV"), ("matches", "한글_Café.mov")] {
+        let r = s.execute("edit.find", json!({"scope": "timeline", "in": "clips", "operator": op, "text": text})).unwrap();
+        assert_eq!(r["clip"], clip.0, "{op}");
+    }
+    // Do not match just part of a syllable or a letter without its accent.
+    for text in ["하", "Cafe"] {
+        assert!(s.execute("edit.find", json!({"scope": "timeline", "in": "clips", "text": text})).is_err());
+    }
+    s.execute("markers.add", json!({"seconds": 3.0, "name": "Café"})).unwrap();
+    let r = s.execute("edit.find", json!({"scope": "timeline", "in": "markers", "text": "CAFE\u{301}"})).unwrap();
+    assert!(r.get("marker").is_some());
+    assert!(s.execute("edit.find", json!({"scope": "timeline", "in": "markers", "text": "café", "caseSensitive": true})).is_err());
+}
+
+/// Folding can expand one letter or discard a direction mark. Prefixes are
+/// positions in the search key, and a literal search for a discarded mark still works.
+#[test]
+fn timeline_find_checks_folded_prefixes_and_literal_marks() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    for (name, op, text, expected) in [
+        ("İ.mov", "matches", "i\u{307}.mov", true),
+        ("İ.mov", "endsWith", ".mov", true),
+        ("ﬁlm", "beginsWith", "i", false),
+        ("\u{200f}abc", "beginsWith", "\u{200f}abc", true),
+        ("CaféCafe", "beginsWith", "Cafe", false),
+        ("aaa", "endsWith", "aa", true),
+        ("clip.mov", "doesNotContain", "\u{640}", true),
+        ("clip.mov", "contains", "\u{640}", false),
+        ("a\u{640}b", "contains", "\u{640}", true),
+    ] {
+        s.execute("clip.rename", json!({"clip": clip.0, "name": name})).unwrap();
+        let r = s.execute("edit.find", json!({"scope": "timeline", "in": "clips", "operator": op, "text": text}));
+        assert_eq!(r.is_ok_and(|hit| hit["clip"] == clip.0), expected, "{name:?} {op} {text:?}");
+    }
+}
+
 #[test]
 fn close_commands_and_templates() {
     let mut s = demo();
