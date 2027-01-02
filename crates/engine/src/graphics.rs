@@ -269,6 +269,7 @@ pub(crate) fn edit_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, ph:
 /// animated yet; the result lists each such property's keyframe count (#1877).
 fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, mt: Tick, tail: Option<Tick>, keyframe: bool) -> Result<Vec<(String, usize)>> {
     let mut counts = Vec::new();
+    let mut text_edit: Option<(String, String)> = None;
     for (k, v) in props {
         if k == "enabled" {
             e.enabled = v.as_bool().unwrap_or(true);
@@ -288,13 +289,50 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
         } else {
             prm.set_at(mt, pv.clone());
         }
-        if let (ParamValue::Text(a), ParamValue::Text(b), "text") = (&old, &pv, id)
-            && let Some(x) = e.layer.as_mut()
+        if let (ParamValue::Text(a), ParamValue::Text(b), "text") = (old, pv, id) {
+            text_edit = Some((a, b));
+        } else if let Some(x) = e.layer.as_mut()
+            && !x.runs.is_empty()
         {
-            x.runs = filmcraft_project::graphic_design::adjust_runs(a, b, &x.runs);
+            clear_empty_run_field(&mut x.runs, id);
         }
     }
+    if let Some((a, b)) = text_edit
+        && let Some(x) = e.layer.as_mut()
+    {
+        x.runs = filmcraft_project::graphic_design::adjust_runs(&a, &b, &x.runs);
+    }
     Ok(counts)
+}
+
+/// Clear a field on any preserved `0..0` empty-text run when that layer property is edited via
+/// `graphics.set`, so changing Font/Size/Fill while the text is empty takes effect on retype.
+fn clear_empty_run_field(runs: &mut Vec<filmcraft_project::StyleRun>, id: &str) {
+    for r in runs.iter_mut().filter(|r| r.start == 0 && r.end == 0) {
+        match id {
+            "font" => r.style.font = None,
+            "font_style" => r.style.font_style = None,
+            "size" => r.style.size = None,
+            "fill_color" => r.style.fill = None,
+            "stroke" => r.style.stroke = None,
+            "stroke_color" => r.style.stroke_color = None,
+            "stroke_width" => r.style.stroke_width = None,
+            "stroke_type" => r.style.stroke_type = None,
+            "stroke2" => r.style.stroke2 = None,
+            "stroke2_color" => r.style.stroke2_color = None,
+            "stroke2_width" => r.style.stroke2_width = None,
+            "stroke2_type" => r.style.stroke2_type = None,
+            "faux_bold" => r.style.faux_bold = None,
+            "faux_italic" => r.style.faux_italic = None,
+            "underline" => r.style.underline = None,
+            "strikethrough" => r.style.strikethrough = None,
+            "tracking" => r.style.tracking = None,
+            "baseline_shift" => r.style.baseline_shift = None,
+            "caps" => r.style.caps = None,
+            _ => return,
+        }
+    }
+    runs.retain(|r| !r.style.is_empty());
 }
 
 /// Set properties `props` on a layer (keyframe-aware at timeline time `at`, else at the playhead).
