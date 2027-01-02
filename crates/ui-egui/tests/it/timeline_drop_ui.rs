@@ -138,6 +138,9 @@ fn still_dropped_on_empty_timeline_creates_a_sequence() {
     assert_eq!(d.app().session.project.items.len(), 2, "still plus the new sequence");
     let status = d.status();
     assert!(d.app().session.active_sequence().is_some(), "status: {status}");
+    let s = &d.app().session;
+    let sequence = s.state.active_sequence.expect("a sequence opens after the drop");
+    assert_eq!(s.project.item(sequence).unwrap().name, "drop_still_empty_timeline");
     assert_eq!(d.clip_counts(), (1, 0), "status: {status}");
 }
 
