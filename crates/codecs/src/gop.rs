@@ -184,6 +184,39 @@ pub(crate) fn snap_coarse_units(stamps: impl IntoIterator<Item = i64>, num: i64,
     stamps.into_iter().all(|p| lookup_time(rate.snap_nearest(filmcraft_time::Tick::from_rational(p, num, den)), num, den, rate, true) == p)
 }
 
+/// The furthest [`start_shift`] moves the pictures against the sound: over half a frame at 23.976
+/// fps, and still too little to notice. At a lower rate half a frame would be heard, so a track that
+/// starts further than this from its grid keeps its times.
+const MAX_START_SHIFT: filmcraft_time::Tick = filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND / 40);
+
+/// Track units (`num / den` s) to add to a video track's stamps so that its first picture sits on the
+/// nearest point of the frame grid of `rate`; 0 when the track starts at media time zero.
+///
+/// Media time zero is where the first stream starts. When that is the sound, the pictures can start
+/// a fraction of a frame after it (3 ms in the WebM files ffmpeg writes with Vorbis sound), and every
+/// one of them then sits that much after its own frame: a sequence frame, asked for at its start, got
+/// the picture before, so the first picture showed twice and the last one never.
+///
+/// The stamps of a constant-rate track are rounded one by one, so with the first one on the grid
+/// others can still be a unit after it. They count too: the latest of them goes on its grid point.
+pub(crate) fn start_shift(stamps: impl Iterator<Item = i64> + Clone, num: i64, den: i64, rate: filmcraft_time::FrameRate) -> i64 {
+    use filmcraft_time::Tick;
+    let Some(first) = stamps.clone().min().filter(|&p| p > 0) else { return 0 };
+    let start = Tick::from_rational(first, num, den);
+    let shift = rate.snap_nearest(start).to_rational_round(num, den).saturating_sub(first);
+    // how many units after its grid point each picture still sits; `None`: not a constant rate
+    let late = stamps
+        .map(|p| {
+            let at = p.saturating_add(shift);
+            let off = at.saturating_sub(rate.snap_nearest(Tick::from_rational(at, num, den)).to_rational_round(num, den));
+            (-1..=1).contains(&off).then_some(off)
+        })
+        .try_fold(0, |m, off| Some(off?.max(m)));
+    let shift = shift.saturating_sub(late.unwrap_or(0));
+    // what the pictures really move by, which a coarse unit rounds away from the distance to the grid
+    if Tick::from_rational(shift, num, den).0.unsigned_abs() > MAX_START_SHIFT.0.unsigned_abs() { 0 } else { shift }
+}
+
 /// A container's sync sample for `i` when leading pictures need the GOP before: `sync` is the
 /// index's own sync sample, `leads(i, key)` says `i` is shown before `key`. One step per GOP, so a
 /// loop: a crafted index can chain tens of thousands of GOPs (#2803). A `sync` past `i` stops the

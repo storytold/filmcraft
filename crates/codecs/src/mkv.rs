@@ -651,6 +651,13 @@ impl MkvSource {
             let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
             audios.push(MkvAudio { track: i, state, starts, preroll });
         }
+        if let Some((t, v)) = vtrack.and_then(|i| file.tracks.get_mut(i)).zip(info.video.as_ref()) {
+            let (n, d) = tb(t);
+            let shift = crate::gop::start_shift(t.samples.iter().map(|s| s.pts), n, d, v.frame_rate);
+            for s in &mut t.samples {
+                s.pts = s.pts.saturating_add(shift);
+            }
+        }
         let file = Arc::new(file);
         let alpha = vtrack.and_then(|i| crate::webm_alpha::AlphaLayer::new(bytes.clone(), file.clone(), i)).map(Arc::new);
         let snap = vtrack.zip(info.video.as_ref()).is_some_and(|(i, v)| {

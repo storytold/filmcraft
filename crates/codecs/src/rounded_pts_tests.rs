@@ -11,7 +11,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use filmcraft_frame::{PixelData, VideoFrame};
-use filmcraft_isobmff::{Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use filmcraft_isobmff::{Brand, Edit, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_media::{FrameRequest, MediaSource};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
@@ -492,4 +492,74 @@ fn mp4_one_unit_offset_across_dropped_frames_keeps_its_times() {
         }
     }
     assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
+}
+
+/// Starts of the pictures after the sound, in microseconds, all under half a frame at 60 fps. In
+/// whole milliseconds 2.4 ms rounds down, so with the first picture on the grid others are a unit
+/// after it.
+const DELAYS_US: [i64; 3] = [2_400, 3_000, 7_000];
+
+/// A WebM with sound from 0 and `n` pictures at `rate` from `delay_us` on, in whole milliseconds.
+fn webm_after_sound(rate: FrameRate, n: usize, delay_us: i64) -> Arc<[u8]> {
+    let mut video = TrackSpec::new(TrackKind::Video, "V_MJPEG");
+    video.video_size = Some((BITS * BLOCK, BLOCK));
+    video.default_duration_ns = Some((1_000_000_000 * rate.den / rate.num) as u64);
+    let mut sound = TrackSpec::new(TrackKind::Audio, "A_PCM/INT/LIT");
+    sound.audio = Some((48_000.0, 1, Some(16)));
+    let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![video, sound], MuxOptions::default()).unwrap();
+    w.write_frame(1, 0, true, &[0; 9_600], Some(100_000_000)).unwrap();
+    for k in 0..n {
+        let us = delay_us + k as i64 * 1_000_000 * rate.den / rate.num;
+        w.write_frame(0, (us + 500) / 1000 * 1_000_000, true, &picture(k), None).unwrap();
+    }
+    w.finish().unwrap().into_inner().into()
+}
+
+/// The same in a MOV: the delay is an empty edit before the pictures, in a 90 kHz track.
+fn mov_after_sound(rate: FrameRate, n: usize, delay_us: i64) -> Arc<[u8]> {
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions { movie_timescale: 90_000, ..WriterOptions::new(Brand::Mov) }).unwrap();
+    let units = |us: i64| us * 90 / 1000;
+    let start = |k: usize| units(k as i64 * 1_000_000 * rate.den / rate.num);
+    let mut video = TrackConfig::new(SampleEntry::jpeg((BITS * BLOCK) as u16, BLOCK as u16), 90_000);
+    let empty = Edit { segment_duration: units(delay_us) as u64, media_time: -1, media_rate: 0x1_0000 };
+    video.edits = vec![empty, Edit { segment_duration: start(n) as u64, media_time: 0, media_rate: 0x1_0000 }];
+    let video = w.add_track(video).unwrap();
+    let pcm = PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48_000.0 };
+    let sound = w.add_track(TrackConfig::new(SampleEntry::pcm(pcm), 48_000)).unwrap();
+    w.write_sample(sound, WriteSample { data: &[0; 9_600], duration: 4_800, composition_offset: 0, is_sync: true }).unwrap();
+    for k in 0..n {
+        w.write_sample(video, WriteSample { data: &picture(k), duration: (start(k + 1) - start(k)) as u32, composition_offset: 0, is_sync: true }).unwrap();
+    }
+    w.finish().unwrap().into_inner().into()
+}
+
+/// A file's sound often starts a few milliseconds before its pictures (every WebM ffmpeg writes with
+/// Vorbis sound). Each picture still shows on its own frame: the first one showed twice, and every
+/// other one a frame late.
+#[test]
+fn pictures_starting_a_fraction_of_a_frame_after_the_sound_each_show_once() {
+    let mut failures = Vec::new();
+    for (container, open) in [("webm", webm_after_sound as fn(FrameRate, usize, i64) -> Arc<[u8]>), ("mov", mov_after_sound)] {
+        for rate in RATES {
+            for delay_us in DELAYS_US {
+                let src = crate::open_bytes(&format!("synthetic.{container}"), open(rate, frame_count(rate), delay_us)).unwrap();
+                failures.extend(problems(src.as_ref(), rate).into_iter().map(|p| format!("{container}, {rate}, {delay_us} us after the sound: {p}")));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// At one picture a second the nearest frame can be half a second away: moving the pictures there
+/// would put them out of sync with the sound, so they keep their delay.
+#[test]
+fn slow_pictures_starting_well_after_the_sound_keep_their_delay() {
+    let rate = FrameRate::new(1, 1);
+    for (container, open) in [("webm", webm_after_sound as fn(FrameRate, usize, i64) -> Arc<[u8]>), ("mov", mov_after_sound)] {
+        let src = crate::open_bytes(&format!("synthetic.{container}"), open(rate, 4, 400_000)).unwrap();
+        let at = |ms: i64| index_of(&src.video_frame(FrameRequest::full(Tick::from_rational(ms, 1, 1000))).unwrap());
+        assert_eq!([at(1_390), at(1_410), at(2_390), at(2_410)], [0, 1, 1, 2], "{container}");
+    }
+    // 22.5 ms from the grid, but a whole 40 ms unit of the track is too far
+    assert_eq!(crate::gop::start_shift([1, 3, 4].into_iter(), 1, 25, FrameRate::new(16, 1)), 0);
 }

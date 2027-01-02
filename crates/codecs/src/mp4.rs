@@ -433,6 +433,11 @@ impl Mp4Source {
                 info.duration = Tick((info.duration.0 - shift.0).max(0));
             }
         }
+        if let Some((t, v)) = vtrack.and_then(|i| file.tracks.get_mut(i)).zip(info.video.as_ref()) {
+            let stamps = t.samples.iter().map(|s| s.pts.saturating_add(t.edit_offset));
+            let shift = crate::gop::start_shift(stamps, 1, i64::from(t.timescale), v.frame_rate);
+            t.edit_offset = t.edit_offset.saturating_add(shift);
+        }
         let snap = vtrack.zip(info.video.as_ref()).is_some_and(|(i, v)| {
             let t = &file.tracks[i];
             crate::gop::snap_coarse_units(t.samples.iter().map(|s| s.pts.saturating_add(t.edit_offset)), 1, i64::from(t.timescale), v.frame_rate)
