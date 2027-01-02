@@ -1,6 +1,6 @@
 # Codec parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-09 · **Change:** minor (Dolby Vision HEVC plays its base layer; profile 5 is refused, #5735) · **Target:** Adobe Premiere Pro 2026 (26.5.2) and Media Encoder 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-23 · **Change:** minor (`v210` movies are read with all 10 bits, #7116) · **Target:** Adobe Premiere Pro 2026 (26.5.2) and Media Encoder 2026
 
 Video and audio codecs, decode and encode, with fidelity and how each is tested. Containers,
 project and interchange files are in [file-format-parity.md](file-format-parity.md); hardware
@@ -34,7 +34,7 @@ contents). Percent is ready-for-real-work for that codec: depth, profiles, speed
 | CinemaDNG / DNG | decode | own decoder (#1065): uncompressed and lossless JPEG raw, Bayer and LinearRaw, DNG colour model to linear Rec. 709 floats; folders of `.dng` frames as one clip with the CinemaDNG frame rate and time code; CinemaDNG in MXF (frame-wrapped DNG, the specification's provisional labels; synthetic files only, no camera file tested); Clip ▸ Source Settings… (white balance as shot or temperature / tint, exposure, demosaic quality; output scene-linear Rec. 709), reduced-resolution development for ½–⅛ playback; **no** lossy / JPEG XL DNG, opcode lists or highlight recovery | — | raw samples bit-exact (and identical to LibRaw's on our synthetic files), processing against hand-computed values; MXF frames and Source Settings checked against the synthetic DNGs' known values | 70% | 10–20 h |
 | Camera RAW: R3D (incl. R3D NE), ARRIRAW, Sony RAW / X-OCN, Canon RAW, BRAW (plug-in) | decode (vendor SDKs) | none (#383) | — | — | 0% | 50–90 h for the ones with public specs; vendor-SDK-only formats need an owner decision |
 | GIF (animated) | encode | decode as still | encode | — | 80% | — |
-| Uncompressed / v210 / RGB | decode + encode (AVI, MOV) | own decoder (AVI) | yes (MOV: `2vuy`, `v210`, 24-bit RGB; PCM) | v210 and 2vuy bit-exact against ffmpeg, RGB24 exact | 70% | — |
+| Uncompressed / v210 / RGB | decode + encode (AVI, MOV) | own decoder (AVI) | yes (MOV: `2vuy`, `v210`, 24-bit RGB; PCM) | v210 (10 bits, read and written) and 2vuy bit-exact against ffmpeg, RGB24 exact | 70% | — |
 
 ## Audio
 
@@ -62,6 +62,7 @@ contents). Percent is ready-for-real-work for that codec: depth, profiles, speed
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-23 | minor | `v210` QuickTime movies are read with all 10 bits, not 8 (#7116); the parity score is not re-measured |
 | 2026-12-09 | minor | HEVC: Dolby Vision plays as its base layer and the clip's information names the configuration; profile 5 is refused at import, and a clip that has one shows the unreadable slate and keeps its sound (#5735) |
 | 2026-12-09 | minor | H.264: High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); interlaced, 4:4:4 and lossless are still refused; the parity score is not re-measured |
 | 2026-12-07 | minor | HEVC: Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); the parity score is not re-measured |

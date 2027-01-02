@@ -318,6 +318,19 @@ fn quicktime_uncompressed_video() {
     }
 }
 
+/// Every 10-bit code of a `v210` movie arrives as ffmpeg reads it, not rounded down to 8 bits. The
+/// width is neither a whole v210 group (6 pixels) nor a whole row unit (48).
+#[test]
+fn quicktime_v210_keeps_ten_bits() {
+    let ramp = "color=c=black:s=100x36:r=24:d=0.1,format=yuv422p10le,geq=lum='64+mod(X+Y*100,877)':cb='64+mod(X*17+Y,897)':cr='960-mod(X+Y*29,897)'";
+    let Some(path) = fixture_path("v210_ramp.mov", &["-f", "lavfi", "-i", ramp, "-frames:v", "1", "-c:v", "v210"]) else { return };
+    let Some(reference) = reference_yuv(&path, "yuv422p10le") else { return };
+    let src = crate::open_bytes("v210_ramp.mov", std::fs::read(&path).unwrap().into()).unwrap();
+    let f = src.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).unwrap();
+    assert_eq!(f.format_label(), "YUV 4:2:2 10-bit");
+    assert!(yuv_bytes(&f) == reference, "the samples differ from ffmpeg's");
+}
+
 /// DTS has no decoder: the stream says so in the media info instead of looking like a normal,
 /// silent track (#1422); decodable codecs keep their plain label.
 #[test]
