@@ -15,6 +15,7 @@
 //! | `edit.find` / `edit.findNext` | Edit ▸ Find… (⌘F) / Find Next; scope `markers` goes through every marker of the project (`crate::marker_find`) |
 //! | `edit.editOriginal` | Edit ▸ Edit Original (⌘E): the frontend opens the files (regular files with a media extension only) |
 //! | `file.reveal` | Project panel ▸ Reveal in Finder / Show in Explorer: the frontend reveals the media file |
+//! | `file.revealProxy` | Project panel ▸ Reveal Proxy in Finder: the frontend reveals the attached proxy's file |
 //! | `clip.editOffline` | Clip ▸ Edit Offline… |
 //! | `clip.sourceSettings` | Clip ▸ Source Settings… (camera raw; `crate::raw_settings`, placed here) |
 //! | `clip.restoreCaptionsFromSource` | Clip ▸ Restore Captions from Source Clip (always disabled: no embedded caption reader) |
@@ -169,6 +170,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("edit.editOriginal", "Edit Original", &["Edit"], Some("Cmd+E"), r#"{"items":[id]?}"#, has_original, edit_original),
         // Project panel context menu (not in the File menu): reveal the clip's media file.
         query("file.reveal", "Reveal in Finder", &[], None, r#"{"items":[id]?}"#, has_file_selection, edit_original),
+        query("file.revealProxy", "Reveal Proxy in Finder", &[], None, r#"{"items":[id]?}"#, has_proxy_selection, reveal_proxy),
         // ---------------- Clip ----------------
         spec(
             "clip.editOffline",
@@ -385,6 +387,13 @@ fn file_path(m: &filmcraft_project::MediaClip) -> Option<&str> {
     }
 }
 
+fn proxy_path(m: &filmcraft_project::MediaClip) -> Option<&str> {
+    match &m.proxy {
+        Some(MediaRef::File { path }) => Some(path),
+        _ => None,
+    }
+}
+
 fn has_media_selection(s: &Session) -> std::result::Result<(), String> {
     if targets(s, &Value::Null).iter().any(|i| media_of(&s.project, *i).is_some()) { Ok(()) } else { Err("select a clip".into()) }
 }
@@ -393,6 +402,13 @@ fn has_file_selection(s: &Session) -> std::result::Result<(), String> {
         Ok(())
     } else {
         Err("select a clip with a media file".into())
+    }
+}
+fn has_proxy_selection(s: &Session) -> std::result::Result<(), String> {
+    if targets(s, &Value::Null).iter().any(|i| media_of(&s.project, *i).is_some_and(|(_, m)| proxy_path(m).is_some())) {
+        Ok(())
+    } else {
+        Err("select a clip with an attached proxy".into())
     }
 }
 fn has_original(s: &Session) -> std::result::Result<(), String> {
@@ -1194,24 +1210,31 @@ pub(crate) fn openable_original(path: &str) -> std::result::Result<(), String> {
 }
 
 fn edit_original(s: &mut Session, p: &Value) -> Result<Value> {
+    openable_files(s, p, file_path, "select a clip with a media file", "edit.editOriginal")
+}
+
+fn reveal_proxy(s: &mut Session, p: &Value) -> Result<Value> {
+    openable_files(s, p, proxy_path, "select a clip with an attached proxy", "file.revealProxy")
+}
+
+/// The files `pick` names in the targeted clips, for the frontend to open or reveal; `none` is the error without any.
+fn openable_files(s: &Session, p: &Value, pick: fn(&filmcraft_project::MediaClip) -> Option<&str>, none: &str, cmd: &str) -> Result<Value> {
     let mut paths = Vec::new();
     for id in targets(s, p) {
-        if let Some(path) = media_of(&s.project, id).and_then(|(_, m)| file_path(m))
+        if let Some(path) = media_of(&s.project, id).and_then(|(_, m)| pick(m))
             && !paths.iter().any(|x: &String| x == path)
         {
             paths.push(path.to_string());
         }
     }
     // the files as media access resolves them: a stored path it refuses is not handed to the system
-    let paths = paths
-        .iter()
-        .map(|path| s.media.follow(path).map_err(|why| bad("edit.editOriginal", format!("{path} is not opened: {why}"))))
-        .collect::<Result<Vec<String>>>()?;
+    let paths =
+        paths.iter().map(|path| s.media.follow(path).map_err(|why| bad(cmd, format!("{path} is not opened: {why}")))).collect::<Result<Vec<String>>>()?;
     if paths.is_empty() {
-        return Err(EngineError::Other("select a clip with a media file".into()));
+        return Err(EngineError::Other(none.into()));
     }
     for path in &paths {
-        openable_original(path).map_err(|e| bad("edit.editOriginal", e))?;
+        openable_original(path).map_err(|e| bad(cmd, e))?;
     }
     Ok(json!({"paths": paths}))
 }

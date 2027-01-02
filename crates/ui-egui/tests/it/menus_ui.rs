@@ -878,6 +878,13 @@ fn reveal_in_finder_opens_an_imported_clip() {
     let opened = craft::ui::runtime::frame::take_output(&d.harness.ctx).opened;
     assert_eq!(r["paths"][0], path.to_string_lossy().as_ref());
     assert!(opened.iter().any(|request| matches!(request, craft::ui::runtime::open::OpenRequest::Reveal(p) if *p == path)));
+    // Reveal Proxy shows the attached proxy's file in its folder; it does not open it
+    let proxy = dir.join("clip_proxy.png");
+    std::fs::copy(&path, &proxy).unwrap();
+    d.exec("media.attachProxies", json!({"item": item, "path": proxy.to_string_lossy(), "force": true}));
+    d.ok("ui.menu.invoke", json!({"id": "file.revealProxy"}));
+    let opened = craft::ui::runtime::frame::take_output(&d.harness.ctx).opened;
+    assert!(opened.iter().any(|request| matches!(request, craft::ui::runtime::open::OpenRequest::Reveal(p) if *p == proxy)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

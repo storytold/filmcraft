@@ -501,6 +501,8 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     let file = |m: &filmcraft_project::MediaRef| matches!(m, filmcraft_project::MediaRef::File { .. });
     let can_reveal = app.session.project.resolve_media(id).is_some_and(|(_, m, _)| file(&m.media));
     nodes.push(row("file.reveal", json!({"items": [id.0]}), "Reveal in Finder", k("file.reveal")).enabled(can_reveal));
+    let has_proxy = app.session.project.resolve_media(id).is_some_and(|(_, m, _)| m.proxy.as_ref().is_some_and(file));
+    nodes.push(row("file.revealProxy", json!({"items": [id.0]}), "Reveal Proxy in Finder", k("file.revealProxy")).enabled(has_proxy));
     if matches!(&kind, ItemKind::Media(m) if file(&m.media)) {
         nodes.push(Node::Separator);
         nodes.push(on_items(&one, "media.linkMedia", json!({}), "Link Media…", k("linkMedia")));

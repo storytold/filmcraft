@@ -120,8 +120,8 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             crate::panels::info_dialogs::open_report(app, ctx);
             Some(Ok(json!({"dialog": "systemReport", "report": report})))
         }
-        "edit.editOriginal" | "file.reveal" => {
-            let reveal = id == "file.reveal";
+        "edit.editOriginal" | "file.reveal" | "file.revealProxy" => {
+            let reveal = id != "edit.editOriginal";
             Some(app.session.execute(id, params.clone()).map_err(|e| e.to_string()).map(|v| {
                 for p in v["paths"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     let path = PathBuf::from(p);

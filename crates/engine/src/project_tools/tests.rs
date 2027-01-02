@@ -472,6 +472,38 @@ fn file_reveal_enabled_for_imported_clip() {
     assert_eq!(s.execute("file.reveal", json!({})).unwrap()["paths"], json!([path.to_string_lossy()]));
 }
 
+/// Reveal Proxy gives the proxy's file, not the media's, for a clip and for its subclip; stored relative to the
+/// project, it is found in the project's folder (#2689).
+#[test]
+fn reveal_proxy_gives_the_attached_proxys_file() {
+    let dir = tmp_dir("reveal-proxy");
+    let (media, proxy) = (dir.join("take.mp4"), dir.join("take_proxy.mp4"));
+    make_movie(&media, DemoScene::Aurora, 64, 36, 8);
+    make_movie(&proxy, DemoScene::Aurora, 32, 18, 8);
+    let (mut s, items, _) = session_with(&[&media]);
+    let id = items[0];
+    s.execute("project.select", json!({"items": [id.0]})).unwrap();
+    assert!(!s.is_enabled("file.revealProxy"), "no proxy attached yet");
+    assert!(s.execute("file.revealProxy", json!({"items": [id.0]})).is_err());
+    s.execute("media.attachProxies", json!({"item": id.0, "path": proxy.to_string_lossy()})).unwrap();
+    assert!(s.is_enabled("file.revealProxy"));
+    assert_eq!(s.execute("file.revealProxy", json!({})).unwrap()["paths"], json!([proxy.to_string_lossy()]));
+    assert_eq!(s.execute("file.reveal", json!({})).unwrap()["paths"], json!([media.to_string_lossy()]), "Reveal keeps to the media");
+    let sub = s.execute("clip.makeSubclip", json!({"item": id.0, "start": 0, "end": Tick::from_seconds_f64(0.2).0})).unwrap()["item"].clone();
+    assert_eq!(s.execute("file.revealProxy", json!({"items": [sub]})).unwrap()["paths"], json!([proxy.to_string_lossy()]));
+    // as a project moved with its media stores it
+    s.edit("relative", |pr, _| {
+        if let Some(ItemKind::Media(m)) = pr.item_mut(id).map(|it| &mut it.kind) {
+            m.proxy = Some(filmcraft_project::MediaRef::File { path: "take_proxy.mp4".into() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.media.add_stored_paths(["take_proxy.mp4".to_string()], Some(&dir.join("p.fcproj").to_string_lossy()));
+    let revealed = s.execute("file.revealProxy", json!({"items": [id.0]})).unwrap()["paths"][0].as_str().unwrap().to_string();
+    assert_eq!(std::fs::canonicalize(revealed).unwrap(), std::fs::canonicalize(&proxy).unwrap());
+}
+
 #[test]
 fn edit_offline_sets_the_log_fields() {
     let mut s = demo();
