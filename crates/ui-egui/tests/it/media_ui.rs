@@ -604,6 +604,30 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Make Offline set to delete the files keeps an image sequence's pictures and says so on the status line.
+#[test]
+fn make_offline_says_that_a_sequences_pictures_were_kept() {
+    let root = tmp_dir("make-offline-sequence");
+    let frames: Vec<PathBuf> = (1..=2).map(|n| root.join(format!("plate_{n:03}.png"))).collect();
+    for frame in &frames {
+        image::RgbaImage::from_pixel(16, 9, image::Rgba([90, 0, 0, 255])).save(frame).unwrap();
+    }
+    let mut s = Session::default();
+    let r = s.execute("file.importImageSequence", json!({"path": frames[0].to_string_lossy()})).unwrap();
+    let item = r["items"][0].as_u64().unwrap();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": [item]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.makeOffline"}));
+    d.frames(3);
+    d.click("makeOffline.deleteFiles.delete");
+    d.click("makeOffline.ok");
+    assert!(d.app().session.project.item(filmcraft_engine::project::ItemId(item)).and_then(|i| i.as_media()).is_some_and(|m| m.offline));
+    assert!(frames.iter().all(|f| f.exists()), "a picture was deleted");
+    let status = d.app().ui.status.clone();
+    assert!(status.contains("plate_001.png: no picture was deleted"), "{status:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Make Offline acts on the clips its dialog counted, not on what is selected when it is accepted.
 #[test]
 fn make_offline_acts_on_the_clips_the_dialog_opened_for() {
