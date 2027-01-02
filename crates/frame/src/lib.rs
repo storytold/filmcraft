@@ -671,10 +671,13 @@ impl VideoFrame {
                             for dx in 0..n {
                                 let x = (ox * n + dx).min(w - 1);
                                 let cx = x >> sx;
-                                let yy = ytab[planes[0][y * w + x] as usize];
-                                let u = ctab[planes[1][cy * cw + cx] as usize];
-                                let v = ctab[planes[2][cy * cw + cx] as usize];
-                                let a = alpha.as_ref().map_or(1.0, |al| al[y * w + x] as f32 / 255.0);
+                                // samples a short plane does not hold are transparent, as in the one-to-one path
+                                let (Some(&ys), Some(&us), Some(&vs)) = (planes[0].get(y * w + x), planes[1].get(cy * cw + cx), planes[2].get(cy * cw + cx))
+                                else {
+                                    continue;
+                                };
+                                let (yy, u, v) = (ytab[usize::from(ys)], ctab[usize::from(us)], ctab[usize::from(vs)]);
+                                let a = alpha.as_ref().map_or(1.0, |al| al.get(y * w + x).map_or(0.0, |&s| f32::from(s) / 255.0));
                                 acc[0] += q(yy + cr_r * v) * a;
                                 acc[1] += q(yy - cr_g * v - cb_g * u) * a;
                                 acc[2] += q(yy + cb_b * u) * a;
@@ -710,11 +713,12 @@ impl VideoFrame {
                             for dx in 0..n {
                                 let x = (ox * n + dx).min(w - 1);
                                 let cx = x >> sx;
-                                let yy = ny(planes[0][y * w + x]);
-                                let u = nc(planes[1][cy * cw + cx]);
-                                let v = nc(planes[2][cy * cw + cx]);
-                                let rgb = ycbcr_to_rgb(yy, u, v, info.matrix);
-                                let a = alpha.as_ref().map_or(1.0, |al| al[y * w + x] as f32 / amax);
+                                let (Some(&ys), Some(&us), Some(&vs)) = (planes[0].get(y * w + x), planes[1].get(cy * cw + cx), planes[2].get(cy * cw + cx))
+                                else {
+                                    continue;
+                                };
+                                let rgb = ycbcr_to_rgb(ny(ys), nc(us), nc(vs), info.matrix);
+                                let a = alpha.as_ref().map_or(1.0, |al| al.get(y * w + x).map_or(0.0, |&s| f32::from(s) / amax));
                                 acc[0] += q(rgb[0]) * a;
                                 acc[1] += q(rgb[1]) * a;
                                 acc[2] += q(rgb[2]) * a;

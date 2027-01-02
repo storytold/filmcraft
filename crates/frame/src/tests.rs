@@ -613,6 +613,34 @@ fn a_yuv8_picture_with_short_planes_converts_without_panicking() {
     assert!((4..8).all(|y| row(y).iter().all(|v| *v == 0.0)), "rows without luma are transparent");
 }
 
+/// #6750: the box-decimated conversion of a picture with short planes does not panic either (8-bit and 16-bit): the
+/// output pixels that have all their samples come out as usual, the others are transparent.
+#[test]
+fn a_decimated_picture_with_short_planes_converts_without_panicking() {
+    let short8 = PixelData::Yuv8 {
+        planes: [Arc::new(vec![235; 28]), Arc::new(vec![128; 8]), Arc::new(vec![128; 8])],
+        chroma: Chroma::C420,
+        alpha: Some(Arc::new(vec![255; 40])),
+    };
+    let short16 = PixelData::Yuv16 {
+        planes: [Arc::new(vec![940; 28]), Arc::new(vec![512; 8]), Arc::new(vec![512; 8])],
+        chroma: Chroma::C420,
+        bits: 10,
+        alpha: Some(Arc::new(vec![1023; 40])),
+    };
+    for data in [short8, short16] {
+        let f = VideoFrame { data, color: ColorInfo::REC709, ..VideoFrame::rgba8(8, 8, vec![0; 256]) };
+        for n in [2, 4] {
+            let (w, h, px) = f.to_linear_f32_decimated(n);
+            assert_eq!(px.len(), w * h * 4);
+            assert!(px.iter().all(|v| v.is_finite()), "n={n}");
+            let last = &px[(h - 1) * w * 4..];
+            assert!(last.iter().all(|v| *v == 0.0), "n={n}: the last row has no luma, so it is transparent: {last:?}");
+            assert!(px[3] > 0.0, "n={n}: the first pixel has its samples");
+        }
+    }
+}
+
 #[test]
 fn device_picture_with_a_whole_frame_crop_stays_on_the_device() {
     #[derive(Debug)]
