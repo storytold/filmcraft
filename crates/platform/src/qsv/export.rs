@@ -435,7 +435,8 @@ pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettin
     factory_with(
         FactoryRequest::new(format, w, h, rate, s),
         super::has_device,
-        |codec| match codec {
+        |codec, hdr| match codec {
+            Codec::Hevc if hdr => super::hevc_hdr_available(),
             Codec::Hevc => super::hevc_available(),
             Codec::Av1 => super::av1_available(),
             Codec::H264 => false,
@@ -447,12 +448,17 @@ pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettin
 fn factory_with(
     request: FactoryRequest<'_>,
     has_device: impl FnOnce() -> bool,
-    codec_available: impl FnOnce(Codec) -> bool,
+    codec_available: impl Fn(Codec, bool) -> bool,
     open: impl FnOnce(Config) -> std::result::Result<QsvSession, String>,
 ) -> Option<Result<Box<dyn VideoEncoder>>> {
     let FactoryRequest { format, w, h, rate, settings: s } = request;
     let codec = codec_for_format(format)?;
     if (codec == Codec::H264 && s.hardware_encoding != HardwareEncoding::Auto) || !has_device() {
+        return None;
+    }
+    // Another provider may have made HEVC available. Opening a session alone cannot
+    // override a failed encode probe for the requested Intel profile.
+    if codec == Codec::Hevc && !codec_available(codec, s.signal.is_hdr()) {
         return None;
     }
 
@@ -472,7 +478,7 @@ fn factory_with(
                 filmcraft_export::note_hw_encode_declined_by("Intel Quick Sync", &why);
                 return None;
             }
-            if !codec_available(codec) {
+            if codec == Codec::Av1 && !codec_available(codec, s.signal.is_hdr()) {
                 return None;
             }
             filmcraft_export::note_hw_encode_declined_by("Intel Quick Sync", &why);
@@ -605,7 +611,7 @@ mod tests {
     #[test]
     fn declined_h264_settings_never_open_qsv_session() {
         let declined = |format, w, h, rate, s: &ExportSettings| {
-            let res = factory_with(FactoryRequest::new(format, w, h, rate, s), || true, |_| true, |_| panic!("must not open QSV session"));
+            let res = factory_with(FactoryRequest::new(format, w, h, rate, s), || true, |_, _| true, |_| panic!("must not open QSV session"));
             assert!(res.is_none(), "expected None for {format:?} {w}x{h} {rate:?}");
         };
 
@@ -679,7 +685,7 @@ mod tests {
             let result = factory_with(
                 FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &settings),
                 || true,
-                |_| true,
+                |_, _| true,
                 |_| panic!("CQP must not open a QSV session"),
             );
             match result {
@@ -691,15 +697,47 @@ mod tests {
     }
 
     #[test]
+    fn hevc_skips_a_failed_profile_even_when_the_other_profile_works() {
+        for (signal, hdr) in [(ColorSignal::default(), false), (ColorSignal::PQ, true), (ColorSignal::HLG, true)] {
+            let settings = ExportSettings { format: Format::Hevc, signal, ..Default::default() };
+            let result = factory_with(
+                FactoryRequest::new(Format::Hevc, 1280, 720, FrameRate::FPS_24, &settings),
+                || true,
+                |codec, ten_bit| codec == Codec::Hevc && ten_bit != hdr,
+                |_| panic!("a failed HEVC profile must not open a session"),
+            );
+            assert!(result.is_none(), "let another encoder handle {signal:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_probe_does_not_preempt_h264_or_av1_session_open() {
+        for format in [Format::H264, Format::Av1] {
+            let settings = ExportSettings { format, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+            let mut opened = false;
+            let result = factory_with(
+                FactoryRequest::new(format, 1280, 720, FrameRate::FPS_24, &settings),
+                || true,
+                |_, _| false,
+                |_| {
+                    opened = true;
+                    Err("simulated open failure".into())
+                },
+            );
+            assert!(opened && result.is_none(), "{format:?} should try a session before falling back");
+        }
+    }
+
+    #[test]
     fn hevc_and_av1_declined_paths_respect_device_and_codec_availability() {
         for fmt in [Format::Hevc, Format::Av1] {
             let bad = ExportSettings { format: fmt, bitrate_mode: BitrateMode::Crf, ..Default::default() };
             // No Intel device -> silently returns None so another encoder can handle the request.
-            assert!(factory_with(FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &bad), || false, |_| true, |_| panic!("no device")).is_none());
+            assert!(factory_with(FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &bad), || false, |_, _| true, |_| panic!("no device")).is_none());
             // Intel device present + codec unavailable -> also returns None.
-            assert!(factory_with(FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &bad), || true, |_| false, |_| panic!("must decline")).is_none());
+            assert!(factory_with(FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &bad), || true, |_, _| false, |_| panic!("must decline")).is_none());
             // Intel device present + codec available + invalid settings -> Unsupported error naming QSV.
-            let err = match factory_with(FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &bad), || true, |_| true, |_| panic!("must decline")) {
+            let err = match factory_with(FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &bad), || true, |_, _| true, |_| panic!("must decline")) {
                 Some(Err(e)) => e.to_string(),
                 _ => panic!("expected Some(Err(_)) for {fmt:?}"),
             };
@@ -711,7 +749,7 @@ mod tests {
             let res = factory_with(
                 FactoryRequest::new(fmt, 1280, 720, FrameRate::FPS_24, &ok),
                 || true,
-                |c| c != Codec::H264,
+                |c, _| c != Codec::H264,
                 |cfg| {
                     opened = Some(cfg.profile);
                     Err("simulated open failure".into())

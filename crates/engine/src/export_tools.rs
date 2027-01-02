@@ -626,7 +626,8 @@ pub fn spawn_export(
     wait: bool,
 ) -> Result<(u64, Option<Value>)> {
     let format = settings.format;
-    if !filmcraft_export::available(format) {
+    let working_hdr = project.sequence(seq).is_some_and(|q| q.settings.color.working.is_hdr());
+    if !format.available_for_sequence(working_hdr, settings.sdr) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
     }
     if s.services.export_in_memory() {

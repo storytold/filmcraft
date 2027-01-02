@@ -41,10 +41,17 @@ and re-uploaded to wgpu (**no zero-copy** yet), which Premiere avoids.
 |---|---|---|---|---|---|
 | H.264 8-bit | yes | **yes** (VideoToolbox, opt-in, no B-frames; takes the RGBA pictures and converts them itself) | Intel QSV, NVENC, AMD | **NVENC only** (opt-in) | **NVENC only** |
 | H.264 10-bit / 4:2:2 | yes (Apple silicon) | no | Intel | no | no |
-| HEVC Main 8-bit | yes | **yes** (hardware-only format) | QSV, NVENC, AMD | **NVENC only** | **NVENC** |
-| HEVC Main 10 / HDR (PQ, HLG) | yes | **no** (tone-mapped to 8-bit SDR) | yes | **NVENC yes** (HDR10 SEI, `mdcv` / `clli`) | **NVENC yes** where the GPU has a 10-bit encoder |
+| HEVC Main 8-bit | yes | **yes** (hardware-only format) | QSV, NVENC, AMD | **NVENC, AMD AMF, Intel QSV** | **NVENC** |
+| HEVC Main 10 / HDR (PQ, HLG) | yes | **no** (tone-mapped to 8-bit SDR) | yes | **NVENC** (HDR10 SEI, `mdcv` / `clli`), **AMD AMF, Intel QSV** where supported | **NVENC yes** where the GPU has a 10-bit encoder |
 | ProRes | Apple silicon | software only | software | software | software |
 | AV1 | — | no | via plug-ins / newer GPUs | no | no |
+
+On Windows, Intel Quick Sync checks HEVC Main and Main 10 separately. The format picker
+waits up to two seconds per profile. If device setup takes longer, a later check can use
+the result. Once the session opens, the encoder has two seconds to accept four grey frames
+at 640×360, drain and produce encoded data. A failed encode rules out that Intel profile
+until restart. Other HEVC encoders remain eligible. If only Main 10 works, H.265 is available
+for HDR sequences that keep HDR. This small check cannot guarantee every export size or bitrate.
 
 Measured: VideoToolbox H.264 1080p25 encode 200 fps on M1; a 9:29 timeline exported in 311 s
 against 793 s with our software encoder (SSIM 0.990). NVENC HEVC round trip 48.9 dB luma PSNR

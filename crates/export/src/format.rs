@@ -218,6 +218,11 @@ impl Format {
     pub fn has_builtin_encoder(self) -> bool {
         !matches!(self, Format::Hevc | Format::Av1)
     }
+    /// Whether this sequence can use the format. HEVC Main 10 can work independently
+    /// of Main. Use the export job's HDR decision, including its fallback to SDR.
+    pub fn available_for_sequence(self, working_hdr: bool, sdr: bool) -> bool {
+        (self == Self::Hevc && crate::job::hdr_output(working_hdr, sdr, self, crate::hdr_available)) || crate::available(self)
+    }
     /// Sound without picture: Waveform Audio, AIFF, AAC Audio, MP3 and FLAC.
     pub fn is_audio_only(self) -> bool {
         matches!(self, Format::Wav | Format::Aiff | Format::Aac | Format::Mp3 | Format::Flac)

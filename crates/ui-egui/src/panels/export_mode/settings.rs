@@ -119,8 +119,8 @@ fn select_enabled(
 /// Why a format cannot be exported on this machine, or None when it can. H.265 and AV1 have no
 /// software encoder: without a hardware one (NVENC on NVIDIA, VideoToolbox on macOS) they are
 /// greyed out with the reason, instead of failing at export time.
-fn unavailable_why(format: Format) -> Option<&'static str> {
-    if filmcraft_engine::export::available(format) {
+fn unavailable_why(format: Format, seq_hdr: bool, sdr: bool) -> Option<&'static str> {
+    if format.available_for_sequence(seq_hdr, sdr) {
         return None;
     }
     Some(match format {
@@ -299,7 +299,14 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             });
             Field::new(tl!("Format")).show(ui, |ui, _| {
                 // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
-                let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
+                let labels: Vec<(String, Option<&str>)> = Format::ALL
+                    .iter()
+                    .map(|f| {
+                        // Switching formats resets the SDR override along with the other video settings.
+                        let sdr = *f == ex.settings.format && ex.settings.sdr;
+                        (f.label().to_string(), unavailable_why(*f, seq_hdr, sdr))
+                    })
+                    .collect();
                 if let Some(i) =
                     select_listing(ui, tl!("Format"), "export.format", ex.settings.format.label(), &labels, |_| None, (Listing::Whole, Width::Column))
                 {
@@ -311,7 +318,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             });
             // a preset can name a format this machine cannot encode (an H.265 preset without a hardware
             // encoder): say so where the format is chosen, before the export fails
-            if let Some(why) = unavailable_why(ex.settings.format) {
+            if let Some(why) = unavailable_why(ex.settings.format, seq_hdr, ex.settings.sdr) {
                 Text::new(why).role(TypeRole::Caption).tone(Tone::Bad).automation_key("export.format.unavailable").show(ui);
             }
             let s = &mut ex.settings;
