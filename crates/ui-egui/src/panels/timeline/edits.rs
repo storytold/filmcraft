@@ -23,9 +23,35 @@ use crate::state::Tool;
 pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
     app.tl.preview = app.tl.preview.next(app, &edits);
     // The lanes drew this pass before their gesture edits arrived: the clips follow the pointer from the framework's own
-    // gesture, the transitions from the preview just folded. The pass runs again, with no gesture edits, to draw them together.
-    if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_) | TimelineEdit::Line { .. })) {
+    // gesture, the transitions from the preview just folded. Another pass draws them together: at a gesture's edges
+    // discarding reruns this frame, while a running drag's updates only repaint into the next frame — discarding on
+    // every drag frame strings multi-pass frames together and trips egui's warning, for a preview that lands a
+    // frame later either way.
+    let mut edge = false;
+    let mut running = false;
+    for edit in &edits {
+        match edit {
+            TimelineEdit::Clip(event) => {
+                if matches!(event, EditEvent::Update { .. }) {
+                    running = true;
+                } else {
+                    edge = true;
+                }
+            }
+            TimelineEdit::Line { edit, .. } => {
+                if matches!(edit, EditEvent::Update { .. }) {
+                    running = true;
+                } else {
+                    edge = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if edge {
         ctx.request_discard("the timeline preview follows the gesture");
+    } else if running {
+        ctx.request_repaint();
     }
     for edit in &edits {
         apply_one(app, ctx, edit);
