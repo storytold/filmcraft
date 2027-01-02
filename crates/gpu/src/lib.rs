@@ -43,10 +43,12 @@ pub mod export_renderer;
 pub mod fx;
 pub mod lut;
 pub mod mask;
+pub mod stab;
 mod transition;
 pub use export_renderer::{ExportPicture, ExportRenderer};
 pub use lut::GpuLut;
 pub use mask::GpuMask;
+pub use stab::install_stabilizer;
 
 /// Output texture format: gamma-encoded RGBA8 (what egui expects of native textures); the resolve
 /// shader applies the sRGB encoding.
@@ -1831,5 +1833,7 @@ fn quad_bounds(l: &PlanLayer, w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
 mod blend_tests;
 #[cfg(test)]
 mod fx_tests;
+#[cfg(test)]
+mod stab_tests;
 #[cfg(test)]
 mod tests;
