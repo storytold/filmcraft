@@ -130,6 +130,10 @@ pub struct TrackItem {
     /// ([`GraphicMeta`]). Schema v12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphic: Option<Box<GraphicMeta>>,
+    /// When inserted from a script's linked media, the script item, line and last generated
+    /// source/timing stamp. Separate from the graphic link of generated text clips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<crate::ScriptClipLink>,
 }
 
 /// Time interpolation for speed-changed clips (Clip ▸ Video Options ▸ Time Interpolation).

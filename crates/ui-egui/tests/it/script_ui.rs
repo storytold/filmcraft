@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use filmcraft_engine::Session;
 use filmcraft_project::ItemKind;
-use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
@@ -2501,6 +2501,7 @@ fn social_media_script_links_b_roll_media_plan_and_inserts_on_the_toolbar() {
     let status = driver.element("script.mediaStatus")["label"].as_str().unwrap_or("").to_owned();
     assert!(status.contains(&source_name) && status != unlinked_status, "the selected line shows its linked media: {status}");
     assert_eq!(driver.element("script.unlinkMedia")["enabled"], true);
+    assert_eq!(driver.element("script.syncMedia")["enabled"], false, "syncing needs linked B-roll clips on the sequence");
 
     // The shooting plan popover shows cumulative timing and the linked media of each row.
     driver.ok("ui.click", json!({"id":"script.shootingPlan.open"}));
@@ -2523,17 +2524,57 @@ fn social_media_script_links_b_roll_media_plan_and_inserts_on_the_toolbar() {
     let track = sequence.video_tracks.iter().find(|track| track.name == "B-roll").expect("B-roll track");
     assert_eq!(track.items.len(), 1);
     assert_eq!(track.items[0].item.0, source);
+    let clip_id = track.items[0].id.0;
     assert!(driver.harness.state().ui.status.contains('1'), "the insert status reports the clip count: {}", driver.harness.state().ui.status);
+    assert_eq!(driver.element("script.syncMedia")["enabled"], true, "inserted B-roll can be synced");
 
-    // Unlink clears the row's media and disables insertion again.
+    // Changing the preceding line's duration then Sync linked media moves the B-roll to the new line start.
+    driver.exec("script.setLineDuration", json!({"item":script,"line":lines[0],"seconds":2.0}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.syncMedia"}));
+    driver.frames(5);
+    let sequence = driver.harness.state().session.active_sequence().cloned().expect("active sequence");
+    let track = sequence.video_tracks.iter().find(|track| track.name == "B-roll").expect("B-roll track");
+    assert_eq!(track.items.len(), 1);
+    assert_eq!(track.items[0].id.0, clip_id, "sync keeps the B-roll clip ID");
+    assert_eq!(track.items[0].start, sequence.settings.frame_rate.snap_nearest(Tick::from_seconds_f64(2.0)), "sync retimes the B-roll after pacing changes");
+    assert!(driver.harness.state().ui.status.chars().any(|c| c.is_ascii_digit()), "the sync status reports counts: {}", driver.harness.state().ui.status);
+
+    // Unlink clears the row's media and disables insertion again; syncing removes its linked B-roll.
     driver.ok("ui.click", json!({"id":"script.unlinkMedia"}));
     driver.frames(4);
     let doc = driver.exec("script.inspect", json!({"item":script}));
     assert!(doc["document"]["lines"][1]["media"].is_null());
     assert_eq!(driver.element("script.mediaStatus")["label"], unlinked_status);
     assert_eq!(driver.element("script.insertMedia")["enabled"], false);
+    assert_eq!(driver.element("script.syncMedia")["enabled"], true, "syncing can still clean up the unlinked line's B-roll");
+    driver.ok("ui.click", json!({"id":"script.syncMedia"}));
+    driver.frames(5);
+    let sequence = driver.harness.state().session.active_sequence().cloned().expect("active sequence");
+    assert!(sequence.video_tracks.iter().find(|track| track.name == "B-roll").unwrap().items.is_empty(), "sync removes B-roll of an unlinked line");
+    assert_eq!(driver.element("script.syncMedia")["enabled"], false);
+}
 
-    // In Social Media mode, dropping a Project clip on a row links that row instead of adding a take.
+#[test]
+fn social_media_script_dropping_project_media_links_the_row() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let source = driver.harness.state().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).expect("demo media").id.0;
+    let script = driver.exec("script.importText", json!({"name":"B-roll Drop","text":"[Hook] Intro\n- Show B-roll\n[CTA] End","format":"markdown"}))["item"]
+        .as_u64()
+        .unwrap();
+    let lines: Vec<_> = driver.exec("script.inspect", json!({"item":script}))["document"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["id"].as_u64().unwrap())
+        .collect();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
+    }
+    driver.exec("project.view.set", json!({"view":"icon"}));
+    driver.frames(4);
     driver.ok("ui.drag", json!({"from":{"id":format!("project.item.{source}")},"to":{"id":format!("script.line.{}", lines[0]),"fx":0.6,"fy":0.5},"steps":16}));
     driver.frames(4);
     let doc = driver.exec("script.inspect", json!({"item":script}));

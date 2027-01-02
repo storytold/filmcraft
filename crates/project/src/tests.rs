@@ -676,6 +676,22 @@ fn script_generated_stamps_and_marker_links_stay_backward_compatible() {
 }
 
 #[test]
+fn track_item_script_links_are_optional_and_round_trip() {
+    let (mut p, clip, seq) = demo_project();
+    let rate = p.sequence(seq).unwrap().settings.frame_rate;
+    let mut item = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, Tick(5 * TICKS_PER_SECOND)), rate).unwrap();
+    let plain = serde_json::to_value(&item).unwrap();
+    assert!(plain.get("script").is_none(), "a clip without a script link omits the optional field: {plain}");
+    let old: TrackItem = serde_json::from_value(plain).unwrap();
+    assert!(old.script.is_none(), "clips saved before script B-roll links read with no link");
+    let link =
+        ScriptClipLink { script: ItemId(7), line: ScriptLineId(8), generated: Some(ScriptOutputStamp { fingerprint: 9, start: Tick(10), duration: Tick(20) }) };
+    item.script = Some(link);
+    let round: TrackItem = serde_json::from_value(serde_json::to_value(&item).unwrap()).unwrap();
+    assert_eq!(round.script, Some(link));
+}
+
+#[test]
 fn script_media_links_are_optional_validated_and_follow_source_edits() {
     let old_row: ScriptLine = serde_json::from_value(serde_json::json!({"id": 1, "text": "Old"})).unwrap();
     assert!(old_row.media.is_none(), "scripts saved before media links read with no link");

@@ -361,6 +361,17 @@ step on the active or named sequence; the span uses `sourceIn`,
 marks/subclip/start, `duration` or the line target and is clamped to finite media and frame
 snapped. It returns `{item, sequence, inserted, missing, skipped, shorter, clips, items,
 track?, audioTrack?}` (`items[].short` marks trimmed clips); validation refusals change nothing.
+Inserted linked clips store `TrackItem.script` (`ScriptClipLink {script, line, generated?}`,
+with a source/timing stamp). `script.syncMedia {item, sequence?, dryRun?, onConflict?}` retimes
+and moves linked B-roll clips to the script's current pacing on the active or named sequence,
+updates changed sources/sourceIn, preserves clip IDs and effects, adds clips for newly linked
+lines on the existing B-roll tracks, removes duplicates and clips of deleted/unlinked/missing
+lines, and refuses when the sequence has no linked B-roll clips for the script. `onConflict`
+(`overwrite` default, `skip`, `error`) handles hand-moved/trimmed clips reported as `conflicts`
+(`kind: "broll"`, `reason: "edited"|"untracked"`); locked tracks and overlapping retimes change
+nothing. Response: `{item, sequence, dryRun, updated, added, removed, skipped, shorter, conflicts,
+clips, items}`; `script.deleteLine` and joining lines remove the removed line's linked B-roll
+clips in the same undo step.
 `script.teleprompter {open?, play?, reset?, next?,
 prev?, follow?, fullscreen?, secondDisplay?}` opens/closes the Script panel's teleprompter,
 starts or pauses its target timer, resets it, steps lines manually, resumes target following,

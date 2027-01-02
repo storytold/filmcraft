@@ -188,6 +188,14 @@ fn selected_link_source(app: &FilmcraftApp) -> Option<ItemId> {
     app.session.state.project_selection.iter().copied().find(|source| media_source_usable(app, *source))
 }
 
+/// Whether the active or chosen target sequence already holds B-roll clips linked to `item`.
+fn sequence_has_linked_broll(app: &FilmcraftApp, item: Option<u64>) -> bool {
+    let Some(item) = item else { return false };
+    let target = target_sequence_id(app).map(ItemId).or(app.session.state.active_sequence);
+    let Some(seq) = target.and_then(|id| app.session.project.sequence(id)) else { return false };
+    seq.all_tracks().any(|track| track.items.iter().any(|clip| clip.script.is_some_and(|link| link.script == ItemId(item))))
+}
+
 /// The linked-media label of the selected script line.
 fn media_status_text(app: &FilmcraftApp, line: Option<&ScriptLine>) -> String {
     match line.and_then(|line| line.media.as_ref()) {
@@ -229,34 +237,8 @@ fn plan_line_label(entry: &Value) -> String {
     tlf!("{time} · {heading} — {status}", time = time, heading = heading, status = status)
 }
 
-/// Social-media script controls: the selected lines' role selector, linked media, shooting plan,
-/// creating timeline markers and generating/inserting outputs from the script's non-empty lines.
-fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument, actions: &mut Vec<Action>) {
-    let selected = selected_range(doc, app.ui.script.selected_lines).map(|(first, last)| (doc.lines[first].id, doc.lines[last].id));
-    let current = current_line(doc, &app.ui.script);
-    let current_role = current.and_then(|line| line.role.as_deref()).unwrap_or("");
-    let preset_of = |role: &str| ROLE_PRESETS.iter().position(|preset| preset.eq_ignore_ascii_case(role)).map(|index| index as u64 + 1).unwrap_or(0);
-    let custom_id = ROLE_PRESETS.len() as u64 + 1;
-    let custom = !current_role.is_empty() && preset_of(current_role) == 0;
-    let shown = if custom { custom_id } else { preset_of(current_role) };
-    let mut entries = vec![Entry::new(0u64, tl!("No role").to_string()).full_key("script.role.option.0")];
-    for (index, role) in ROLE_PRESETS.iter().enumerate() {
-        entries.push(Entry::new(index as u64 + 1, role_label(role)).full_key(format!("script.role.option.{}", index + 1)));
-    }
-    if custom {
-        entries.push(Entry::new(custom_id, current_role.to_owned()).full_key(format!("script.role.option.{custom_id}")));
-    }
-    if let Some(picked) =
-        Select::new(tl!("Line role"), Bind::given(shown), &entries).placeholder(tl!("No role")).automation_key("script.role").show(ui).value().copied()
-        && picked != shown
-        && let Some((first, last)) = selected
-    {
-        let role = picked.checked_sub(1).and_then(|index| ROLE_PRESETS.get(usize::try_from(index).ok()?)).copied();
-        actions.push(Action::Command("script.setRole", json!({"item": app.ui.script.item, "line": first.0, "endLine": last.0, "role": role})));
-    }
-
-    // Link the selected Project clip to the selected line, drop project clips onto rows in the script,
-    // and show the line's linked media or missing state.
+/// Media link buttons, the selected line's linked-media status and the shooting-plan popover.
+fn media_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, current: Option<&ScriptLine>, actions: &mut Vec<Action>) {
     let selected_source = selected_link_source(app);
     let link = Button::new(tl!("Link media"))
         .tooltip(tl!("Link the selected Project clip to the selected script line"))
@@ -302,6 +284,37 @@ fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocume
         }
     });
     app.ui.script.shooting_plan_open = plan_open;
+}
+
+/// Social-media script controls: the selected lines' role selector, linked media, shooting plan,
+/// creating timeline markers and generating/inserting outputs from the script's non-empty lines.
+fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument, actions: &mut Vec<Action>) {
+    let selected = selected_range(doc, app.ui.script.selected_lines).map(|(first, last)| (doc.lines[first].id, doc.lines[last].id));
+    let current = current_line(doc, &app.ui.script);
+    let current_role = current.and_then(|line| line.role.as_deref()).unwrap_or("");
+    let preset_of = |role: &str| ROLE_PRESETS.iter().position(|preset| preset.eq_ignore_ascii_case(role)).map(|index| index as u64 + 1).unwrap_or(0);
+    let custom_id = ROLE_PRESETS.len() as u64 + 1;
+    let custom = !current_role.is_empty() && preset_of(current_role) == 0;
+    let shown = if custom { custom_id } else { preset_of(current_role) };
+    let mut entries = vec![Entry::new(0u64, tl!("No role").to_string()).full_key("script.role.option.0")];
+    for (index, role) in ROLE_PRESETS.iter().enumerate() {
+        entries.push(Entry::new(index as u64 + 1, role_label(role)).full_key(format!("script.role.option.{}", index + 1)));
+    }
+    if custom {
+        entries.push(Entry::new(custom_id, current_role.to_owned()).full_key(format!("script.role.option.{custom_id}")));
+    }
+    if let Some(picked) =
+        Select::new(tl!("Line role"), Bind::given(shown), &entries).placeholder(tl!("No role")).automation_key("script.role").show(ui).value().copied()
+        && picked != shown
+        && let Some((first, last)) = selected
+    {
+        let role = picked.checked_sub(1).and_then(|index| ROLE_PRESETS.get(usize::try_from(index).ok()?)).copied();
+        actions.push(Action::Command("script.setRole", json!({"item": app.ui.script.item, "line": first.0, "endLine": last.0, "role": role})));
+    }
+
+    // Link the selected Project clip to the selected line, drop project clips onto rows in the script,
+    // and show the line's linked media or missing state.
+    media_controls(app, ui, current, actions);
 
     // Target sequence for generated markers, captions and text clips (and multi-sequence sync).
     let mut sequences: Vec<(u64, String)> =
@@ -423,6 +436,19 @@ fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocume
         .show(ui);
     if insert.clicked() {
         actions.push(Action::Command("script.insertMedia", output_params(app, app.ui.script.item, false)));
+    }
+    let has_broll = sequence_has_linked_broll(app, app.ui.script.item);
+    let sync_media = Button::new(tl!("Sync linked media"))
+        .tooltip(if has_sequence {
+            tl!("Retime, add and remove linked B-roll clips to match the script pacing; manual edits are replaced by default")
+        } else {
+            create_hint
+        })
+        .enabled(has_sequence && has_broll)
+        .automation_key("script.syncMedia")
+        .show(ui);
+    if sync_media.clicked() {
+        actions.push(Action::Command("script.syncMedia", output_params(app, app.ui.script.item, false)));
     }
     let sync = Button::new(tl!("Sync generated"))
         .tooltip(if can_sync {

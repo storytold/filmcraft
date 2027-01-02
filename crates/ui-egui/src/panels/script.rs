@@ -605,6 +605,19 @@ fn insert_media_status(value: &Value) -> String {
     )
 }
 
+/// The status line count summary for a linked-media sync result.
+fn sync_media_status(value: &Value) -> String {
+    let count = |key: &str| value[key].as_u64().unwrap_or(0);
+    tlf!(
+        "Synced linked B-roll: {updated} updated, {added} added, {removed} removed, {skipped} skipped; {shorter} shorter than target",
+        updated = count("updated"),
+        added = count("added"),
+        removed = count("removed"),
+        skipped = count("skipped"),
+        shorter = count("shorter"),
+    )
+}
+
 fn sync_preview_status(preview: &Value, conflicts: usize) -> String {
     let count = |section: &str, key: &str| preview[section][key].as_u64().unwrap_or(0);
     let updated = count("markers", "updated") + count("captions", "updated") + count("clips", "updated");
@@ -646,10 +659,12 @@ fn sync_conflict_prompt(preview: &Value, conflicts: usize) -> StandardPrompt {
 }
 
 fn run_command_action(app: &mut FilmcraftApp, id: &str, params: Value) {
-    if let Some(value) = command(app, id, params)
-        && id == "script.insertMedia"
-    {
-        app.ui.status = insert_media_status(&value);
+    if let Some(value) = command(app, id, params) {
+        match id {
+            "script.insertMedia" => app.ui.status = insert_media_status(&value),
+            "script.syncMedia" => app.ui.status = sync_media_status(&value),
+            _ => {}
+        }
     }
 }
 

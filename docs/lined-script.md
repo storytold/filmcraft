@@ -188,6 +188,21 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   clips, items, track?, audioTrack?}`; `missing` counts unavailable sources, `skipped` unlinked
   or unsupported lines. Inserting targets the active or named sequence and leaves the open
   sequence active; **All generated sequences** disables the button (`script.insertMedia`).
+- **Sync linked B-roll:** inserted linked-media clips carry `TrackItem.script` (a `ScriptClipLink`
+  with the script item, line and a `generated` stamp of the source item and timing).
+  `script.syncMedia {item, sequence?, dryRun?, onConflict?}` retimes and moves those clips on the
+  active or named sequence after target-duration or line-order changes, updates a changed line
+  source/sourceIn/name, preserves clip IDs and effects, adds linked clips for newly linked lines on
+  the existing B-roll tracks (matching the video/audio channels already linked), removes duplicate
+  linked clips on a track, and removes linked clips whose line was deleted, unlinked or has a
+  missing source. It refuses when the sequence has no linked B-roll clips for this script.
+  `dryRun: true` previews without editing; `onConflict` (`overwrite` default, `skip`, `error`)
+  applies to hand-moved or hand-trimmed clips (`conflicts` entries have `kind: "broll"`, `reason:
+  "edited"|"untracked"`), locked tracks refuse, and overlapping retimes roll back unchanged. The
+  response is `{item, sequence, dryRun, updated, added, removed, skipped, shorter, conflicts,
+  clips, items}`. `script.deleteLine` and joining lines also remove that line's linked B-roll clips
+  in the same undo step. The toolbar's **Sync linked media** button (`script.syncMedia`) runs the
+  sync on the active or chosen target sequence when it holds linked B-roll clips.
 - **Teleprompter:** the Script toolbar's **Teleprompter** button (`script.teleprompter.open`) fills
   the Script panel with large script lines, the current line highlighted and scrolled into view.
   The target timer (`script.teleprompter.clock`) counts elapsed time against the script's target
@@ -210,6 +225,8 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   and generated clips stay separate graphics rather than linked media or B-roll. Linked media is
   planned from target durations (not measured speech), insertion overwrites the chosen B-roll
   track and never replaces generated text clips, and `syncGenerated` does not retime or replace
-  linked B-rolls; media shorter than its line target is trimmed and reported as `shorter`. The
-  teleprompter has no microphone/speech tracking, mirror mode or separate second-display window;
+  linked B-rolls; media shorter than its line target is trimmed and reported as `shorter`.
+  `syncMedia` retimes one sequence at a time (not `targets: "all"`), its toolbar button replaces
+  hand-edited timing by default, and moving B-rolls is overwrite-style rather than ripple-insert.
+  The teleprompter has no microphone/speech tracking, mirror mode or separate second-display window;
   pacing gaps come from manual line stepping or running past the target runtime.

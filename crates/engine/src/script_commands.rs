@@ -410,6 +410,7 @@ fn merge_with_previous(s: &mut Session, p: &Value) -> Result<Value> {
         // delete_line removes the old row's marks and keeps marks already on
         // the preceding row, while adjusting candle endpoints atomically.
         doc.delete_line(line);
+        remove_linked_broll_clips(project, item, line);
         Ok((previous, merged, caret))
     })?;
     Ok(json!({"line":previous.0,"text":merged,"at":caret}))
@@ -588,6 +589,7 @@ fn delete_line(s: &mut Session, p: &Value) -> Result<Value> {
         if !script_mut(project, item, cmd)?.delete_line(line) {
             return Err(bad(cmd, "line does not exist"));
         }
+        remove_linked_broll_clips(project, item, line);
         Ok(())
     })?;
     Ok(Value::Null)
@@ -968,9 +970,11 @@ struct BrollOptions {
     audio: bool,
 }
 
+#[derive(Clone)]
 struct BrollInsert {
     line: ScriptLineId,
     source: ItemId,
+    name: String,
     source_in: Tick,
     at: Tick,
     duration: Tick,
@@ -1022,7 +1026,18 @@ fn plan_broll_line(s: &Session, link: &ScriptMediaLink, row: &TimedPlan, options
     }
     let end = rate.snap_nearest(row.start + wanted);
     let duration = (end - row.start).max(rate.frame_duration());
-    BrollOutcome::Insert(BrollInsert { line: row.line, source, source_in, at: row.start, duration, want_video, want_audio, short: duration < row.duration })
+    let name = s.project.item(source).map_or_else(|| link.source_name.clone(), |item| item.name.clone());
+    BrollOutcome::Insert(BrollInsert {
+        line: row.line,
+        source,
+        name,
+        source_in,
+        at: row.start,
+        duration,
+        want_video,
+        want_audio,
+        short: duration < row.duration,
+    })
 }
 
 #[derive(Default)]
@@ -1146,6 +1161,20 @@ fn insert_media(s: &mut Session, p: &Value) -> Result<Value> {
                     audio_split: None,
                 },
             )?;
+            if !ids.is_empty() {
+                let link = link_with_stamp(item_id, plan.line, broll_stamp(plan));
+                let name = plan.name.clone();
+                s.edit("Link Script Media Clips", |project, _| {
+                    let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
+                    for id in &ids {
+                        if let Some((_, clip)) = seq.find_item_mut(*id) {
+                            clip.name = name.clone();
+                            clip.script = Some(link);
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
             let clip_ids: Vec<u64> = ids.iter().map(|clip| clip.0).collect();
             all_ids.extend(ids);
             items.push(json!({
@@ -1182,6 +1211,343 @@ fn insert_media(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(root)
 }
 
+struct MediaClipUpdate {
+    track: TrackId,
+    clip: ClipId,
+    plan: BrollInsert,
+    changed: bool,
+}
+
+#[derive(Default)]
+struct MediaSyncDecision {
+    updates: Vec<MediaClipUpdate>,
+    removes: Vec<(TrackId, ClipId)>,
+    adds: Vec<BrollInsert>,
+    conflicts: Vec<ScriptConflict>,
+    skipped: usize,
+    locked: Vec<String>,
+    shorter_lines: BTreeSet<ScriptLineId>,
+    existing_video_track: Option<TrackId>,
+    existing_audio_track: Option<TrackId>,
+}
+
+fn sequence_has_script_media(seq: &Sequence, item_id: ItemId) -> bool {
+    seq.all_tracks().any(|track| track.items.iter().any(|clip| clip.script.is_some_and(|link| link.script == item_id)))
+}
+
+fn note_locked(locked: &mut Vec<String>, name: &str) {
+    if !locked.iter().any(|entry| entry == name) {
+        locked.push(name.to_owned());
+    }
+}
+
+fn analyze_media_sync(s: &Session, item_id: ItemId, doc: &ScriptDocument, sequence: ItemId, policy: ConflictPolicy, cmd: &str) -> Result<MediaSyncDecision> {
+    let seq = s.project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
+    let rate = seq.settings.frame_rate;
+    let rows = timed_plans(doc, rate, None);
+    let (all_plans, _) = analyze_inserts(s, doc, &rows, &BrollOptions { video: true, audio: true }, None, rate, cmd);
+    let plans: BTreeMap<ScriptLineId, BrollInsert> = all_plans.iter().cloned().map(|plan| (plan.line, plan)).collect();
+    let mut d = MediaSyncDecision::default();
+    let (mut has_video, mut has_audio) = (false, false);
+    let mut seen_lines = BTreeSet::new();
+    for track in seq.all_tracks() {
+        let mut touched = false;
+        let mut seen_on_track = BTreeSet::new();
+        for clip in &track.items {
+            let Some(link) = clip.script.filter(|link| link.script == item_id) else { continue };
+            match track.kind {
+                TrackKind::Video => {
+                    has_video = true;
+                    if d.existing_video_track.is_none() {
+                        d.existing_video_track = Some(track.id);
+                    }
+                }
+                TrackKind::Audio => {
+                    has_audio = true;
+                    if d.existing_audio_track.is_none() {
+                        d.existing_audio_track = Some(track.id);
+                    }
+                }
+            }
+            if !seen_on_track.insert(link.line) {
+                d.removes.push((track.id, clip.id));
+                touched = true;
+                continue;
+            }
+            let Some(plan) = plans.get(&link.line) else {
+                d.removes.push((track.id, clip.id));
+                touched = true;
+                continue;
+            };
+            seen_lines.insert(link.line);
+            if plan.short {
+                d.shorter_lines.insert(link.line);
+            }
+            let expected = broll_stamp(plan);
+            let matches_expected = clip.item == plan.source && clip.source_in == plan.source_in && clip.start == plan.at && clip.duration == plan.duration;
+            if matches_expected {
+                if link.generated != Some(expected) {
+                    if link.generated.is_none() {
+                        // Untracked but exactly what the script plans: stamp it without counting a change.
+                    }
+                    d.updates.push(MediaClipUpdate { track: track.id, clip: clip.id, plan: plan.clone(), changed: false });
+                    touched = true;
+                }
+                continue;
+            }
+            let current_fp = broll_fingerprint(clip.item);
+            let conflict = match link.generated {
+                None => Some("untracked"),
+                Some(stamp) if stamp.fingerprint == current_fp && stamp.start == clip.start && stamp.duration == clip.duration => None,
+                Some(_) => Some("edited"),
+            };
+            if let Some(reason) = conflict {
+                d.conflicts.push(ScriptConflict { kind: "broll", id: clip.id.0, line: link.line.0, reason });
+                match policy {
+                    ConflictPolicy::Skip => d.skipped += 1,
+                    ConflictPolicy::Overwrite | ConflictPolicy::Error => {
+                        d.updates.push(MediaClipUpdate { track: track.id, clip: clip.id, plan: plan.clone(), changed: true });
+                        touched = true;
+                    }
+                }
+            } else {
+                d.updates.push(MediaClipUpdate { track: track.id, clip: clip.id, plan: plan.clone(), changed: true });
+                touched = true;
+            }
+        }
+        if touched && track.locked {
+            note_locked(&mut d.locked, &track.name);
+        }
+    }
+    // Newly linked lines join the existing B-roll tracks using the channels already present.
+    let (add_video, add_audio) = (has_video || !has_audio, has_audio);
+    for plan in &all_plans {
+        if seen_lines.contains(&plan.line) {
+            continue;
+        }
+        let (source_video, source_audio) = s.project.source_streams(plan.source);
+        let mut added = plan.clone();
+        added.want_video = add_video && source_video;
+        added.want_audio = source_audio && (add_audio || !source_video);
+        if !added.want_video && !added.want_audio {
+            continue;
+        }
+        if added.short {
+            d.shorter_lines.insert(added.line);
+        }
+        d.adds.push(added);
+    }
+    if d.adds.iter().any(|plan| plan.want_video)
+        && let Some(id) = d.existing_video_track
+        && let Some(track) = seq.video_tracks.iter().find(|track| track.id == id)
+        && track.locked
+    {
+        note_locked(&mut d.locked, &track.name);
+    }
+    if d.adds.iter().any(|plan| plan.want_audio)
+        && let Some(id) = d.existing_audio_track
+        && let Some(track) = seq.audio_tracks.iter().find(|track| track.id == id)
+        && track.locked
+    {
+        note_locked(&mut d.locked, &track.name);
+    }
+    Ok(d)
+}
+
+fn apply_media_sync(s: &mut Session, item_id: ItemId, sequence: ItemId, decision: &MediaSyncDecision, cmd: &str) -> Result<()> {
+    if decision.updates.is_empty() && decision.removes.is_empty() && decision.adds.is_empty() {
+        return Ok(());
+    }
+    let previous = s.state.active_sequence;
+    let result = s.edit_group("Sync Script B-roll", |s| {
+        if !decision.updates.is_empty() || !decision.removes.is_empty() {
+            s.edit("Retime Script B-roll Clips", |project, _| {
+                let removed: BTreeSet<ClipId> = decision.removes.iter().map(|(_, id)| *id).collect();
+                let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
+                let mut touched = BTreeSet::new();
+                for track in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks) {
+                    let before = track.items.len();
+                    track.items.retain(|clip| !removed.contains(&clip.id));
+                    if track.items.len() != before {
+                        touched.insert(track.id);
+                    }
+                }
+                for update in &decision.updates {
+                    if let Some(track) = seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).find(|track| track.id == update.track)
+                        && let Some(clip) = track.items.iter_mut().find(|clip| clip.id == update.clip)
+                    {
+                        clip.item = update.plan.source;
+                        clip.name = update.plan.name.clone();
+                        clip.source_in = update.plan.source_in;
+                        clip.start = update.plan.at;
+                        clip.duration = update.plan.duration;
+                        clip.script = Some(link_with_stamp(item_id, update.plan.line, broll_stamp(&update.plan)));
+                        touched.insert(track.id);
+                    }
+                }
+                for track_id in touched {
+                    if let Some(track) = seq.all_tracks_mut().find(|track| track.id == track_id) {
+                        track.sort();
+                        track.check().map_err(|error| bad(cmd, error))?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        if decision.adds.is_empty() {
+            return Ok(());
+        }
+        let need_video = decision.adds.iter().any(|plan| plan.want_video);
+        let need_audio = decision.adds.iter().any(|plan| plan.want_audio);
+        let video_plan = if need_video {
+            Some(match decision.existing_video_track {
+                Some(id) => TrackPlan::Use(id),
+                None => TrackPlan::Create("B-roll"),
+            })
+        } else {
+            None
+        };
+        let audio_plan = if need_audio {
+            Some(match decision.existing_audio_track {
+                Some(id) => TrackPlan::Use(id),
+                None => TrackPlan::Create("B-roll Audio"),
+            })
+        } else {
+            None
+        };
+        s.state.active_sequence = Some(sequence);
+        let video_track = match &video_plan {
+            Some(plan) => Some(ensure_media_track(s, sequence, plan, true, cmd)?),
+            None => None,
+        };
+        let audio_track = match &audio_plan {
+            Some(plan) => Some(ensure_media_track(s, sequence, plan, false, cmd)?),
+            None => None,
+        };
+        for plan in &decision.adds {
+            let end = Tick(plan.at.0.saturating_add(plan.duration.0));
+            let seq = s.project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
+            for (wanted, track_id) in [(plan.want_video, video_track), (plan.want_audio, audio_track)] {
+                if let (true, Some(track_id)) = (wanted, track_id)
+                    && let Some(track) = seq.all_tracks().find(|track| track.id == track_id)
+                    && track.items.iter().any(|clip| clip.start < end && clip.end() > plan.at)
+                {
+                    return Err(bad(cmd, format!("linked B-roll would overlap another clip on track {}", track.name)));
+                }
+            }
+            let ids = place_item(
+                s,
+                ItemPlacement {
+                    item: plan.source,
+                    range: TimeRange::new(plan.source_in, plan.duration),
+                    at: plan.at,
+                    vdest: if plan.want_video { video_track } else { None },
+                    adest: if plan.want_audio { audio_track } else { None },
+                    insert: false,
+                    label: "Sync Script B-roll",
+                    audio_split: None,
+                },
+            )?;
+            if !ids.is_empty() {
+                let link = link_with_stamp(item_id, plan.line, broll_stamp(plan));
+                let name = plan.name.clone();
+                s.edit("Link Script Media Clips", |project, _| {
+                    let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
+                    for id in &ids {
+                        if let Some((_, clip)) = seq.find_item_mut(*id) {
+                            clip.name = name.clone();
+                            clip.script = Some(link);
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(())
+    });
+    s.state.active_sequence = previous;
+    result
+}
+
+fn sync_media(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.syncMedia";
+    let item_id = item(p, cmd)?;
+    let doc = script(&s.project, item_id, cmd)?.clone();
+    let sequence = sequence_param(s, p, cmd)?;
+    let policy = ConflictPolicy::parse(p, cmd)?;
+    let dry_run = bool_param(p, "dryRun", false, cmd)?;
+    let seq = s.project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
+    if !sequence_has_script_media(seq, item_id) {
+        return Err(bad(cmd, "the sequence has no linked B-roll clips for this script; insert linked media first"));
+    }
+    let decision = analyze_media_sync(s, item_id, &doc, sequence, policy, cmd)?;
+    if !dry_run {
+        if let Some(name) = decision.locked.first() {
+            return Err(bad(cmd, format!("track {name} is locked; unlock it before syncing")));
+        }
+        if policy == ConflictPolicy::Error && !decision.conflicts.is_empty() {
+            return Err(bad(
+                cmd,
+                format!(
+                    "{} linked B-roll clip(s) have manual edits or no change stamp; pass `onConflict`: `overwrite` to replace them or `skip` to keep them",
+                    decision.conflicts.len()
+                ),
+            ));
+        }
+        apply_media_sync(s, item_id, sequence, &decision, cmd)?;
+    }
+    let seq = s.project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
+    let clips: Vec<u64> =
+        seq.all_tracks().flat_map(|track| &track.items).filter(|clip| clip.script.is_some_and(|link| link.script == item_id)).map(|clip| clip.id.0).collect();
+    let updated = decision.updates.iter().filter(|update| update.changed).count();
+    let mut items = Vec::new();
+    for update in decision.updates.iter().filter(|update| update.changed) {
+        items.push(json!({
+            "line": update.plan.line.0,
+            "source": update.plan.source.0,
+            "clip": update.clip.0,
+            "start": update.plan.at.0,
+            "duration": update.plan.duration.0,
+            "short": update.plan.short,
+            "action": "updated",
+        }));
+    }
+    for plan in &decision.adds {
+        items.push(json!({
+            "line": plan.line.0,
+            "source": plan.source.0,
+            "start": plan.at.0,
+            "duration": plan.duration.0,
+            "short": plan.short,
+            "action": "added",
+        }));
+    }
+    Ok(json!({
+        "item": item_id.0,
+        "sequence": sequence.0,
+        "dryRun": dry_run,
+        "updated": updated,
+        "added": decision.adds.len(),
+        "removed": decision.removes.len(),
+        "skipped": decision.skipped,
+        "shorter": decision.shorter_lines.len(),
+        "conflicts": decision.conflicts,
+        "clips": clips,
+        "items": items,
+    }))
+}
+
+fn remove_linked_broll_clips(project: &mut Project, item_id: ItemId, line: ScriptLineId) {
+    let sequences: Vec<ItemId> = project.sequences().map(|item| item.id).collect();
+    for sequence in sequences {
+        if let Some(seq) = project.sequence_mut(sequence) {
+            for track in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks) {
+                track.items.retain(|clip| clip.script.is_none_or(|link| link.script != item_id || link.line != line));
+            }
+        }
+    }
+}
+
 fn marker_snippet(text: &str) -> String {
     let trimmed = text.trim();
     let mut chars = trimmed.chars();
@@ -1206,6 +1572,15 @@ fn script_text_fingerprint(parts: &[&str]) -> u64 {
 
 fn clip_fingerprint(name: &str, text: &str) -> u64 {
     script_text_fingerprint(&[name, text])
+}
+
+/// Fingerprint of a B-roll clip's source item; timing is kept in the stamp's start and duration.
+fn broll_fingerprint(source: ItemId) -> u64 {
+    script_text_fingerprint(&[&source.0.to_string()])
+}
+
+fn broll_stamp(plan: &BrollInsert) -> ScriptOutputStamp {
+    output_stamp(broll_fingerprint(plan.source), plan.at, plan.duration)
 }
 
 fn output_stamp(fingerprint: u64, start: Tick, duration: Tick) -> ScriptOutputStamp {
@@ -2899,6 +3274,13 @@ pub fn commands() -> Vec<CommandSpec> {
         ),
         spec("script.createClips", "Create Text Clips From Script", r#"{"item":id,"sequence":id?,"secondsPerLine":f|null?}"#, create_clips, true),
         spec(
+            "script.syncMedia",
+            "Sync Linked Script Media",
+            r#"{"item":id,"sequence":id?,"dryRun":bool?,"onConflict":"overwrite"|"skip"|"error"?}"#,
+            sync_media,
+            true,
+        ),
+        spec(
             "script.syncGenerated",
             "Sync Generated Script Outputs",
             r#"{"item":id,"sequence":id?,"targets":"active"|"all"?,"dryRun":bool?,"onConflict":"overwrite"|"skip"|"error"?}"#,
@@ -4430,7 +4812,145 @@ mod tests {
         let track = q.audio_tracks.iter().find(|track| track.name == "B-roll Audio").expect("B-roll audio track");
         assert_eq!(track.items.len(), 1);
         assert_eq!((track.items[0].start.0, track.items[0].duration.0), (0, 5 * TICKS_PER_SECOND));
+        assert_eq!(track.items[0].script.unwrap().line, ScriptLineId(line), "audio-only inserted clips are linked to their script line");
         assert!(q.audio_tracks.iter().all(|track| track.items.is_empty() || track.name == "B-roll Audio"));
+    }
+
+    fn linked_broll_session() -> (Session, u64, Vec<u64>, u64, ItemId) {
+        let mut s = Session::default();
+        let clip = source(&mut s, "B-roll clip", 10);
+        let script = s.execute("script.importText", json!({"name":"B-roll Sync","text":"[Hook] One\n- Two\n[CTA] Three","format":"markdown"})).unwrap()["item"]
+            .as_u64()
+            .unwrap();
+        let lines: Vec<u64> = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        let seq = s.execute("file.newSequence", json!({"name":"Cut","width":64,"height":36,"fps":24})).unwrap()["sequence"].as_u64().unwrap();
+        s.execute("script.linkMedia", json!({"item":script,"line":lines[0],"source":clip.0})).unwrap();
+        s.execute("script.linkMedia", json!({"item":script,"line":lines[1],"source":clip.0})).unwrap();
+        let inserted = s.execute("script.insertMedia", json!({"item":script})).unwrap();
+        assert_eq!(inserted["inserted"].as_u64(), Some(2));
+        (s, script, lines, seq, clip)
+    }
+
+    fn broll_track(s: &Session, seq: u64) -> filmcraft_project::Track {
+        s.project.sequence(ItemId(seq)).unwrap().video_tracks.iter().find(|track| track.name == "B-roll").unwrap().clone()
+    }
+
+    #[test]
+    fn script_insert_media_links_clips_and_sync_media_retimes_them() {
+        let (mut s, script, lines, seq, _) = linked_broll_session();
+        let track = broll_track(&s, seq);
+        let clip_ids: Vec<u64> = track.items.iter().map(|clip| clip.id.0).collect();
+        assert_eq!(track.items[0].script.unwrap().script, ItemId(script));
+        assert_eq!(track.items[0].script.unwrap().line, ScriptLineId(lines[0]));
+        assert_eq!(track.items[1].script.unwrap().line, ScriptLineId(lines[1]));
+        assert!(track.items[0].script.unwrap().generated.is_some(), "inserted B-roll clips carry a timing/source stamp");
+
+        // Changing a line target duration moves the following line and retimes both clips; dryRun previews without editing.
+        s.execute("script.setLineDuration", json!({"item":script,"line":lines[0],"seconds":2.0})).unwrap();
+        let before = s.project.clone();
+        let preview = s.execute("script.syncMedia", json!({"item":script,"dryRun":true})).unwrap();
+        assert_eq!((preview["updated"].as_u64(), preview["added"].as_u64(), preview["removed"].as_u64()), (Some(2), Some(0), Some(0)), "{preview}");
+        assert_eq!(preview["conflicts"].as_array().unwrap().len(), 0);
+        assert_eq!(s.project.as_ref(), before.as_ref(), "dryRun changes nothing");
+        let steps = s.history.undo.len();
+        let retimed = s.execute("script.syncMedia", json!({"item":script})).unwrap();
+        assert_eq!((retimed["updated"].as_u64(), retimed["added"].as_u64(), retimed["removed"].as_u64()), (Some(2), Some(0), Some(0)), "{retimed}");
+        assert_eq!(s.history.undo.len(), steps + 1, "one undo step retimes all linked B-roll clips");
+        let track = broll_track(&s, seq);
+        assert_eq!(track.items.iter().map(|clip| clip.id.0).collect::<Vec<_>>(), clip_ids, "clips keep their IDs");
+        assert_eq!((track.items[0].start.0, track.items[0].duration.0), (0, 2 * TICKS_PER_SECOND));
+        assert_eq!((track.items[1].start.0, track.items[1].duration.0), (2 * TICKS_PER_SECOND, 5 * TICKS_PER_SECOND));
+
+        // Saved projects keep the B-roll link on the track item.
+        let reopened = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap();
+        let saved = reopened.project.sequence(ItemId(seq)).unwrap().video_tracks.iter().find(|track| track.name == "B-roll").unwrap();
+        assert!(saved.items.iter().any(|clip| clip.script.is_some_and(|link| link.script == ItemId(script) && link.line == ScriptLineId(lines[1]))));
+    }
+
+    #[test]
+    fn script_sync_media_adds_new_lines_removes_unlinked_lines_and_refuses_locked_tracks() {
+        let (mut s, script, lines, seq, clip) = linked_broll_session();
+        let original_ids: Vec<u64> = broll_track(&s, seq).items.iter().map(|clip| clip.id.0).collect();
+        // Linking another line then syncing adds its missing B-roll on the existing B-roll track.
+        s.execute("script.linkMedia", json!({"item":script,"line":lines[2],"source":clip.0})).unwrap();
+        let added = s.execute("script.syncMedia", json!({"item":script})).unwrap();
+        assert_eq!((added["updated"].as_u64(), added["added"].as_u64(), added["removed"].as_u64()), (Some(0), Some(1), Some(0)), "{added}");
+        let track = broll_track(&s, seq);
+        assert_eq!(track.items.len(), 3);
+        assert_eq!(track.items[2].script.unwrap().line, ScriptLineId(lines[2]));
+        assert_eq!((track.items[2].start.0, track.items[2].duration.0), (10 * TICKS_PER_SECOND, 5 * TICKS_PER_SECOND));
+        // Unlinking a line removes its linked B-roll clip on the next sync.
+        s.execute("script.unlinkMedia", json!({"item":script,"line":lines[1]})).unwrap();
+        let removed = s.execute("script.syncMedia", json!({"item":script})).unwrap();
+        assert_eq!(removed["removed"].as_u64(), Some(1), "{removed}");
+        let track = broll_track(&s, seq);
+        assert_eq!(track.items.len(), 2);
+        assert!(track.items.iter().all(|clip| clip.id.0 != original_ids[1]), "the unlinked line's clip is removed");
+        assert!(track.items.iter().any(|clip| clip.id.0 == original_ids[0]));
+        // Locked B-roll tracks refuse syncing without changing anything.
+        Arc::make_mut(&mut s.project).sequence_mut(ItemId(seq)).unwrap().video_tracks.iter_mut().find(|track| track.name == "B-roll").unwrap().locked = true;
+        s.execute("script.setLineDuration", json!({"item":script,"line":lines[0],"seconds":2.0})).unwrap();
+        let before = s.project.clone();
+        let err = s.execute("script.syncMedia", json!({"item":script})).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+        assert_eq!(s.project.as_ref(), before.as_ref());
+    }
+
+    #[test]
+    fn script_sync_media_reports_hand_edits_and_obeys_conflict_policy() {
+        let (mut s, script, lines, seq, _) = linked_broll_session();
+        let clip_ids: Vec<u64> = broll_track(&s, seq).items.iter().map(|clip| clip.id.0).collect();
+        {
+            let track = Arc::make_mut(&mut s.project).sequence_mut(ItemId(seq)).unwrap().video_tracks.iter_mut().find(|track| track.name == "B-roll").unwrap();
+            track.items[1].start = Tick(7 * TICKS_PER_SECOND);
+        }
+        s.execute("script.setLineDuration", json!({"item":script,"line":lines[0],"seconds":2.0})).unwrap();
+        let before = s.project.clone();
+        let err = s.execute("script.syncMedia", json!({"item":script,"onConflict":"error"})).unwrap_err();
+        assert!(err.to_string().contains("onConflict"), "{err}");
+        assert_eq!(s.project.as_ref(), before.as_ref());
+        let kept = s.execute("script.syncMedia", json!({"item":script,"onConflict":"skip"})).unwrap();
+        assert_eq!((kept["updated"].as_u64(), kept["skipped"].as_u64()), (Some(1), Some(1)), "{kept}");
+        assert_eq!(kept["conflicts"].as_array().unwrap().len(), 1);
+        assert_eq!(kept["conflicts"][0]["kind"], "broll");
+        assert_eq!(kept["conflicts"][0]["id"], json!(clip_ids[1]));
+        assert_eq!(kept["conflicts"][0]["reason"], "edited");
+        let track = broll_track(&s, seq);
+        assert_eq!((track.items[0].start.0, track.items[0].duration.0), (0, 2 * TICKS_PER_SECOND));
+        assert_eq!((track.items[1].start.0, track.items[1].id.0), (7 * TICKS_PER_SECOND, clip_ids[1]), "skip keeps the hand-moved clip");
+        let overwritten = s.execute("script.syncMedia", json!({"item":script,"onConflict":"overwrite"})).unwrap();
+        assert_eq!((overwritten["updated"].as_u64(), overwritten["skipped"].as_u64()), (Some(1), Some(0)), "{overwritten}");
+        assert_eq!(overwritten["conflicts"].as_array().unwrap().len(), 1, "the conflict stays reported even when overwritten");
+        let track = broll_track(&s, seq);
+        assert_eq!((track.items[1].start.0, track.items[1].duration.0, track.items[1].id.0), (2 * TICKS_PER_SECOND, 5 * TICKS_PER_SECOND, clip_ids[1]));
+    }
+
+    #[test]
+    fn script_delete_line_removes_its_linked_b_roll_in_the_same_undo() {
+        let mut s = Session::default();
+        let clip = source(&mut s, "B-roll clip", 12);
+        let script =
+            s.execute("script.importText", json!({"name":"Cleanup","text":"[Hook] One\n- Two","format":"markdown"})).unwrap()["item"].as_u64().unwrap();
+        let lines: Vec<u64> = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        let seq = s.execute("file.newSequence", json!({"name":"Cut","width":64,"height":36,"fps":24})).unwrap()["sequence"].as_u64().unwrap();
+        s.execute("script.linkMedia", json!({"item":script,"line":lines[1],"source":clip.0})).unwrap();
+        s.execute("script.insertMedia", json!({"item":script})).unwrap();
+        assert_eq!(s.project.sequence(ItemId(seq)).unwrap().video_tracks.iter().find(|track| track.name == "B-roll").unwrap().items.len(), 1);
+        let steps = s.history.undo.len();
+        s.execute("script.deleteLine", json!({"item":script,"line":lines[1]})).unwrap();
+        assert_eq!(s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines.len(), 1);
+        assert!(s.project.sequence(ItemId(seq)).unwrap().video_tracks.iter().find(|track| track.name == "B-roll").unwrap().items.is_empty());
+        assert_eq!(s.history.undo.len(), steps + 1, "deleting the line and its B-roll is one undo step");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines.len(), 2);
+        assert_eq!(s.project.sequence(ItemId(seq)).unwrap().video_tracks.iter().find(|track| track.name == "B-roll").unwrap().items.len(), 1);
+
+        // A sequence without linked B-roll clips refuses sync with a clear message.
+        let empty = s.execute("file.newSequence", json!({"name":"Empty","width":64,"height":36,"fps":24})).unwrap()["sequence"].as_u64().unwrap();
+        let before = s.project.clone();
+        let err = s.execute("script.syncMedia", json!({"item":script,"sequence":empty})).unwrap_err();
+        assert!(err.to_string().contains("no linked B-roll"), "{err}");
+        assert_eq!(s.project.as_ref(), before.as_ref());
     }
 
     #[test]
