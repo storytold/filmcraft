@@ -317,7 +317,7 @@ pub fn pointer_drag_by<D: Drive>(d: &mut D, at: egui::Pos2, dx: f32, dy: f32, st
 pub fn pointer_drag_path<D: Drive>(d: &mut D, at: egui::Pos2, path: &[f32], rest: usize, escape: bool) {
     let push = |d: &mut D, e: egui::Event| d.parts().0.input_mut().events.push(e);
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-    let mut system = SystemPointer { pos: at, locked: false };
+    let mut system = SystemPointer::at(at);
     push(d, egui::Event::PointerMoved(at));
     system.frame(d);
     push(d, button(at, true));
@@ -344,15 +344,20 @@ pub fn pointer_drag_path<D: Drive>(d: &mut D, at: egui::Pos2, path: &[f32], rest
     }
 }
 
-/// The system pointer of [`pointer_drag_path`]: where the system shows it, and whether a hold locked it.
-struct SystemPointer {
-    pos: egui::Pos2,
+/// The system pointer of [`pointer_drag_path`]: where the system shows it, and whether a hold locked it. A test that
+/// checks something between the moves of a scrub drives it itself.
+pub struct SystemPointer {
+    pub pos: egui::Pos2,
     locked: bool,
 }
 
 impl SystemPointer {
+    pub fn at(pos: egui::Pos2) -> Self {
+        Self { pos, locked: false }
+    }
+
     /// The hand moves the mouse by `by`: a free pointer moves there, a locked one stays and reports the raw motion.
-    fn hand<D: Drive>(&mut self, d: &mut D, by: egui::Vec2) {
+    pub fn hand<D: Drive>(&mut self, d: &mut D, by: egui::Vec2) {
         let h = d.parts().0;
         if self.locked {
             let zoom = h.ctx.zoom_factor();
@@ -365,7 +370,7 @@ impl SystemPointer {
 
     /// Runs a frame and obeys its pointer commands: a grab locks or frees the pointer, and a `CursorPosition` moves it,
     /// reported as a move in the next frame's input.
-    fn frame<D: Drive>(&mut self, d: &mut D) {
+    pub fn frame<D: Drive>(&mut self, d: &mut D) {
         d.frames(1);
         let h = d.parts().0;
         let commands: Vec<egui::ViewportCommand> = h.output().viewport_output.values().flat_map(|viewport| viewport.commands.iter().cloned()).collect();

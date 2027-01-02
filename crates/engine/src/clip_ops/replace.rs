@@ -116,7 +116,7 @@ fn short_clips(s: &Session, clips: &[u64]) -> Vec<Value> {
             }
             // media ticks past the end, as sequence ticks of this clip
             let length = it.duration.0.max(0);
-            let ticks = ((over as f64 / it.speed.abs().max(1e-9)).round().min(length as f64) as i64).min(length);
+            let ticks = (it.timeline_span(media_end, it.source_out()).round().min(length as f64) as i64).min(length);
             let frames = ticks.saturating_add(frame - 1) / frame;
             (frames > 0).then(|| json!({"clip": c, "shortByFrames": frames}))
         })

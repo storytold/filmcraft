@@ -26,6 +26,7 @@ pub mod mixer;
 pub mod multicam;
 pub mod narration;
 pub mod script;
+pub mod time_remap;
 pub mod transcript;
 pub mod vtransition;
 
@@ -50,6 +51,7 @@ pub use script::{
     ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake,
     ScriptTakeId,
 };
+pub use time_remap::TimeMap;
 pub use transcript::{Speaker, Transcript, Word};
 
 macro_rules! id_type {
@@ -81,7 +83,7 @@ pub use sequence::{
 pub use settings::{IngestAction, IngestSettings, ProjectSettings, ScratchDisks};
 pub use source::{resolve_auto_points, resolve_frame_auto_points};
 pub use track::{
-    AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
+    AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, SourceClock, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
 };
 pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, ScriptTabsView, SequenceView};
 id_type!(ItemId);
@@ -366,7 +368,7 @@ impl Project {
             return Some(clip.range());
         }
         // source time past the contents, as timeline time
-        let len = Tick(((past.0 as f64 / speed).round() as i64).clamp(0, clip.duration.0.max(0)));
+        let len = Tick((clip.timeline_span(contents, clip.source_out()).round() as i64).clamp(0, clip.duration.0.max(0)));
         if len <= Tick::ZERO {
             return None;
         }
@@ -547,6 +549,7 @@ impl Project {
             time_interpolation: TimeInterpolation::default(),
             maintain_pitch: false,
             hold_filters: false,
+            follows_remap: false,
             field_options: None,
             source_channels,
             audio_stream: 0,

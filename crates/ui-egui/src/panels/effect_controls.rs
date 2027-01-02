@@ -40,6 +40,9 @@ pub(crate) fn list_width(requested: f32, width: f32) -> f32 {
 
 /// Timeline time at which the clip shows media time `m` (where a keyframe sits in the sequence).
 pub(crate) fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
+    if it.is_remapped() {
+        return it.timeline_time_of(m);
+    }
     let offset = if it.reverse { it.source_out() - m - Tick(1) } else { m - it.source_in };
     it.start + Tick((offset.0 as f64 / it.speed.abs().max(1e-6)).round() as i64)
 }
@@ -68,6 +71,46 @@ mod timeline_time_tests {
     }
 }
 
+/// Where the playhead goes to stand on `it`'s keyframe at media time `key`. A remapped clip's keyframes sit between
+/// frames, and the playhead snaps to frames: it goes to the nearest one, within half a frame of the keyframe, so it is
+/// on it ([`TrackItem::keyframe_near`]).
+pub(crate) fn playhead_at_key(app: &FilmcraftApp, it: &TrackItem, key: Tick) -> Tick {
+    let at = timeline_time_of(it, key);
+    if !it.is_remapped() {
+        return at;
+    }
+    let snapped = app.session.sequence_rate().snap_nearest(at);
+    if it.range().contains(snapped) { snapped } else { at }
+}
+
+/// The media time of the keyframe of `param` the playhead is on at media time `mt`, else `mt` itself.
+pub(crate) fn key_or_now(app: &FilmcraftApp, it: &TrackItem, param: &filmcraft_project::Param, mt: Tick) -> Tick {
+    app.session.keyframe_at_playhead(it, param, mt).unwrap_or(mt)
+}
+
+/// `playhead.set` for `clip`'s keyframe at media time `key` ([`playhead_at_key`]), which is then the one the playhead
+/// is on, even where others share its frame ([`filmcraft_engine::Session::keyframe_at_playhead`]).
+pub(crate) fn go_to_key(app: &FilmcraftApp, it: &TrackItem, key: Tick) -> serde_json::Value {
+    json!({"time": playhead_at_key(app, it, key).0, "clip": it.id.0, "mediaTime": key.0})
+}
+
+/// Whether the panel leaves effect `e` of clip `it` on a `kind` track out: a sound's copy of its picture's Time Remapping
+/// follows the picture's and is edited there (moved by the media the sound plays ahead of the picture, see
+/// [`filmcraft_project::time_remap::shifted`]). A sound unlinked from that picture keeps the curve as its own, and one
+/// given another curve has its own too, linked again or not.
+pub(crate) fn follows_picture(app: &FilmcraftApp, it: &TrackItem, kind: TrackKind, e: &EffectInstance) -> bool {
+    let Some(link) = it.link.filter(|_| kind == TrackKind::Audio && e.effect == "time_remap") else { return false };
+    app.session.active_sequence().is_some_and(|q| {
+        q.video_tracks.iter().flat_map(|t| &t.items).any(|p| {
+            p.link == Some(link)
+                && p.item == it.item
+                && p.is_remapped()
+                && p.remaps_audio()
+                && p.effect("time_remap").is_some_and(|pe| filmcraft_project::time_remap::same_curve(e, pe))
+        })
+    })
+}
+
 /// The clip's media time the panel shows its values at: the playhead's, held on the clip's frames
 /// at the sequence rate `rate`, the same time the edit commands key on.
 pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick, rate: FrameRate) -> Tick {
@@ -84,9 +127,9 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     let mut has_inactive_keys = false;
     let ph = app.session.playhead();
     let rate = app.session.sequence_rate();
-    for (clip, it, _) in selected_clips(app) {
+    for (clip, it, kind) in selected_clips(app) {
         let mt = effect_time_now(&it, ph, rate);
-        for (effect, e) in it.effects.iter().enumerate() {
+        for (effect, e) in it.effects.iter().enumerate().filter(|(_, e)| !follows_picture(app, &it, kind, e)) {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
             for (param, p) in &e.params {
                 if p.keyframes.is_empty() {
@@ -118,13 +161,13 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
     selected_targets(app, false).0
 }
 
-/// A copy of the shown clip with the controls old gradients lack. Show the new controls on old
-/// gradients without rewriting the saved clip. The first edit stores the parameter through
-/// effects.setParam or toggleAnimation.
+/// A copy of the shown clip with the controls old gradients and Time Remapping (Remap Audio) lack.
+/// Show the new controls on them without rewriting the saved clip. The first edit stores the
+/// parameter through effects.setParam or toggleAnimation.
 fn shown_clip(it: &TrackItem) -> TrackItem {
     let mut selected = it.clone();
     for e in &mut selected.effects {
-        if e.effect == "vr_color_gradients"
+        if matches!(e.effect.as_str(), "vr_color_gradients" | "time_remap")
             && let Some(def) = e.def()
         {
             for pd in &def.params {
@@ -326,9 +369,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     }];
     let mut builds = Vec::new();
     let rate = app.session.sequence_rate();
-    for (clip, item, _) in clips {
+    for (clip, item, kind) in clips {
         let mut build = rows::RowsBuild::default();
-        rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead, rate));
+        rows::effect_rows(app, &mut build, *clip, item, *kind, effect_time_now(item, playhead, rate));
         builds.push(build);
     }
     fn with_keys<'a>(row: &PropertyRowInfo<'static>, marks: &'a [craft::timeline::ui::KeyframeMark]) -> PropertyRowInfo<'a> {
@@ -484,7 +527,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = p.value_at(effect_time_now(item, playhead, rate));
+                                        let value = p.value_at(key_or_now(app, item, p, effect_time_now(item, playhead, rate)));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {

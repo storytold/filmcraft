@@ -525,6 +525,7 @@ impl Builder {
             time_interpolation: Default::default(),
             maintain_pitch: false,
             hold_filters: false,
+            follows_remap: false,
             field_options: None,
             source_channels: Vec::new(),
             audio_stream: 0,
