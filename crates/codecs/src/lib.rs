@@ -32,6 +32,7 @@ pub mod mp4;
 pub mod mpeg;
 pub mod mxf;
 pub mod ogg;
+mod parameter_sets;
 mod stream_color;
 pub mod video;
 mod webm_alpha;
@@ -251,6 +252,8 @@ mod audio_timing_tests;
 mod avi_tests;
 #[cfg(test)]
 mod mjpeg_tests;
+#[cfg(test)]
+mod parameter_sets_tests;
 #[cfg(test)]
 mod rounded_pts_tests;
 #[cfg(test)]

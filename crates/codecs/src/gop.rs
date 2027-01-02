@@ -120,6 +120,11 @@ pub trait VideoSamples: Sync {
     /// The sample presented at `t` (track units), if any.
     fn sample_at(&self, t: i64) -> Option<usize>;
     fn read(&self, i: usize) -> crate::Result<Vec<u8>>;
+    /// Sample `i` as the first one a new or reset decoder gets, with what the stream said only
+    /// earlier and decoding from here needs (parameter sets in front of an earlier picture).
+    fn read_start(&self, i: usize) -> crate::Result<Vec<u8>> {
+        self.read(i)
+    }
     /// Bytes sample `i` holds, from the index and without reading it. Implementations that know
     /// it should say so: the random-access search checks a candidate against its byte budget
     /// before [`read`](VideoSamples::read) allocates it. `None`: not known (read, then count).
@@ -1126,7 +1131,8 @@ impl GopCache {
                 return Err(CodecError::Cancelled);
             }
             let k = st.next;
-            let data = s.read(k)?;
+            // at `start` the decoder has had nothing since its reset
+            let data = if k == st.start { s.read_start(k)? } else { s.read(k)? };
             if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) {
                 st.next += 1;
                 if st.skipped.len() == SKIP_HISTORY {
@@ -1209,7 +1215,7 @@ impl GopCache {
         let mut found = false;
         while *next < limit {
             let k = *next;
-            let data = s.read(k)?;
+            let data = if !continuing && k == key { s.read_start(k)? } else { s.read(k)? };
             let pics = timed(|| d.decode(&data, s.pts(k)))?;
             count_frames(&pics);
             *next += 1;
