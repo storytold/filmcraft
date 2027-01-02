@@ -2503,19 +2503,6 @@ fn social_media_script_links_b_roll_media_plan_and_inserts_on_the_toolbar() {
     assert_eq!(driver.element("script.unlinkMedia")["enabled"], true);
     assert_eq!(driver.element("script.syncMedia")["enabled"], false, "syncing needs linked B-roll clips on the sequence");
 
-    // The shooting plan popover shows cumulative timing and the linked media of each row.
-    driver.ok("ui.click", json!({"id":"script.shootingPlan.open"}));
-    driver.frames(4);
-    let summary = driver.element("script.shootingPlan.summary")["label"].as_str().unwrap_or("").to_owned();
-    assert!(summary.contains("3") && summary.contains("B-roll") && summary.contains("1"), "{summary}");
-    let linked_row = driver.element(&format!("script.shootingPlan.line.{}", lines[1]));
-    let linked_label = linked_row["label"].as_str().unwrap_or("").to_owned();
-    assert!(linked_label.contains("B-roll: Show B-roll") && linked_label.contains(&source_name), "{linked_label}");
-    let unlinked_label = driver.element(&format!("script.shootingPlan.line.{}", lines[0]))["label"].as_str().unwrap_or("").to_owned();
-    assert!(unlinked_label.contains("Hook: Intro") && !unlinked_label.contains(&source_name), "{unlinked_label}");
-    driver.ok("ui.click", json!({"id":"script.shootingPlan.open"}));
-    driver.frames(2);
-
     // Insert the linked B-roll on a B-roll track on the active sequence in one undo step.
     assert_eq!(driver.element("script.insertMedia")["enabled"], true);
     driver.ok("ui.click", json!({"id":"script.insertMedia"}));
@@ -2553,6 +2540,51 @@ fn social_media_script_links_b_roll_media_plan_and_inserts_on_the_toolbar() {
     let sequence = driver.harness.state().session.active_sequence().cloned().expect("active sequence");
     assert!(sequence.video_tracks.iter().find(|track| track.name == "B-roll").unwrap().items.is_empty(), "sync removes B-roll of an unlinked line");
     assert_eq!(driver.element("script.syncMedia")["enabled"], false);
+}
+
+#[test]
+fn social_media_script_shooting_plan_popover_marks_shot_and_copies_plan() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let source = driver.harness.state().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).expect("demo media").id.0;
+    let source_name = driver.harness.state().session.project.item(filmcraft_project::ItemId(source)).unwrap().name.clone();
+    let script = driver.exec("script.importText", json!({"name":"B-roll Plan","text":"[Hook] Intro\n- Show B-roll\n[CTA] End","format":"markdown"}))["item"]
+        .as_u64()
+        .unwrap();
+    let lines: Vec<_> = driver.exec("script.inspect", json!({"item":script}))["document"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["id"].as_u64().unwrap())
+        .collect();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.exec("script.linkMedia", json!({"item":script,"line":lines[1],"source":source}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.shootingPlan.open"}));
+    driver.frames(5);
+    let summary = driver.element("script.shootingPlan.summary")["label"].as_str().unwrap_or("").to_owned();
+    assert!(summary.contains("3") && summary.contains("B-roll") && summary.contains("0/3"), "{summary}");
+    let linked_label = driver.element(&format!("script.shootingPlan.line.{}", lines[1]))["label"].as_str().unwrap_or("").to_owned();
+    assert!(linked_label.contains("B-roll: Show B-roll") && linked_label.contains(&source_name) && linked_label.contains("5.0 s"), "{linked_label}");
+    let unlinked_label = driver.element(&format!("script.shootingPlan.line.{}", lines[0]))["label"].as_str().unwrap_or("").to_owned();
+    assert!(unlinked_label.contains("Hook: Intro") && unlinked_label.contains("5.0 s") && !unlinked_label.contains(&source_name), "{unlinked_label}");
+    assert!(driver.harness.query_all_by_label(&source_name).next().is_some(), "the linked plan row shows a media thumbnail");
+
+    // Check the line's Shot box and copy the plan text; copy closes the plan popover.
+    let shot_id = format!("script.shootingPlan.shot.{}", lines[1]);
+    let _ = driver.rect(&shot_id);
+    driver.ok("ui.click", json!({"id": shot_id}));
+    driver.frames(5);
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    assert_eq!(doc["document"]["lines"][1]["shot"], true, "the Shot checkbox marks the script line");
+    let summary = driver.element("script.shootingPlan.summary")["label"].as_str().unwrap_or("").to_owned();
+    assert!(summary.contains("1/3"), "the plan summary counts shot lines: {summary}");
+    let status_before_copy = driver.harness.state().ui.status.clone();
+    let _ = driver.rect("script.shootingPlan.copy");
+    driver.ok("ui.click", json!({"id":"script.shootingPlan.copy"}));
+    driver.frames(4);
+    assert_ne!(driver.harness.state().ui.status, status_before_copy, "copying the plan updates the status");
+    assert!(!driver.harness.state().ui.status.is_empty());
 }
 
 #[test]

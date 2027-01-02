@@ -676,6 +676,20 @@ fn script_generated_stamps_and_marker_links_stay_backward_compatible() {
 }
 
 #[test]
+fn script_line_shot_flag_defaults_false_and_is_omitted_when_false() {
+    let old: ScriptLine = serde_json::from_value(serde_json::json!({"id": 1, "text": "Old"})).unwrap();
+    assert!(!old.shot, "scripts saved before shot flags read as not shot");
+    let mut doc = ScriptDocument::from_markdown("[Hook] One").unwrap();
+    doc.lines[0].shot = true;
+    let marked = serde_json::to_value(&doc.lines[0]).unwrap();
+    assert_eq!(marked["shot"], true);
+    let round: ScriptLine = serde_json::from_value(marked).unwrap();
+    assert!(round.shot);
+    doc.lines[0].shot = false;
+    assert!(serde_json::to_value(&doc.lines[0]).unwrap().get("shot").is_none(), "an unshot line omits the default flag");
+}
+
+#[test]
 fn track_item_script_links_are_optional_and_round_trip() {
     let (mut p, clip, seq) = demo_project();
     let rate = p.sequence(seq).unwrap().settings.frame_rate;

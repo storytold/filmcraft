@@ -170,11 +170,18 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   Project clip onto a row links that row (`script.linkMediaPreview`). Lined mode drops still add
   takes. The toolbar shows the selected line's state (`script.mediaStatus`).
 - **Shooting plan:** `script.shootingPlan {item}` returns every non-empty line in order with its
-  role, text, cumulative `startSeconds`/`endSeconds`/`seconds`, `isBroll`, linked-media fields and
-  `status` (`linked`, `missing`, `unlinked`), plus `totalSeconds` and `counts` (`lines`, `broll`,
-  `linked`, `brollLinked`, `missing`, `unlinked`). The **Shooting plan** toolbar button
-  (`script.shootingPlan.open`) opens a popover with the summary (`script.shootingPlan.summary`)
-  and one row per line (`script.shootingPlan.line.<line id>`).
+  role, text, cumulative `startSeconds`/`endSeconds`/`seconds`, `isBroll`, linked-media fields,
+  `status` (`linked`, `missing`, `unlinked`) and `shot`, plus `totalSeconds` and `counts` (`lines`,
+  `broll`, `linked`, `brollLinked`, `missing`, `unlinked`, `shot`, `brollShot`).
+  `script.setShot {item, line, endLine?, shot: bool}` checks or clears the shooting-plan **Shot**
+  flag on a row range (optional `shot` field on `ScriptLine`, omitted when false so older scripts
+  read unchanged). `script.shootingPlanText {item, format?: "text"|"markdown"}` returns the plan
+  as plain text or a Markdown task list (`text`, `lines`, `counts`, `totalSeconds`) for copy or
+  export. The **Shooting plan** toolbar button (`script.shootingPlan.open`) opens a popover with a
+  **Copy shooting plan** button (`script.shootingPlan.copy`), the summary
+  (`script.shootingPlan.summary`), and one row per line: a thumbnail of its linked media when
+  available, a **Shot** checkbox (`script.shootingPlan.shot.<line id>`), its time range, duration,
+  role and linked-media status (`script.shootingPlan.line.<line id>`).
 - **Insert linked media:** `script.insertMedia {item, sequence?, lines?, track?, audioTrack?,
   video?, audio?}` places one clip per linked non-empty line at its cumulative target timing on
   the **B-roll** video track (created if absent; `track` names a track id, `V1`/name or `"new"`),
@@ -228,5 +235,7 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   linked B-rolls; media shorter than its line target is trimmed and reported as `shorter`.
   `syncMedia` retimes one sequence at a time (not `targets: "all"`), its toolbar button replaces
   hand-edited timing by default, and moving B-rolls is overwrite-style rather than ripple-insert.
-  The teleprompter has no microphone/speech tracking, mirror mode or separate second-display window;
-  pacing gaps come from manual line stepping or running past the target runtime.
+  Shooting-plan export is text/Markdown through the clipboard or command result (no direct file
+  writer, PDF or image export), and thumbnails are visual only. The teleprompter has no
+  microphone/speech tracking, mirror mode or separate second-display window; pacing gaps come from
+  manual line stepping or running past the target runtime.

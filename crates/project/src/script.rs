@@ -237,6 +237,9 @@ pub struct ScriptLine {
     /// scripts and Lined mode rows read unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<ScriptMediaLink>,
+    /// Checked in the shooting plan when this line's linked footage is considered shot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shot: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -436,7 +439,17 @@ impl ScriptDocument {
             if content.len() > Self::MAX_LINE_BYTES {
                 return Err("a script line exceeds the 16 KiB limit");
             }
-            doc.lines.push(ScriptLine { id, text: content.to_owned(), element: None, scene: None, page: None, role: None, target_seconds: None, media: None });
+            doc.lines.push(ScriptLine {
+                id,
+                text: content.to_owned(),
+                element: None,
+                scene: None,
+                page: None,
+                role: None,
+                target_seconds: None,
+                media: None,
+                shot: false,
+            });
         }
         Ok(doc)
     }
@@ -468,7 +481,17 @@ impl ScriptDocument {
             }
             let id = ScriptLineId(doc.alloc_id()?);
             let (role, line_text) = markdown_row(content);
-            doc.lines.push(ScriptLine { id, text: line_text.to_owned(), element: None, scene: None, page: None, role, target_seconds: None, media: None });
+            doc.lines.push(ScriptLine {
+                id,
+                text: line_text.to_owned(),
+                element: None,
+                scene: None,
+                page: None,
+                role,
+                target_seconds: None,
+                media: None,
+                shot: false,
+            });
         }
         Ok(doc)
     }

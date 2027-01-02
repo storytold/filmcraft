@@ -351,8 +351,12 @@ sourceIn?, duration?, sourceIdentity?}` in `line.media`, camelCase JSON; optiona
 when unset, older scripts read with no link); `sourceIn` must fall inside the source and
 `duration` must be positive. `script.unlinkMedia {item, line}` clears it. `script.shootingPlan
 {item}` returns non-empty lines in order with cumulative `startSeconds`/`endSeconds`/`seconds`,
-`role`, `text`, `isBroll`, `status` (`linked`|`missing`|`unlinked`), linked-media fields,
-`totalSeconds` and `counts` (`lines`, `broll`, `linked`, `brollLinked`, `missing`, `unlinked`).
+`role`, `text`, `isBroll`, `status` (`linked`|`missing`|`unlinked`), `shot`, linked-media fields,
+`totalSeconds` and `counts` (`lines`, `broll`, `linked`, `brollLinked`, `missing`, `unlinked`,
+`shot`, `brollShot`). `script.setShot {item, line, endLine?, shot: bool}` checks or clears the
+optional `ScriptLine.shot` flag on a row range; `script.shootingPlanText {item, format?:
+"text"|"markdown"}` returns the plan text (Markdown task list when requested) with `text`,
+`lines`, `counts` and `totalSeconds`.
 `script.insertMedia {item, sequence?, lines?, track?, audioTrack?, video?, audio?}` inserts the
 linked clip of each non-empty linked line at its cumulative target timing on the **B-roll**
 track (created if absent; named/id/`V1` or `"new"`; optional **B-roll Audio** with `audio:

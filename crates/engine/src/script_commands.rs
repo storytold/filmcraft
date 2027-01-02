@@ -76,7 +76,17 @@ fn create(s: &mut Session, p: &Value, import: bool) -> Result<Value> {
         let mut doc = ScriptDocument::new();
         for _ in 0..=ScriptDocument::LEADING_SETUP_ROWS {
             let id = ScriptLineId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
-            doc.lines.push(ScriptLine { id, text: String::new(), element: None, scene: None, page: None, role: None, target_seconds: None, media: None });
+            doc.lines.push(ScriptLine {
+                id,
+                text: String::new(),
+                element: None,
+                scene: None,
+                page: None,
+                role: None,
+                target_seconds: None,
+                media: None,
+                shot: false,
+            });
         }
         doc
     };
@@ -287,6 +297,7 @@ fn paste_text(s: &mut Session, p: &Value) -> Result<Value> {
             role: old.and_then(|line| line.role.clone()),
             target_seconds: old.and_then(|line| line.target_seconds),
             media: old.and_then(|line| line.media.clone()),
+            shot: old.is_some_and(|line| line.shot),
         });
         element = element.map(ScriptElement::following);
     }
@@ -362,7 +373,7 @@ fn split_line(s: &mut Session, p: &Value) -> Result<Value> {
         doc.lines[index].text = before.to_owned();
         doc.lines.insert(
             index + 1,
-            ScriptLine { id: created, text: after.to_owned(), element, scene: None, page: None, role: None, target_seconds: None, media: None },
+            ScriptLine { id: created, text: after.to_owned(), element, scene: None, page: None, role: None, target_seconds: None, media: None, shot: false },
         );
         for take in doc.slates.iter_mut().flat_map(|slate| &mut slate.takes) {
             if take.end_line == line {
@@ -575,7 +586,10 @@ fn insert_line(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let created = ScriptLineId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
         let element = index.checked_sub(1).and_then(|i| doc.lines[i].element).map(ScriptElement::following);
-        doc.lines.insert(index, ScriptLine { id: created, text: value, element, scene: None, page: None, role: None, target_seconds: None, media: None });
+        doc.lines.insert(
+            index,
+            ScriptLine { id: created, text: value, element, scene: None, page: None, role: None, target_seconds: None, media: None, shot: false },
+        );
         Ok(created)
     })?;
     Ok(json!({"line":created.0}))
@@ -820,14 +834,13 @@ fn link_plan_status(project: &Project, link: &ScriptMediaLink, cmd: &str) -> &'s
     if link.source.is_some_and(|source| allowed_source(project, source, cmd).is_ok()) { "linked" } else { "missing" }
 }
 
-fn shooting_plan(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "script.shootingPlan";
-    let item_id = item(p, cmd)?;
+fn build_shooting_plan(s: &Session, item_id: ItemId, cmd: &str) -> Result<Value> {
     let it = s.project.item(item_id).ok_or_else(|| bad(cmd, "item does not exist"))?;
     let doc = it.as_script().ok_or_else(|| bad(cmd, "item is not a Script"))?;
     let name = it.name.clone();
     let mut lines = Vec::new();
-    let (mut cursor, mut broll, mut broll_linked, mut linked, mut missing, mut unlinked) = (0.0_f64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+    let (mut cursor, mut broll, mut broll_linked, mut linked, mut missing, mut unlinked, mut shot, mut broll_shot) =
+        (0.0_f64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
     for line in doc.lines.iter().filter(|line| !line.text.trim().is_empty()) {
         let seconds = doc.line_seconds(line);
         let start = cursor;
@@ -854,6 +867,12 @@ fn shooting_plan(s: &mut Session, p: &Value) -> Result<Value> {
                 broll_linked += 1;
             }
         }
+        if line.shot {
+            shot += 1;
+            if is_broll {
+                broll_shot += 1;
+            }
+        }
         let mut entry = json!({
             "line": line.id.0,
             "role": line.role.as_deref(),
@@ -863,6 +882,7 @@ fn shooting_plan(s: &mut Session, p: &Value) -> Result<Value> {
             "seconds": seconds,
             "isBroll": is_broll,
             "status": status,
+            "shot": line.shot,
         });
         if let Some(link) = &line.media {
             entry["sourceName"] = json!(link.source_name);
@@ -883,8 +903,95 @@ fn shooting_plan(s: &mut Session, p: &Value) -> Result<Value> {
         "name": name,
         "mode": doc.mode.name(),
         "totalSeconds": cursor,
-        "counts": {"lines": lines.len(), "broll": broll, "linked": linked, "brollLinked": broll_linked, "missing": missing, "unlinked": unlinked},
+        "counts": {
+            "lines": lines.len(),
+            "broll": broll,
+            "linked": linked,
+            "brollLinked": broll_linked,
+            "missing": missing,
+            "unlinked": unlinked,
+            "shot": shot,
+            "brollShot": broll_shot,
+        },
         "lines": lines,
+    }))
+}
+
+fn shooting_plan(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.shootingPlan";
+    build_shooting_plan(s, item(p, cmd)?, cmd)
+}
+
+fn set_shot(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.setShot";
+    let item_id = item(p, cmd)?;
+    let line = ScriptLineId(id(p, "line", cmd)?);
+    let end = p.get("endLine").filter(|value| !value.is_null()).map(|_| id(p, "endLine", cmd).map(ScriptLineId)).transpose()?.unwrap_or(line);
+    let shot = match p.get("shot") {
+        Some(Value::Bool(shot)) => *shot,
+        _ => return Err(bad(cmd, "`shot` must be a boolean")),
+    };
+    let updated = s.edit("Set Script Line Shot", |project, _| {
+        let doc = script_mut(project, item_id, cmd)?;
+        let (first, last) = doc.line_range(line, end).ok_or_else(|| bad(cmd, "selected lines must exist in script order"))?;
+        for row in &mut doc.lines[first..=last] {
+            row.shot = shot;
+        }
+        Ok(last - first + 1)
+    })?;
+    Ok(json!({"lines": updated, "shot": shot}))
+}
+
+fn plan_media_label(entry: &Value) -> String {
+    let name = entry["sourceName"].as_str().unwrap_or("");
+    match entry["status"].as_str().unwrap_or("unlinked") {
+        "linked" => format!("Media: {name}"),
+        "missing" => format!("Missing media: {name}"),
+        _ => "No linked media".to_owned(),
+    }
+}
+
+fn plan_text_entry(entry: &Value, prefix: &str) -> String {
+    let check = if entry["shot"].as_bool() == Some(true) { "x" } else { " " };
+    let start = entry["startSeconds"].as_f64().unwrap_or(0.0);
+    let end = entry["endSeconds"].as_f64().unwrap_or(0.0);
+    let seconds = entry["seconds"].as_f64().unwrap_or(0.0);
+    let role = entry["role"].as_str().filter(|role| !role.is_empty()).map(|role| format!("{role}: ")).unwrap_or_default();
+    let text = entry["text"].as_str().unwrap_or("");
+    format!("{prefix}[{check}] {start:.1}–{end:.1} s · {role}{text} · {} ({seconds:.1} s)", plan_media_label(entry))
+}
+
+fn shooting_plan_text(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.shootingPlanText";
+    let item_id = item(p, cmd)?;
+    let format = match p.get("format").filter(|value| !value.is_null()) {
+        None => "text",
+        Some(value) => match value.as_str() {
+            Some("text") => "text",
+            Some("markdown") => "markdown",
+            _ => return Err(bad(cmd, "`format` must be `text` or `markdown`")),
+        },
+    };
+    let plan = build_shooting_plan(s, item_id, cmd)?;
+    let name = plan["name"].as_str().unwrap_or("Script");
+    let counts = &plan["counts"];
+    let count = |key: &str| counts[key].as_u64().unwrap_or(0);
+    let total = plan["totalSeconds"].as_f64().unwrap_or(0.0);
+    let summary = format!("Lines: {} · B-roll: {} · Shot: {}/{} · Total: {total:.1} s", count("lines"), count("broll"), count("shot"), count("lines"),);
+    let mut text = if format == "markdown" { format!("# {name} — Shooting plan\n\n{summary}\n\n") } else { format!("{name} — Shooting plan\n{summary}\n") };
+    let prefix = if format == "markdown" { "- " } else { "" };
+    for entry in plan["lines"].as_array().into_iter().flatten() {
+        text.push_str(&plan_text_entry(entry, prefix));
+        text.push('\n');
+    }
+    Ok(json!({
+        "item": item_id.0,
+        "name": plan["name"],
+        "format": format,
+        "text": text,
+        "lines": plan["lines"],
+        "counts": plan["counts"],
+        "totalSeconds": plan["totalSeconds"],
     }))
 }
 
@@ -3251,6 +3358,8 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("script.linkMedia", "Link Script Media", r#"{"item":id,"line":id,"source":id,"sourceIn":ticks|null?,"duration":ticks|null?}"#, link_media, true),
         spec("script.unlinkMedia", "Unlink Script Media", r#"{"item":id,"line":id}"#, unlink_media, true),
         spec("script.shootingPlan", "Inspect Script Shooting Plan", r#"{"item":id}"#, shooting_plan, false),
+        spec("script.setShot", "Mark Script Line Shot", r#"{"item":id,"line":id,"endLine":id?,"shot":bool}"#, set_shot, true),
+        spec("script.shootingPlanText", "Export Shooting Plan Text", r#"{"item":id,"format":"text"|"markdown"?}"#, shooting_plan_text, false),
         spec(
             "script.insertMedia",
             "Insert Linked Script Media",
@@ -4923,6 +5032,50 @@ mod tests {
         assert_eq!(overwritten["conflicts"].as_array().unwrap().len(), 1, "the conflict stays reported even when overwritten");
         let track = broll_track(&s, seq);
         assert_eq!((track.items[1].start.0, track.items[1].duration.0, track.items[1].id.0), (2 * TICKS_PER_SECOND, 5 * TICKS_PER_SECOND, clip_ids[1]));
+    }
+
+    #[test]
+    fn script_shooting_plan_tracks_shot_flags_and_exports_text() {
+        let (mut s, script, lines, _, _) = linked_broll_session();
+        let plan = s.execute("script.shootingPlan", json!({"item":script})).unwrap();
+        assert_eq!((plan["counts"]["shot"].as_u64(), plan["lines"][0]["shot"].as_bool()), (Some(0), Some(false)));
+        let marked = s.execute("script.setShot", json!({"item":script,"line":lines[1],"endLine":lines[2],"shot":true})).unwrap();
+        assert_eq!((marked["lines"].as_u64(), marked["shot"].as_bool()), (Some(2), Some(true)), "{marked}");
+        let plan = s.execute("script.shootingPlan", json!({"item":script})).unwrap();
+        assert_eq!((plan["counts"]["shot"].as_u64(), plan["counts"]["brollShot"].as_u64()), (Some(2), Some(1)), "{plan}");
+        assert_eq!(plan["lines"].as_array().unwrap().iter().map(|line| line["shot"].as_bool().unwrap()).collect::<Vec<_>>(), vec![false, true, true]);
+
+        let text = s.execute("script.shootingPlanText", json!({"item":script})).unwrap();
+        assert_eq!(text["format"], "text");
+        let body = text["text"].as_str().unwrap_or("");
+        assert!(body.contains("Shooting plan") && body.contains("Lines: 3") && body.contains("B-roll: 1"), "{body}");
+        assert!(body.contains("Shot: 2/3") && body.contains("(5.0 s)"), "{body}");
+        assert!(body.contains("[ ] 0.0–5.0 s · Hook: One · Media: B-roll clip"), "{body}");
+        assert!(body.contains("[x] 5.0–10.0 s · B-roll: Two · Media: B-roll clip"), "{body}");
+        assert!(body.contains("[x] 10.0–15.0 s · CTA: Three · No linked media"), "{body}");
+        assert_eq!(text["lines"].as_array().unwrap().len(), 3);
+        let markdown = s.execute("script.shootingPlanText", json!({"item":script,"format":"markdown"})).unwrap();
+        let md = markdown["text"].as_str().unwrap_or("");
+        assert!(md.starts_with("# B-roll Sync — Shooting plan\n\n"), "{md}");
+        assert!(md.contains("- [x] 5.0–10.0 s") && md.contains("- [ ] 0.0–5.0 s"), "{md}");
+
+        // Unsetting works on a single line; invalid input changes nothing.
+        s.execute("script.setShot", json!({"item":script,"line":lines[2],"shot":false})).unwrap();
+        assert_eq!(s.execute("script.shootingPlan", json!({"item":script})).unwrap()["counts"]["shot"], 1);
+        let before = s.project.clone();
+        for params in [
+            json!({"item":script,"line":lines[0],"shot":"yes"}),
+            json!({"item":script,"line":999999,"shot":true}),
+            json!({"item":script,"line":lines[2],"endLine":lines[0],"shot":true}),
+            json!({"item":script,"line":lines[0],"shot":true,"endLine":999999}),
+        ] {
+            assert!(s.execute("script.setShot", params.clone()).is_err(), "{params}");
+            assert_eq!(s.project.as_ref(), before.as_ref());
+        }
+        assert!(s.execute("script.shootingPlanText", json!({"item":script,"format":"pdf"})).is_err());
+        assert_eq!(s.project.as_ref(), before.as_ref());
+        let reopened = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap();
+        assert!(reopened.project.item(ItemId(script)).unwrap().as_script().unwrap().lines[1].shot, "shot flags survive save and reopen");
     }
 
     #[test]

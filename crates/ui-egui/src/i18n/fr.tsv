@@ -1,4 +1,4 @@
-@id	language.name	Français
+	language.name	Français
 # French (fr) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
@@ -4196,7 +4196,7 @@
 	No linked media	Aucun média lié
 	Linked media: {name}	Média lié : {name}
 	Missing media: {name}	Média manquant : {name}
-	{lines} lines · {broll} B-roll · {linked} linked · {missing} missing	{lines} lignes · {broll} B-roll · {linked} liés · {missing} manquants
+	{lines} lines · {broll} B-roll · {shot}/{lines} shot · {linked} linked · {missing} missing	{lines} lignes · {broll} B-roll · {shot}/{lines} tournés · {linked} liés · {missing} manquants
 	Media: {name}	Média : {name}
 	Link media	Lier un média
 	Link the selected Project clip to the selected script line	Lier le clip sélectionné dans le projet à la ligne du script sélectionnée
@@ -4208,9 +4208,11 @@
 	Insert the linked media of each script line on the B-roll track at its target timing; creates the B-roll track if needed	Insérer le média lié de chaque ligne du script sur la piste B-roll à son timing cible ; crée la piste B-roll si nécessaire
 	Link media to this script line	Lier le média à cette ligne du script
 	Script B-roll media links and shooting plan	Liens de médias B-roll et plan de tournage
-	Link project media to script lines by selection or drag and drop, review the cumulative shooting plan with missing-media status, insert the linked B-roll on a dedicated track in one undo step, and sync inserted B-roll timing, new lines and deleted lines back to the script pacing.	Lier des médias du projet aux lignes du script par sélection ou glisser-déposer, consulter le plan de tournage cumulé avec l'état des médias manquants, insérer les B-roll liés sur une piste dédiée en une seule étape d'annulation et synchroniser les B-roll insérés (timing, nouvelles lignes et lignes supprimées) avec le rythme du script.
-	{start} s – {end} s	{start} s – {end} s
+	Link project media to script lines by selection or drag and drop, review the cumulative shooting plan with thumbnails, shot checkboxes and missing-media status, copy or export the plan text, insert the linked B-roll on a dedicated track in one undo step, and sync inserted B-roll timing, new lines and deleted lines back to the script pacing.	Lier des médias du projet aux lignes du script par sélection ou glisser-déposer, consulter le plan de tournage cumulé avec vignettes, cases « tourné » et état des médias manquants, copier ou exporter le texte du plan, insérer les B-roll liés sur une piste dédiée en une seule étape d'annulation et synchroniser les B-roll insérés (timing, nouvelles lignes et lignes supprimées) avec le rythme du script.
+	{start} s – {end} s · {seconds} s	{start} s – {end} s · {seconds} s
 	{time} · {heading} — {status}	{time} · {heading} — {status}
 	Sync linked media	Synchroniser les médias liés
 	Retime, add and remove linked B-roll clips to match the script pacing; manual edits are replaced by default	Retimer, ajouter et supprimer les clips B-roll liés selon le rythme du script ; les retouches manuelles sont remplacées par défaut
 	Synced linked B-roll: {updated} updated, {added} added, {removed} removed, {skipped} skipped; {shorter} shorter than target	B-roll liés synchronisés : {updated} mis à jour, {added} ajoutés, {removed} supprimés, {skipped} ignorés ; {shorter} plus courts que la cible
+	Copy shooting plan	Copier le plan de tournage
+	Shooting plan copied to clipboard	Plan de tournage copié dans le presse-papiers

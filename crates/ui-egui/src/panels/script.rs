@@ -220,6 +220,8 @@ enum Action {
         line: u64,
         source: u64,
     },
+    /// Copies the script's shooting plan text to the system clipboard.
+    CopyShootingPlan,
     /// Saves the row editor's `text` to `line` as it closes; a refused save keeps the editor open on its draft.
     CommitLine {
         line: u64,
@@ -676,6 +678,14 @@ fn run_link_media(app: &mut FilmcraftApp, line: u64, source: u64) {
     }
 }
 
+fn copy_shooting_plan(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(value) = command(app, "script.shootingPlanText", json!({"item": app.ui.script.item, "format": "text"})) else { return };
+    if let Some(text) = value["text"].as_str() {
+        ctx.copy_text(text.to_owned());
+        app.ui.status = tl!("Shooting plan copied to clipboard").to_string();
+    }
+}
+
 /// Applies the sync preview's answer: overwrite or keep manual edits runs the sync; cancel keeps
 /// the preview status and changes nothing.
 fn sync_answer(app: &mut FilmcraftApp, ctx: &egui::Context) {
@@ -708,6 +718,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
         match action {
             Action::Command(id, params) => run_command_action(app, id, params),
             Action::LinkMedia { line, source } => run_link_media(app, line, source),
+            Action::CopyShootingPlan => copy_shooting_plan(app, ctx),
             Action::PreviewSync(mut params) => {
                 params["dryRun"] = json!(true);
                 params["onConflict"] = json!("overwrite");

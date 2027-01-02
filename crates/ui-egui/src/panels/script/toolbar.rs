@@ -1,6 +1,7 @@
 //! The Script toolbar: the document chooser, settings, the candle colour, labels, marks, search and the linked-take
 //! chooser, in production's order over two rows.
 
+use std::collections::HashMap;
 use std::num::NonZeroU8;
 
 use craft::behavior::{IconId, Mixed};
@@ -21,6 +22,7 @@ use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
 use filmcraft_project::ItemKind;
+use filmcraft_time::Tick;
 
 use super::{
     Action, Arc, CANDLE_DISTANCE, FilmcraftApp, ItemId, MAX_CANDLE_W, MAX_ROW_SPACING, MAX_THUMB_W, MIN_CANDLE_W, MIN_THUMB_W, ScriptColor, ScriptDocument,
@@ -211,12 +213,37 @@ fn media_status_text(app: &FilmcraftApp, line: Option<&ScriptLine>) -> String {
 fn plan_summary(plan: &Value) -> String {
     let count = |key: &str| plan["counts"][key].as_u64().unwrap_or(0);
     tlf!(
-        "{lines} lines · {broll} B-roll · {linked} linked · {missing} missing",
+        "{lines} lines · {broll} B-roll · {shot}/{lines} shot · {linked} linked · {missing} missing",
         lines = count("lines"),
         broll = count("broll"),
+        shot = count("shot"),
         linked = count("linked"),
         missing = count("missing"),
     )
+}
+
+/// Thumbnails of the shooting plan's linked media, keyed by script line, with the alt text name.
+fn plan_thumbnails(app: &mut FilmcraftApp, ctx: &egui::Context, plan: &Value) -> HashMap<u64, (egui::TextureId, String)> {
+    let mut pictures = HashMap::new();
+    let mut pending = false;
+    for entry in plan["lines"].as_array().into_iter().flatten() {
+        if entry["status"].as_str() != Some("linked") {
+            continue;
+        }
+        let (Some(line), Some(source)) = (entry["line"].as_u64(), entry["source"].as_u64()) else { continue };
+        let time = Tick(entry["sourceIn"].as_i64().unwrap_or(0));
+        let name = entry["sourceName"].as_str().unwrap_or("").to_owned();
+        match app.thumbnail(ctx, ItemId(source), time, 64) {
+            Some((texture, _)) => {
+                pictures.insert(line, (texture, name));
+            }
+            None => pending = true,
+        }
+    }
+    if pending {
+        ctx.request_repaint();
+    }
+    pictures
 }
 
 /// One shooting-plan entry: its time span, role and text, then its linked media or missing state.
@@ -225,9 +252,10 @@ fn plan_line_label(entry: &Value) -> String {
     let text = entry["text"].as_str().unwrap_or("");
     let heading = if role.is_empty() { text.to_owned() } else { format!("{role}: {text}") };
     let time = tlf!(
-        "{start} s – {end} s",
+        "{start} s – {end} s · {seconds} s",
         start = format!("{:.1}", entry["startSeconds"].as_f64().unwrap_or(0.0)),
         end = format!("{:.1}", entry["endSeconds"].as_f64().unwrap_or(0.0)),
+        seconds = format!("{:.1}", entry["seconds"].as_f64().unwrap_or(0.0)),
     );
     let status = match entry["status"].as_str().unwrap_or("unlinked") {
         "linked" => tlf!("Media: {name}", name = entry["sourceName"].as_str().unwrap_or("")),
@@ -270,20 +298,52 @@ fn media_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, current: Option<&Sc
     if plan_button.clicked() {
         app.ui.script.shooting_plan_open = !app.ui.script.shooting_plan_open;
     }
-    let plan_value = app.ui.script.item.and_then(|item| app.session.execute("script.shootingPlan", json!({"item": item})).ok());
-    let mut plan_open = app.ui.script.shooting_plan_open;
-    let _ = Popover::new(tl!("Shooting plan"), Bind::bound(&mut plan_open)).opened_by(&plan_button.response).show(ui, |ui, _| {
+    let plan_open = app.ui.script.shooting_plan_open;
+    let item = app.ui.script.item;
+    let plan_value = if plan_open { item.and_then(|item| app.session.execute("script.shootingPlan", json!({"item": item})).ok()) } else { None };
+    let ctx = ui.ctx().clone();
+    let pictures = plan_value.as_ref().map(|plan| plan_thumbnails(app, &ctx, plan)).unwrap_or_default();
+    let mut open = plan_open;
+    let mut shot_changes = Vec::new();
+    let mut copy_clicked = false;
+    let _ = Popover::new(tl!("Shooting plan"), Bind::bound(&mut open)).opened_by(&plan_button.response).show(ui, |ui, _| {
         if let Some(plan) = &plan_value {
             Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                if Button::new(tl!("Copy shooting plan")).automation_key("script.shootingPlan.copy").show(ui).clicked() {
+                    copy_clicked = true;
+                }
                 Text::new(plan_summary(plan)).automation_key("script.shootingPlan.summary").show(ui);
                 for entry in plan["lines"].as_array().into_iter().flatten() {
                     let line = entry["line"].as_u64().unwrap_or(0);
-                    Text::new(plan_line_label(entry)).automation_key(format!("script.shootingPlan.line.{line}")).show(ui);
+                    ui.horizontal(|ui| {
+                        if let Some((texture, name)) = pictures.get(&line) {
+                            let size = egui::vec2(64.0, 36.0);
+                            ui.add(egui::Image::new((*texture, size)).fit_to_exact_size(size).alt_text(name.clone()));
+                        }
+                        let mut shot = entry["shot"].as_bool().unwrap_or(false);
+                        if Checkbox::new(Bind::bound(&mut shot))
+                            .label(tl!("Shot"))
+                            .automation_key(format!("script.shootingPlan.shot.{line}"))
+                            .show(ui)
+                            .value()
+                            .is_some()
+                        {
+                            shot_changes.push((line, shot));
+                        }
+                        Text::new(plan_line_label(entry)).automation_key(format!("script.shootingPlan.line.{line}")).show(ui);
+                    });
                 }
             });
         }
     });
-    app.ui.script.shooting_plan_open = plan_open;
+    app.ui.script.shooting_plan_open = open;
+    if copy_clicked {
+        actions.push(Action::CopyShootingPlan);
+        app.ui.script.shooting_plan_open = false;
+    }
+    for (line, shot) in shot_changes {
+        actions.push(Action::Command("script.setShot", json!({"item": item, "line": line, "shot": shot})));
+    }
 }
 
 /// Social-media script controls: the selected lines' role selector, linked media, shooting plan,
