@@ -363,6 +363,8 @@ impl FilmcraftApp {
         // production framed it.
         let config = DockConfig::default()
             .tab_look(PanelTabLook::Underline)
+            // The shared strip ties middle-click closing to the tab's close affordance.
+            .tab_close_buttons(true)
             .panel_menu_icon(craft::behavior::IconId::new("menu"))
             // The three-line mark at the icon size, as production's 12 × 9 hamburger beside the tabs.
             .panel_menu_glyphs(craft::ui::style::GlyphRole::Tool)
