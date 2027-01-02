@@ -225,14 +225,25 @@ fn stripe_spans(ranges: &[TimeRange], offset: Tick, axis: &Axis, body: Rect, vis
     spans.into_iter().map(|(x0, x1)| (x0.max(lo), x1.max(x0 + 1.0).min(hi))).filter(|(x0, x1)| x1 > x0).collect()
 }
 
-/// 45° hatching over `r` (the empty end of a nested sequence clip).
+/// 45° hatching over `r` (the empty end of a nested sequence clip). Only the lines that cross the painter's clip are
+/// drawn: `r` is as long as the nest runs on, which zoomed in is far wider than the view. The lines are counted, and
+/// placed in `f64`, because an `f32` that far left of the view no longer moves when a step is added to it.
 pub(super) fn paint_hatch(p: &egui::Painter, r: Rect) {
-    let cp = p.with_clip_rect(r.intersect(p.clip_rect()));
-    let step = 4.0;
-    let mut x = r.min.x - r.height();
-    while x < r.max.x {
-        cp.line_segment([pos2(x, r.max.y), pos2(x + r.height(), r.min.y)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd9, 0xd9, 0xd9, 110)));
-        x += step;
+    const STEP: f64 = 4.0;
+    let seen = r.intersect(p.clip_rect());
+    if !seen.is_positive() || !seen.is_finite() {
+        return;
+    }
+    let cp = p.with_clip_rect(seen);
+    let height = r.height();
+    let first = f64::from(r.min.x) - f64::from(height);
+    let line_at = |x: f64| (x - first) / STEP;
+    // a line runs `height` to the right as it rises
+    let from = line_at(f64::from(seen.min.x) - f64::from(height)).floor() as i64;
+    let to = line_at(f64::from(seen.max.x)).ceil() as i64;
+    for n in from..to {
+        let x = (first + n as f64 * STEP) as f32;
+        cp.line_segment([pos2(x, r.max.y), pos2(x + height, r.min.y)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd9, 0xd9, 0xd9, 110)));
     }
 }
 
