@@ -488,9 +488,10 @@ fn a_project_subset_keeps_only_the_narrations_of_kept_items() {
 }
 
 #[test]
-fn unique_wav_path_gives_up_instead_of_looping_forever() {
+fn a_new_wav_gives_up_instead_of_looping_forever() {
     let mut s = demo();
-    let first = crate::voiceover::unique_wav_path(&s, "/nonexistent-dir", "Narration").unwrap();
+    let dir = tmp("no-name");
+    let (first, _) = crate::voiceover::write_new_wav(&s, &dir, "Narration", &[0.0], 48_000).unwrap();
     assert!(first.ends_with("Narration 1.wav"), "{first}");
     // every candidate name taken by a project item: an error, not an endless loop
     let template = s.project.items.values().next().cloned().unwrap();
@@ -499,5 +500,6 @@ fn unique_wav_path_gives_up_instead_of_looping_forever() {
         it.name = format!("Narration {k}.wav");
         std::sync::Arc::make_mut(&mut s.project).items.insert(ItemId(1_000_000 + u64::from(k)), it);
     }
-    assert!(crate::voiceover::unique_wav_path(&s, "/nonexistent-dir", "Narration").is_err());
+    let e = crate::voiceover::write_new_wav(&s, &dir, "Narration", &[0.0], 48_000).unwrap_err().to_string();
+    assert!(e.contains("no free file name"), "{e}");
 }

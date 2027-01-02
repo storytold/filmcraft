@@ -19,7 +19,7 @@ use crate::{EngineError, Result, Session};
 pub fn save_pasted_image(s: &mut Session, png: &[u8]) -> Result<String> {
     let dir = crate::voiceover::media_dir(s, &Value::Null, "Pasted Images")?;
     let names: std::collections::HashSet<String> = s.project.items.values().map(|i| i.name.clone()).collect();
-    // bounded like voiceover::unique_wav_path: `file_size` is a filesystem call per try
+    // bounded like voiceover::free_wav_paths: `file_size` is a filesystem call per try
     let path = (1..=99_999u32)
         .map(|k| format!("Pasted Image {k}.png"))
         .map(|file| (std::path::Path::new(&dir).join(&file).to_string_lossy().into_owned(), file))
