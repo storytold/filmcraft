@@ -16,6 +16,12 @@ use crate::FilmcraftApp;
 pub(super) const PASTE: &str = "edit.pasteAttributes";
 pub(super) const REMOVE: &str = "edit.removeAttributes";
 
+/// Whether Paste or Remove Attributes, which answered `answer`, skipped clips on locked tracks. No other command of
+/// these dialogs counts them.
+pub(super) fn left_locked_clips(answer: &Value) -> bool {
+    answer["skippedLocked"].as_u64().is_some_and(|clips| clips > 0)
+}
+
 /// The tick that keeps the choice for the next pastes.
 const SKIP: &str = "skipUntilCopy";
 /// Before the id of an effect the clip has, in its tick's key.
