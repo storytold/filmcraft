@@ -1,4 +1,4 @@
-//! Effects that look at other frames: Posterize Time, Echo, Auto Reframe and Warp Stabilizer.
+//! Effects that look at other frames: Optical Flow Blur, Posterize Time, Echo, Auto Reframe and Warp Stabilizer.
 //!
 //! Warp Stabilizer is a 2-D (similarity / translation) stabilizer: the Stabilize button analyses the
 //! clip — every frame decoded small, Shi–Tomasi features tracked frame to frame with pyramidal
@@ -14,10 +14,38 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_project::effect::StabilizerAnalysis;
 use filmcraft_project::{EffectInstance, TrackMethod};
+use filmcraft_time::Tick;
 use rayon::prelude::*;
 
 use super::{Affine, FxCtx, FxEnv, Image, Vec2, affine_warp, bv, chv, fv, luma, offv, over};
 use crate::track::{Gray, Prepared, track_step};
+
+/// Optical Flow Blur follows recorded movement over a sequence frame. Never
+/// look across a trim, even if the media has more frames beyond the edit.
+pub fn optical_flow_blur(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let Some(env) = cx.env else { return };
+    let amount = fv(e, "amount", cx).clamp(0., 200.) / 100.;
+    let limit = fv(e, "limit", cx) * cx.px_scale;
+    if !amount.is_finite() || amount <= 0. || !limit.is_finite() || limit < 0.5 {
+        return;
+    }
+    let frame = Tick::from_seconds_f64(env.frame_rate().recip());
+    let now = Tick::from_seconds_f64(env.clip_offset());
+    let end = Tick::from_seconds_f64(env.clip_seconds());
+    if frame <= Tick::ZERO || now < Tick::ZERO || now >= end {
+        return;
+    }
+    let dt = if frame < end - now {
+        frame.seconds()
+    } else if now >= frame {
+        -frame.seconds()
+    } else {
+        return;
+    };
+    if let Some(other) = env.frame(dt, e) {
+        crate::flow::motion_blur(img, other, amount, limit);
+    }
+}
 
 /// Posterize Time: the clip shows a new frame only at the effect's frame rate.
 pub fn posterize_time(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {

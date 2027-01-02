@@ -106,7 +106,7 @@ fn resize(img: Image, w: usize, h: usize) -> Image {
 
 /// Effects that read other frames (skipped when rendering another frame for one of them).
 pub fn is_temporal(id: &str) -> bool {
-    matches!(id, "posterize_time" | "echo" | "warp_stabilizer" | "auto_reframe")
+    matches!(id, "optical_flow_blur" | "posterize_time" | "echo" | "warp_stabilizer" | "auto_reframe")
 }
 
 /// Whether `item` has an enabled Auto Reframe on the sequence's aspect, with no mask. Rendering with
@@ -601,6 +601,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "paint_bucket" => stylize::paint_bucket(img, e, cx),
         "write_on" => stylize::write_on(img, e, cx),
         // Time / analysis
+        "optical_flow_blur" => temporal::optical_flow_blur(img, e, cx),
         "posterize_time" => temporal::posterize_time(img, e, cx),
         "echo" => temporal::echo(img, e, cx),
         "warp_stabilizer" => temporal::warp_stabilizer(img, e, cx),

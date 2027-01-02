@@ -672,6 +672,12 @@ pub(super) fn defs() -> Vec<EffectDef> {
             ],
         ),
         // ---- Time ----
+        video(
+            "optical_flow_blur",
+            "Optical Flow Blur",
+            TIME,
+            vec![f("amount", "Amount", 50., 0., 200., "%"), f("limit", "Maximum Length", 32., 0., 32., "px")],
+        ),
         video("posterize_time", "Posterize Time", TIME, vec![fs("rate", "Frame Rate", 12.0, (0.1, 99.0), (1.0, 60.0), "", 2)]),
         // ---- Transform ----
         video(
@@ -1196,12 +1202,13 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "spacer"
                 | "spin"
                 | "wiggle"
+                | "optical_flow_blur"
                 | "proc_amp"
         ) || folder == "Lights & Glows";
         let yuv = matches!(id, "proc_amp" | "lumetri" | "video_limiter" | "black_white" | "alpha_adjust" | "luma_key" | "track_matte");
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
-            _ if folder == "Obsolete" => false,
+            _ if folder == "Obsolete" || id == "optical_flow_blur" => false,
             _ => !matches!(id, "clone" | "stroke" | "fill"),
         };
         e.accelerated = accel;
@@ -1311,6 +1318,10 @@ mod tests {
                 n += 1;
             }
         }
+        let blur = find_effect_by_name("Optical Flow Blur").unwrap();
+        assert_eq!(blur.kind, EffectKind::Video);
+        assert_eq!(blur.category, TIME);
+        assert_eq!((blur.accelerated, blur.float32, blur.yuv), (false, true, false));
         assert_eq!(n, 93);
         assert_eq!(CATALOGUE.len(), 16);
         // Keep the 26 baseline above intact and check the additional Generate effect separately.
@@ -1323,7 +1334,7 @@ mod tests {
             if f == "Obsolete" {
                 continue;
             }
-            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = d.id == fill.id || d.id == blur.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {

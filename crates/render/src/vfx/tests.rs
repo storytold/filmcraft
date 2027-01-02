@@ -104,6 +104,7 @@ const NEW_IDS: &[&str] = &[
     "brush_strokes",
     "color_emboss",
     "roughen_edges",
+    "optical_flow_blur",
     "posterize_time",
     "rotate_3d",
     "auto_reframe",
@@ -1458,6 +1459,52 @@ fn jitter(t: f64) -> (f64, f64) {
 fn shaky(x: f64, y: f64, t: f64) -> [f32; 3] {
     let (dx, dy) = jitter(t);
     texture(x + dx, y + dy)
+}
+
+#[test]
+fn optical_flow_blur_follows_recorded_motion_at_both_ends_of_a_clip() {
+    fn moving(x: f64, y: f64, t: f64) -> [f32; 3] {
+        let frame = (t * 24.).round() as i32;
+        assert!((0..2).contains(&frame), "read outside the edit");
+        let u = x - f64::from(frame) * 6.;
+        if (24.0..56.).contains(&u) && (20.0..52.).contains(&y) { [1.; 3] } else { [0.; 3] }
+    }
+    let mut e = inst("optical_flow_blur");
+    setf(&mut e, "amount", 100.);
+    let mut env = ClipEnv { w: 96, h: 72, fps: 24., secs: 2. / 24., now: 0., key: 12, seq: (96, 72), pic: moving };
+    for (frame, left) in [(0, 24), (1, 30)] {
+        env.now = f64::from(frame) / env.fps;
+        let src = env.render(env.now, 1.);
+        let c = FxCtx { env: Some(&env), ..cx() };
+        let blurred = run("optical_flow_blur", &e, &src, &c);
+        let edge = blurred.get(left, 36)[0];
+        assert!(edge > 0. && edge < src.get(left, 36)[0], "edge {edge} at frame {frame}");
+        assert!(blurred.get(left + 16, 20)[0] > edge, "the horizontal edge stays sharp");
+        assert_eq!(blurred.get(4, 36), src.get(4, 36));
+    }
+    let mut neutral = e.clone();
+    setf(&mut neutral, "amount", 0.);
+    env.now = 0.;
+    let src = env.render(env.now, 1.);
+    assert_eq!(run("optical_flow_blur", &neutral, &src, &FxCtx { env: Some(&env), ..cx() }).px, src.px);
+    env.secs = 1. / 24.;
+    assert_eq!(run("optical_flow_blur", &e, &src, &FxCtx { env: Some(&env), ..cx() }).px, src.px);
+}
+
+#[test]
+fn optical_flow_blur_keeps_stills_cuts_and_occluded_detail() {
+    let e = inst("optical_flow_blur");
+    let mut env = ClipEnv { w: 96, h: 72, fps: 24., secs: 1., now: 0., key: 13, seq: (96, 72), pic: |x, y, _| texture(x, y) };
+    let src = env.render(0., 1.);
+    for picture in [env.pic, |_, _, _| [1.; 3], |x, y, _| if x < 42. { [1.; 3] } else { texture(x - 4., y) }] {
+        env.pic = picture;
+        let blurred = run("optical_flow_blur", &e, &src, &FxCtx { env: Some(&env), ..cx() });
+        for y in 4..68 {
+            for x in 4..32 {
+                assert_eq!(blurred.get(x, y), src.get(x, y));
+            }
+        }
+    }
 }
 
 #[test]

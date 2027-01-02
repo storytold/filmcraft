@@ -110,6 +110,20 @@ and menu commands. Window close/quit and screenshots remain available. Ordinary 
 `nativeWindowFocused`, and egui's `effectiveWindowFocused`; effective focus does not activate the
 OS window or prove physical-keyboard delivery.
 
+For blur from motion already in footage, apply **Optical Flow Blur** (`optical_flow_blur`
+under Video Effects > Time) to a video clip. With `effects.setParam`, animate `amount`
+(100% spans a frame of movement) and `limit` (maximum length in source pixels).
+The CPU compares the current picture with the next one in the edit, or the previous
+one at the end. Only the current picture supplies colour. One-frame clips, missing
+neighbours and still pictures stay sharp. The effect needs a clip, so it has no
+effect on an adjustment layer.
+
+Flow runs in both directions on a grid up to 640 pixels on the longer side, with
+up to 32 blur samples per output pixel. Playback can fall behind. Inconsistent
+matches are discarded, so cuts, occlusions, fine details and fast motion can
+leave patches sharp. Reduced-resolution playback can estimate different motion.
+Use full resolution to compare with export.
+
 Element ids are stable, e.g. `timeline.clip.<id>`, `timeline.track.V1.lock`, `tools.Razor`,
 `project.item.<id>`, `effects.item.gaussian_blur`, `panel.tab.Timeline`, `program.transport.playback.toggle`.
 
