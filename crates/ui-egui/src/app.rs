@@ -132,6 +132,7 @@ impl FilmcraftApp {
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,
+            window_state: Default::default(),
             synthetic_pass: false,
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
@@ -281,6 +282,12 @@ impl FilmcraftApp {
     /// Whether the startup recovery offer is shown (`--no-recover` turns it off).
     pub fn with_offer_recovery(mut self, offer: bool) -> Self {
         self.offer_recovery = offer;
+        self
+    }
+
+    /// Persist the interactive desktop window's settled rectangle at `path`.
+    pub fn with_window_state(mut self, path: std::path::PathBuf, restored: Option<window_state::WindowState>, native_maximized: fn() -> Option<bool>) -> Self {
+        self.window_state = window_state::Tracker::new(path, restored, native_maximized);
         self
     }
 
@@ -560,6 +567,9 @@ impl eframe::App for FilmcraftApp {
         crate::framework::before_input(ctx, self);
         self.cut_chords = [self.cut_chords[1], keys::is_cut_chord(&raw_input.events)];
         self.native_window_focused = Some(raw_input.focused);
+        if let Some(info) = raw_input.viewports.get(&egui::ViewportId::ROOT) {
+            self.window_state.observe(ctx, info, raw_input.screen_rect);
+        }
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
@@ -574,6 +584,7 @@ impl eframe::App for FilmcraftApp {
     /// Shut the session down so its recovery journal is flushed or removed, and start an
     /// update that waits for the exit.
     fn on_exit(&mut self) {
+        self.window_state.save_now();
         self.cancel_control();
         self.frames.shutdown();
         self.remember_layout();

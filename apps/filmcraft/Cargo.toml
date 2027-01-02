@@ -41,6 +41,8 @@ log = { workspace = true }
 rfd = { workspace = true }
 cpal = { git = "https://github.com/storytold/cpal", rev = "46a1628163deed5c3304e042897cf061df6e6ab1" }
 chrono = { workspace = true, features = ["clock"] }
+# Safe cross-platform display bounds for validating restored window positions (Apache-2.0).
+display-info = "0.5.10"
 
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
 # Wait for the opt-in NVDEC Vulkan adapter before creating the window.
@@ -49,13 +51,17 @@ pollster = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Files opened from Finder, and the Dock's Quit, arrive as Apple events.
 craft = { workspace = true, features = ["platform-apple-events"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSArray"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSArray", "NSEnumerator"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace"] }
+objc2 = "0.6"
 
 # Icon + VERSIONINFO for filmcraft.exe (build.rs); only needed when building on Windows.
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
+# Apply saved window positions in physical pixels after eframe's viewport builder has run.
+winit = { version = "0.30", default-features = false }
 # process_identity.rs: the explicit AppUserModelID a nightly install needs for its own taskbar
 # identity, separate from stable (MIT).
 winsafe = { version = "0.0.29", features = ["user", "shell"] }

@@ -84,6 +84,7 @@ pub mod state;
 pub mod updates_ui;
 mod value_edit;
 pub mod widgets;
+pub mod window_state;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -394,6 +395,8 @@ pub struct FilmcraftApp {
     pub(crate) engine_call: bool,
     /// Backend focus of the root window, as the raw input of the frame reported it.
     pub(crate) native_window_focused: Option<bool>,
+    /// Desktop main-window geometry, saved independently of transient egui widget memory.
+    window_state: window_state::Tracker,
     /// This frame's UI pass got control (injected) input: what it clicks or types is an agent's or a
     /// script's, not the person's (Settings › AI Integrations refuses to save it).
     pub(crate) synthetic_pass: bool,
