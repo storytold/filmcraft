@@ -746,6 +746,17 @@ fn run_that_stops_early_or_replaces_the_project_warns_about_dropped_edits() {
         assert!(o.status.success() && stderr.contains("they are kept in "), "{replace}: {stderr}");
         assert_eq!(stderr.contains(&format!("leave out --save: it writes the project open at the end over {proj}")), warns, "{replace}: {stderr}");
     }
+    // the script names `--project` in another way: `--save` still writes over that file
+    let path = std::path::Path::new(&proj);
+    let spelled = path.parent().unwrap().join(".").join(path.file_name().unwrap()).to_str().unwrap().to_string();
+    let opens_spelled = format!("{{\"id\":\"file.open\",\"params\":{{\"path\":{}}}}}\n", json!(spelled));
+    let o = run_script(&["--project", &proj, "--save", "run", "-"], &format!("{opens_other}{opens_spelled}{new_bin}{{\"id\":\"file.newProject\"}}\n"));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && stderr.contains("leave out --save: it writes"), "{stderr}");
+    // `--save-as` onto the `--project` file writes over it too
+    let o = run_script(&["--project", &proj, "--save-as", &proj, "run", "-"], &format!("{new_bin}{{\"id\":\"file.newProject\"}}\n"));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && stderr.contains("leave out --save-as: it writes"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
