@@ -3263,6 +3263,35 @@ fn first_timecode_edit_after_undo_uses_the_replacement_start() {
 }
 
 #[test]
+fn first_timecode_edit_after_the_file_was_away_uses_the_replacement_start() {
+    let root = temp_root("timecode-edit-after-away");
+    let path = root.join("clip.mxf");
+    make_mxf(&path, filmcraft_time::FrameRate::FPS_25, 100, false, 1);
+    let (mut s, items, seq) = session_with(&[&path]);
+    let item = items[0];
+    s.edit("Rename", |p, _| {
+        p.item_mut(seq).unwrap().name = "renamed".into();
+        Ok(())
+    })
+    .unwrap();
+    let replacement = root.join("replacement.mxf");
+    make_mxf(&replacement, filmcraft_time::FrameRate::FPS_25, 300, false, 1);
+    std::fs::rename(replacement, &path).unwrap();
+    date_later(&path, 2);
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    s.undo().unwrap();
+    // the clip is drawn while its file is away, and the same file comes back
+    let away = root.join("away.mxf");
+    std::fs::rename(&path, &away).unwrap();
+    let _ = frame_rgba(&mut s, 3, 1.0);
+    std::fs::rename(&away, &path).unwrap();
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 500})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(300));
+}
+
+#[test]
 fn first_timecode_edit_after_unobserved_replacement_keeps_the_new_start() {
     let root = temp_root("timecode-edit-before-refresh");
     let path = root.join("clip.mxf");

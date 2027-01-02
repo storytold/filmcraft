@@ -282,6 +282,10 @@ fn imported_start_is_current(s: &Session, item: ItemId, media: &filmcraft_projec
     if media.offline || read.identity.is_none() || s.pending_reads.awaits(path) {
         return false;
     }
+    // The slate shown while the file was away repeats the clip's own info, so it says nothing of the file.
+    if s.media.offline_status(item).is_some() {
+        return false;
+    }
     // Undo can restore older MediaInfo while take_records installs a newer read.
     // That path drops the cached source. Require an open original that agrees
     // with this clip's timecode before skipping the independent reader.
