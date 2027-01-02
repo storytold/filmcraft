@@ -813,3 +813,52 @@ fn the_sessions_run_on_the_hardware_encoder() {
         }
     }
 }
+
+/// The hardware's files say their colours in the container as ours do, H.265 carries the tag players expect, and each
+/// of its sync samples is a clean start.
+#[test]
+fn hardware_files_carry_colour_box_and_tag() {
+    filmcraft_platform::register();
+    let (p, seq, m) = project(70);
+    let h265 = hevc_available().then(|| ("colr-hevc", hevc_settings(), *b"hvc1"));
+    let h264 = hardware(&hardware_settings(), W, H).map(|_| ("colr-h264", hardware_settings(), *b"avc1"));
+    for (name, settings, tag) in h264.into_iter().chain(h265) {
+        for (file_name, multiplexer) in
+            [(format!("{name}.mp4"), filmcraft_export::Multiplexer::Mp4), (format!("{name}.mov"), filmcraft_export::Multiplexer::Mov)]
+        {
+            let path = tmp(&file_name);
+            let s = ExportSettings { path: path.clone(), include_audio: false, multiplexer, ..settings.clone() };
+            let report = export(&p, seq, &s, &m, &Progress::default()).unwrap_or_else(|e| panic!("{file_name}: {e}"));
+            assert_eq!(report.encoder.as_deref(), Some("VideoToolbox"), "{file_name}: {:?}", report.warnings);
+            let bytes = std::fs::read(&path).unwrap();
+            let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+            let vt = file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap();
+            let entry = &file.tracks[vt].entries[0];
+            assert_eq!(entry.format.0, tag, "{file_name}");
+            let color = entry.video.as_ref().and_then(|v| v.color.clone());
+            let bt709 = filmcraft_isobmff::ColorInfo::Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false };
+            assert_eq!(color, Some(bt709), "{file_name}");
+            if settings.format == Format::Hevc {
+                let syncs = file.tracks[vt].samples.iter().enumerate().filter(|(_, s)| s.is_sync);
+                for (i, _) in syncs {
+                    let data = file.read_sample(bytes.as_slice(), vt, i).unwrap();
+                    assert!(idr_only(&data), "{file_name}: sync sample {i} is not an IDR picture");
+                }
+            }
+        }
+    }
+}
+
+/// Whether every slice of a length-prefixed H.265 sample belongs to an IDR picture (NAL unit types 19 and 20), so
+/// that nothing after it refers back past it.
+fn idr_only(sample: &[u8]) -> bool {
+    let mut rest = sample;
+    let mut slices = Vec::new();
+    while let Some((len, tail)) = rest.split_first_chunk::<4>() {
+        let Some((nal, next)) = tail.split_at_checked(u32::from_be_bytes(*len) as usize) else { return false };
+        // types 0 to 31 carry picture data
+        slices.extend(nal.first().map(|b| (b >> 1) & 0x3f).filter(|t| *t < 32));
+        rest = next;
+    }
+    !slices.is_empty() && slices.iter().all(|t| matches!(t, 19 | 20))
+}
