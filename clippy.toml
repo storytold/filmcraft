@@ -25,7 +25,7 @@ disallowed-types = [
     # FilmCraft's own entries.
     { path = "egui::RichText", reason = "use craft_ui::display::Text (role, shade, tone) or Text::styled spans" },
     { path = "egui::Label", reason = "use craft_ui::display::Text, or craft_ui::text::SelectableText for text to copy" },
-    { path = "egui::Grid", reason = "use craft_ui::layout::BodyLayout::grid, or craft_ui::table::Table for rows to select" },
+    { path = "egui::Grid", reason = "use craft_ui::layout_components::Grid, or craft_ui::table::Table for rows to select" },
     { path = "egui::Window", reason = "use a craft_ui::dialog::DialogHost dialog" },
 ]
 cognitive-complexity-threshold = 30
