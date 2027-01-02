@@ -558,6 +558,35 @@ fn select_next_graphic_and_reset_duration() {
     assert_eq!(q.find_item(ClipId(b)).unwrap().1.duration, rate.snap_nearest(Tick::from_seconds_f64(2.0)));
 }
 
+/// Reset Duration moves the end of the graphic as a trim does: a fade-out stays on the end, and the clip stops at the
+/// next one.
+#[test]
+fn reset_duration_moves_the_end_with_its_fade() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let text = |s: &mut Session, seconds: f64, length: f64| {
+        let time = Tick::from_seconds_f64(seconds).0;
+        ClipId(s.execute("graphics.newText", json!({"text": "Title", "time": time, "seconds": length, "track": 0})).unwrap()["clip"].as_u64().unwrap())
+    };
+    let (free, next) = (text(&mut s, 700.0, 2.0), text(&mut s, 720.0, 2.0));
+    let before_next = text(&mut s, 717.0, 2.0);
+    let end = |s: &Session, c: ClipId| {
+        let q = s.active_sequence().unwrap();
+        let (track, it) = q.find_item(c).unwrap();
+        let fade = q.track(track).unwrap().transitions.iter().find(|t| t.from == Some(c)).unwrap();
+        assert_eq!(rate.frame_at(fade.end()), rate.frame_at(it.end()), "the fade ends with the clip");
+        it.end()
+    };
+    let start = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_item(c).unwrap().1.start;
+    for c in [free, before_next] {
+        s.execute("sequence.applyVideoTransition", json!({"clip": c.0, "edge": "out", "frames": 10})).unwrap();
+        let old = end(&s, c);
+        s.execute("graphics.resetDuration", json!({"clip": c.0})).unwrap();
+        assert!(end(&s, c) > old);
+    }
+    assert_eq!(end(&s, before_next), start(&s, next));
+}
+
 #[test]
 fn new_layer_from_file_places_the_image_above() {
     let mut s = demo();
