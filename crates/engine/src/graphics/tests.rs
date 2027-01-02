@@ -184,6 +184,192 @@ fn typing_coalesces_into_one_undo_step_and_props_set() {
     assert_eq!(text_of(&layers(&s, clip)[0]), "");
 }
 
+#[test]
+fn new_text_inherits_the_selected_title_look_but_not_its_content_or_geometry() {
+    let mut s = demo();
+    let first = s.execute("graphics.newText", json!({"text": "Source", "position": [200, 300]})).unwrap();
+    let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute(
+        "graphics.set",
+        json!({"clip": source.0, "props": {
+            "font": "JetBrains Mono", "font_style": "Bold", "size": 156,
+            "align": "center", "fill_color": "#ffcc00", "stroke": true,
+            "stroke_width": 8, "shadow": true, "shadow_blur": 24
+        }}),
+    )
+    .unwrap();
+    // An animated property remains with the original layer rather than becoming part of the
+    // reusable title appearance.
+    s.execute("graphics.set", json!({"clip": source.0, "keyframe": true, "time": 0, "props": {"fill_color": "#ffcc00"}})).unwrap();
+    let second = s.execute("graphics.newText", json!({"text": "Fresh", "position": [700, 800], "newClip": true})).unwrap();
+    let fresh = ClipId(second["clip"].as_u64().unwrap());
+    let source = &layers(&s, source)[0];
+    let fresh_layer = &layers(&s, fresh)[0];
+    let LayerContent::Text(fresh_text) = &fresh_layer.content else { panic!() };
+    assert_eq!(fresh_text.text, "Fresh");
+    assert_eq!((fresh_layer.transform.position.x, fresh_layer.transform.position.y), (700.0, 800.0));
+    assert_eq!((fresh_text.font.as_str(), fresh_text.style.as_str(), fresh_text.size, fresh_text.align), ("JetBrains Mono", "Bold", 156.0, 1));
+    assert_eq!(fresh_layer.appearance, source.appearance);
+    let item = s.active_sequence().unwrap().find_item(fresh).unwrap().1;
+    assert!(item.effects.iter().find(|e| e.effect == "graphic_text").unwrap().params["fill_color"].keyframes.is_empty());
+}
+
+#[test]
+fn new_text_inherits_the_last_finished_title_after_deselection() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Titles", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
+    let first = s.execute("graphics.newText", json!({"text": "Source", "position": [200, 300], "time": 0, "seconds": 1})).unwrap();
+    let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute(
+        "graphics.set",
+        json!({"clip": source.0, "props": {
+            "font": "JetBrains Mono", "font_style": "Bold", "size": 156,
+            "align": "center", "fill_color": "#ffcc00", "stroke": true, "stroke_width": 8
+        }}),
+    )
+    .unwrap();
+    // Esc ends editing; a true timeline deselection must still remember the finished title's
+    // fixed appearance for the next, independent graphic block.
+    s.state.selection.clear();
+    s.state.graphic_layers.clear();
+    s.execute("playhead.set", json!({"time": Tick::from_seconds_f64(1.0).0})).unwrap();
+    assert!(
+        matches!(super::selected_text_layer(&s).map(|layer| &layer.params["font"].value), Some(filmcraft_project::ParamValue::Text(font)) if font == "JetBrains Mono")
+    );
+    let second = s.execute("graphics.newText", json!({"text": "Fresh", "position": [700, 800], "seconds": 1})).unwrap();
+    let fresh = ClipId(second["clip"].as_u64().unwrap());
+    assert_ne!(fresh, source, "the next title is its own graphic clip");
+    let source = &layers(&s, source)[0];
+    let fresh_layer = &layers(&s, fresh)[0];
+    let LayerContent::Text(fresh_text) = &fresh_layer.content else { panic!() };
+    assert_eq!(fresh_text.text, "Fresh");
+    assert_eq!((fresh_layer.transform.position.x, fresh_layer.transform.position.y), (700.0, 800.0));
+    assert_eq!((fresh_text.font.as_str(), fresh_text.style.as_str(), fresh_text.size, fresh_text.align), ("JetBrains Mono", "Bold", 156.0, 1));
+    assert_eq!(fresh_layer.appearance, source.appearance);
+}
+
+#[test]
+fn new_text_inherits_the_title_under_the_playhead_after_deselection() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Titles", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
+    let first = s.execute("graphics.newText", json!({"text": "Source", "time": 0, "seconds": 5})).unwrap();
+    let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute("graphics.set", json!({"clip": source.0, "props": {"font": "JetBrains Mono", "size": 156}})).unwrap();
+    s.state.selection.clear();
+    s.state.graphic_layers.clear();
+
+    let second = s.execute("graphics.newText", json!({"text": "Fresh", "newClip": true})).unwrap();
+    let fresh = ClipId(second["clip"].as_u64().unwrap());
+    let LayerContent::Text(text) = &layers(&s, fresh)[0].content else { panic!() };
+    assert_eq!((text.font.as_str(), text.size), ("JetBrains Mono", 156.0));
+}
+
+#[test]
+fn explicit_new_text_size_overrides_the_inherited_size() {
+    let mut s = demo();
+    let first = s.execute("graphics.newText", json!({"text": "Source", "size": 156})).unwrap();
+    let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute("graphics.selectLayer", json!({"clip": source.0, "layers": [0]})).unwrap();
+
+    let second = s.execute("graphics.newText", json!({"text": "Fresh", "size": 40, "newClip": true})).unwrap();
+    let fresh = ClipId(second["clip"].as_u64().unwrap());
+    let LayerContent::Text(text) = &layers(&s, fresh)[0].content else { panic!() };
+    assert_eq!(text.size, 40.0);
+}
+
+#[test]
+fn finished_title_style_survives_moving_the_playhead_earlier() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Titles", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
+    let first = s.execute("graphics.newText", json!({"text": "Later", "time": Tick::from_seconds_f64(20.0).0, "seconds": 5})).unwrap();
+    let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute("graphics.set", json!({"clip": source.0, "props": {"font": "JetBrains Mono", "size": 156}})).unwrap();
+
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    s.execute("playhead.set", json!({"time": Tick::from_seconds_f64(10.0).0})).unwrap();
+    let second = s.execute("graphics.newText", json!({"text": "Earlier", "seconds": 5})).unwrap();
+    let fresh = ClipId(second["clip"].as_u64().unwrap());
+    let LayerContent::Text(text) = &layers(&s, fresh)[0].content else { panic!() };
+    assert_eq!((text.font.as_str(), text.size), ("JetBrains Mono", 156.0));
+}
+
+#[test]
+fn new_text_inherits_the_last_edited_title_after_timeline_selection_changes() {
+    for action in ["clear", "replace", "toggle", "gap", "transition"] {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Titles", "video": 1, "audio": 1})).unwrap();
+        let shape = s.execute("graphics.newShape", json!({"seconds": 1})).unwrap()["clip"].clone();
+        s.execute("graphics.newText", json!({"text": "A", "time": Tick::from_seconds_f64(5.0).0, "newClip": true, "font": "Inter", "size": 40})).unwrap();
+        s.execute("edit.deselectAll", json!({})).unwrap();
+        let b = s.execute("graphics.newText", json!({"text": "B", "time": Tick::from_seconds_f64(20.0).0, "newClip": true})).unwrap()["clip"].clone();
+        s.execute("graphics.set", json!({"clip": b, "props": {"font": "JetBrains Mono", "size": 156}})).unwrap();
+        let (command, args) = match action {
+            "replace" => ("timeline.select", json!({"clips": [shape]})),
+            "toggle" => ("timeline.select", json!({"clips": [b], "toggle": true})),
+            "gap" => ("timeline.selectGap", json!({"track": "V1", "seconds": 15})),
+            "transition" => ("timeline.select", json!({"transitions": []})),
+            _ => ("timeline.select", json!({"clips": []})),
+        };
+        s.execute(command, args).unwrap();
+        let third = s.execute("graphics.newText", json!({"text": "C", "newClip": true})).unwrap();
+        let fresh = ClipId(third["clip"].as_u64().unwrap());
+        let LayerContent::Text(text) = &layers(&s, fresh)[0].content else { panic!() };
+        assert_eq!((text.font.as_str(), text.size), ("JetBrains Mono", 156.0), "{action}");
+    }
+}
+
+#[test]
+fn switching_sequence_tabs_remembers_the_last_selected_title() {
+    let mut s = Session::default();
+    let main = filmcraft_project::ItemId(
+        s.execute("file.newSequence", json!({"name": "Titles", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap()["sequence"]
+            .as_u64()
+            .unwrap(),
+    );
+    let first = s.execute("graphics.newText", json!({"text": "First", "size": 100, "seconds": 5})).unwrap();
+    let first = ClipId(first["clip"].as_u64().unwrap());
+    s.execute("graphics.selectLayer", json!({"clip": first.0, "layers": [0]})).unwrap();
+    s.execute("edit.deselectAll", json!({})).unwrap();
+
+    let other = filmcraft_project::ItemId(
+        s.execute("file.newSequence", json!({"name": "Other", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap()["sequence"]
+            .as_u64()
+            .unwrap(),
+    );
+    s.execute("sequence.open", json!({"item": main.0})).unwrap();
+    let second = s.execute("graphics.newText", json!({"text": "Latest", "size": 156, "time": Tick::from_seconds_f64(20.0).0, "seconds": 5})).unwrap();
+    let second = ClipId(second["clip"].as_u64().unwrap());
+    s.execute("graphics.selectLayer", json!({"clip": second.0, "layers": [0]})).unwrap();
+    s.execute("playhead.set", json!({"time": Tick::from_seconds_f64(22.0).0})).unwrap();
+
+    s.execute("sequence.open", json!({"item": other.0})).unwrap();
+    s.execute("sequence.open", json!({"item": main.0})).unwrap();
+    let fresh = s.execute("graphics.newText", json!({"text": "Fresh", "newClip": true})).unwrap();
+    let fresh = ClipId(fresh["clip"].as_u64().unwrap());
+    let LayerContent::Text(text) = &layers(&s, fresh)[0].content else { panic!() };
+    assert_eq!(text.size, 156.0, "the title selected before switching tabs is the remembered style");
+}
+
+#[test]
+fn whole_title_character_style_becomes_the_next_titles_base_style() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Titles", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
+    let first = s.execute("graphics.newText", json!({"text": "Source", "seconds": 5})).unwrap();
+    let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute("graphics.set", json!({"clip": source.0, "props": {"fill_kind": "linear gradient"}})).unwrap();
+    s.execute("graphics.setCharStyle", json!({"clip": source.0, "style": {"color": "#ff0000", "size": 156}})).unwrap();
+    s.execute("edit.deselectAll", json!({})).unwrap();
+
+    let second = s.execute("graphics.newText", json!({"text": "Fresh", "newClip": true})).unwrap();
+    let fresh = ClipId(second["clip"].as_u64().unwrap());
+    let item = s.active_sequence().unwrap().find_item(fresh).unwrap().1;
+    let effect = item.effects.iter().find(|effect| effect.effect == "graphic_text").unwrap();
+    assert_eq!(effect.params["size"].value, filmcraft_project::ParamValue::Float(156.0));
+    assert_eq!(effect.params["fill_color"].value, filmcraft_project::ParamValue::Color([1.0, 0.0, 0.0, 1.0]));
+    assert_eq!(effect.params["fill_kind"].value, filmcraft_project::ParamValue::Choice(0));
+    assert!(effect.layer.as_deref().is_none_or(|layer| layer.runs.is_empty()), "the source character ranges are not copied");
+}
+
 /// The older convention of a typing session: a first change with `merge: false` (or none), the
 /// rest with `merge: true`, is one undo step; the next session's first change starts another.
 #[test]

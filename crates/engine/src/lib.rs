@@ -580,6 +580,10 @@ pub struct EditorState {
     /// Selected layers (indices among the graphic layers, 0 = back) of the selected graphic clip.
     #[serde(default)]
     pub graphic_layers: Vec<usize>,
+    /// Last text layer explicitly finished in each sequence. This is transient editor context,
+    /// used to seed the next independent title even after the playhead moves away.
+    #[serde(skip)]
+    pub last_text_styles: std::collections::BTreeMap<ItemId, filmcraft_project::EffectInstance>,
     /// The mask being edited on the Program monitor (Effect Controls selection).
     #[serde(default)]
     pub selected_mask: Option<masks::MaskSel>,
@@ -1732,6 +1736,15 @@ impl Session {
     }
 
     // ---- accessors ----
+
+    /// Record the outgoing title while its clip and layer still belong to the active sequence.
+    /// Use this for timeline selection changes, not for restoring snapshots or pruning deleted clips.
+    pub(crate) fn replace_clip_selection(&mut self, clips: Vec<ClipId>) {
+        if self.state.selection != clips {
+            crate::graphics::remember_selected_text_style(self);
+            self.state.selection = clips;
+        }
+    }
 
     pub fn active_sequence(&self) -> Option<&Sequence> {
         self.state.active_sequence.and_then(|s| self.project.sequence(s))

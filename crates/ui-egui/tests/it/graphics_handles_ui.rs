@@ -260,14 +260,17 @@ fn type_tool_drag_makes_paragraph_text_and_a_click_point_text() {
     let edit = d.rect("program.textEdit");
     assert!((edit[2] - (b.0 - a.0)).abs() < 3.0, "{edit:?}");
 
-    // a click makes point text, in the same graphic
+    // After finishing that block, a blank-canvas click makes an independent point-text Graphic.
     d.ok("ui.key", json!({"key": "Escape"}));
     let c = at(0.3, 0.2);
     d.ok("ui.click", json!({"x": c.0, "y": c.1}));
     d.ok("ui.type", json!({"text": "Title"}));
-    let list = d.exec("graphics.list", json!({"clip": clip}));
-    assert_eq!(list["layers"][1]["textType"], "point");
-    assert_eq!(list["layers"][1]["box"], json!(null));
+    let point = d.exec("graphics.list", json!({}));
+    assert_ne!(point["clip"].as_u64().unwrap(), clip, "the next text block is a separate Graphic clip");
+    assert_eq!(point["layers"][0]["textType"], "point");
+    assert_eq!(point["layers"][0]["box"], json!(null));
+    let paragraph = d.exec("graphics.list", json!({"clip": clip}));
+    assert_eq!(paragraph["layers"].as_array().unwrap().len(), 1, "the finished paragraph Graphic is unchanged");
 }
 
 /// Composition updates and the final commit belong to one text-edit undo step.
