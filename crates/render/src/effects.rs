@@ -886,9 +886,9 @@ fn box_rows(px: &mut [f32], w: usize, r: usize, repeat: bool) {
     );
 }
 
-fn transpose(img: &Image) -> Image {
+/// Write `img` with its axes swapped over `out`, an image of `img.h`×`img.w`.
+fn transpose_into(img: &Image, out: &mut Image) {
     let (w, h) = (img.w, img.h);
-    let mut out = Image::new(h, w);
     const B: usize = 32;
     out.px.par_chunks_mut(h * 4 * B).enumerate().for_each(|(bi, chunk)| {
         let x0 = bi * B;
@@ -902,7 +902,6 @@ fn transpose(img: &Image) -> Image {
             }
         }
     });
-    out
 }
 
 /// Gaussian blur via 3 box passes per axis (O(1) per pixel for any radius).
@@ -922,15 +921,21 @@ pub(crate) fn gaussian_boxes(w: usize, h: usize, sigma_x: f32, sigma_y: f32) -> 
 
 /// Box passes of radii `rx` along rows, then `ry` along columns.
 pub(crate) fn box_blur(img: &mut Image, rx: &[u32], ry: &[u32], repeat_edge: bool) {
+    let mut turned = if ry.is_empty() { Image::new(0, 0) } else { Image::new(img.h, img.w) };
+    box_blur_with(img, rx, ry, repeat_edge, &mut turned);
+}
+
+/// [`box_blur`] with the `img.h`×`img.w` image its column passes work on, whatever it holds.
+pub(crate) fn box_blur_with(img: &mut Image, rx: &[u32], ry: &[u32], repeat_edge: bool, turned: &mut Image) {
     for r in rx {
         box_rows(&mut img.px, img.w, *r as usize, repeat_edge);
     }
     if !ry.is_empty() {
-        let mut t = transpose(img);
+        transpose_into(img, turned);
         for r in ry {
-            box_rows(&mut t.px, t.w, *r as usize, repeat_edge);
+            box_rows(&mut turned.px, turned.w, *r as usize, repeat_edge);
         }
-        *img = transpose(&t);
+        transpose_into(turned, img);
     }
 }
 
