@@ -837,3 +837,244 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+/// The Export page with a short sound export of `clip.wav` to the test's folder.
+fn short_wave(d: &mut Driver) -> String {
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 0.0, "customEnd": 0.25}}),
+    );
+    d.frames(2);
+    d.path("clip.wav")
+}
+
+fn exports_done(d: &mut Driver) -> bool {
+    d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn says(d: &Driver, text: &str) -> bool {
+    d.harness.query_all_by_label_contains(text).next().is_some()
+}
+
+/// Export asks before it replaces a file, naming it and its folder. Cancel, which Enter answers too, changes nothing;
+/// Replace exports. A command does not ask.
+#[test]
+fn export_asks_before_it_replaces_a_file() {
+    let mut d = Driver::new("replace-page");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("export.button");
+    assert!(d.app().session.jobs.is_empty(), "nothing is exported before the answer");
+    std::fs::write(&file, b"written while the question is open").unwrap();
+    d.click("export.replace.ok");
+    d.frames(2);
+    assert!(d.app().session.jobs.is_empty(), "the answer was about the file as it was");
+    assert!(says(&d, "“clip.wav” already exists"), "the question names the file");
+    assert!(says(&d, &format!("Folder: {}", d.dir.to_string_lossy())), "and the folder");
+    d.snapshot("export-replace");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert!(!d.has("export.replace.ok") && d.app().session.jobs.is_empty(), "Enter is Cancel");
+    assert_eq!(std::fs::read(&file).unwrap(), b"written while the question is open");
+
+    d.click("export.button");
+    d.click("export.replace.ok");
+    assert_eq!(d.app().session.jobs.len(), 1);
+    d.wait_until("the export", exports_done);
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+
+    d.exec("file.exportMedia", json!({"path": file, "preset": "Waveform Audio 48 kHz 16-bit", "wait": true}));
+    d.frames(2);
+    assert!(!d.has("export.replace.ok"), "a command does not ask");
+}
+
+/// The question is about the sequence that was exported: another one activated while it is open is not exported in its
+/// place.
+#[test]
+fn replace_exports_the_sequence_that_was_asked_about() {
+    let mut d = Driver::new("replace-sequence");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    let asked = d.app().session.state.active_sequence.unwrap();
+    d.click("export.sendToQueue");
+    d.exec("file.newSequence", json!({"name": "Another"}));
+    assert_ne!(d.app().session.state.active_sequence, Some(asked));
+    d.click("export.replace.ok");
+    d.frames(2);
+    let queued: Vec<_> = d.app().session.export_queue.items.iter().map(|item| item.sequence).collect();
+    assert_eq!(queued, [asked]);
+}
+
+/// Send to Queue asks too, and Start does not ask again about what was agreed. A name another queued export writes gets
+/// a number instead. Start and Retry ask about a file made or changed while the export waited.
+#[test]
+fn the_queue_asks_about_files_made_or_changed_while_it_waited() {
+    let mut d = Driver::new("replace-queue");
+    let file = short_wave(&mut d);
+    std::fs::write(&file, b"earlier").unwrap();
+    d.click("export.sendToQueue");
+    assert!(d.queue().is_empty(), "not queued before the answer");
+    d.click("export.replace.cancel");
+    assert!(d.queue().is_empty());
+    d.click("export.sendToQueue");
+    d.click("export.replace.ok");
+    d.click("export.sendToQueue");
+    assert!(!d.has("export.replace.ok"), "it gets a number, so it replaces nothing");
+    assert_eq!(d.queue().len(), 2);
+    assert!(d.has("export.warnings.close"), "the number is told");
+    d.click("export.warnings.close");
+
+    // the second one's file appears while it waits
+    let second = d.path("clip_2.wav");
+    std::fs::write(&second, b"made meanwhile").unwrap();
+    d.click("export.queue.start");
+    assert!(says(&d, "“clip_2.wav” already exists"), "only the file not agreed to");
+    d.click("export.replace.cancel");
+    d.frames(5);
+    assert!(d.queue().iter().all(|item| item["status"] == "ready") && !d.app().session.export_queue.running);
+    assert_eq!(std::fs::read(&second).unwrap(), b"made meanwhile");
+    d.click("export.queue.start");
+    std::fs::write(&second, b"written while the question is open").unwrap();
+    d.click("export.replace.ok");
+    d.frames(2);
+    assert!(says(&d, "“clip_2.wav” already exists") && !d.app().session.export_queue.running, "asked again");
+    d.click("export.replace.ok");
+    d.wait_until("the queue", |d| !d.app().session.export_queue.is_active());
+    assert!(std::fs::read(&second).unwrap().starts_with(b"RIFF"));
+
+    let id = d.queue()[0]["id"].clone();
+    let retry = format!("export.queue.item.{id}.retry");
+    d.frames(2);
+    d.click(&retry);
+    assert!(!d.has("export.replace.ok"), "the file is its own");
+    d.wait_until("the retry", |d| !d.app().session.export_queue.is_active());
+    std::fs::write(&file, b"someone else's").unwrap();
+    d.frames(2);
+    d.click(&retry);
+    assert!(d.has("export.replace.ok"), "another file under its name");
+    d.click("export.replace.cancel");
+    assert_eq!(std::fs::read(&file).unwrap(), b"someone else's");
+}
+
+/// A name with the queue's number is asked about for what is beside it. A file two waiting exports replace is named once.
+#[test]
+fn the_queue_asks_about_a_caption_file_beside_its_number() {
+    let mut d = Driver::new("replace-captions");
+    short_wave(&mut d);
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    d.app().ui.export.settings.caption_sidecar = Some("srt".into());
+    d.frames(2);
+    std::fs::write(d.path("clip_2.srt"), b"earlier").unwrap();
+    d.click("export.sendToQueue");
+    assert!(!d.has("export.replace.ok"));
+    d.click("export.sendToQueue");
+    assert!(says(&d, "“clip_2.srt” already exists"));
+    d.click("export.replace.cancel");
+    assert_eq!(d.queue().len(), 1);
+
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    d.exec("export.queue.add", json!({"path": d.path("clip.aiff"), "format": "aiff", "captionSidecar": "srt", "range": range}));
+    std::fs::write(d.path("clip.srt"), b"made meanwhile").unwrap();
+    d.frames(2);
+    d.click("export.queue.start");
+    assert!(says(&d, "“clip.srt” already exists"));
+    assert!(!says(&d, "These files are replaced too"), "both write it, it is named once");
+    d.click("export.replace.cancel");
+}
+
+/// Quick Export asks too, and Cancel brings it back so another name can be typed. A file chosen in the save dialog,
+/// which has asked already, is not asked about twice, unless it changed since.
+#[test]
+fn quick_export_asks_once_and_comes_back_after_cancel() {
+    let mut d = Driver::new("replace-quick");
+    short_wave(&mut d);
+    let file = d.path("quick.wav");
+    std::fs::write(&file, b"earlier").unwrap();
+    d.app().ui.export.quick_preset = "Waveform Audio 48 kHz 16-bit".into();
+    d.app().ui.export.quick_path = file.clone();
+    d.click("header.quickExport");
+    d.click("quickExport.go");
+    assert!(d.has("export.replace.ok"));
+    d.click("export.replace.cancel");
+    d.frames(3);
+    assert!(d.has("quickExport.go"), "Quick Export is open again");
+    assert!(d.app().session.jobs.is_empty());
+
+    for changed in [true, false] {
+        d.click("quickExport.location");
+        d.answer_pick(Picked::Saved { path: PathBuf::from(&file), file_type: None });
+        if changed {
+            std::fs::write(&file, b"written after the save dialog").unwrap();
+        }
+        d.click("quickExport.go");
+        assert_eq!(d.has("export.replace.ok"), changed);
+        if changed {
+            d.click("export.replace.cancel");
+            d.frames(3);
+        }
+    }
+    d.wait_until("the export", exports_done);
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
+
+    // what the save dialog has not asked about is asked about alone
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    d.exec("export.presets.save", json!({"name": "With captions", "from": "Waveform Audio 48 kHz 16-bit", "captionSidecar": "srt"}));
+    std::fs::write(d.path("quick.srt"), b"earlier").unwrap();
+    d.app().ui.export.quick_preset = "With captions".into();
+    d.frames(2);
+    d.click("header.quickExport");
+    d.click("quickExport.location");
+    d.answer_pick(Picked::Saved { path: PathBuf::from(&file), file_type: None });
+    for _ in 0..2 {
+        d.click("quickExport.go");
+        assert!(says(&d, "“quick.srt” already exists"));
+        assert!(!says(&d, "These files are replaced too"));
+        d.click("export.replace.cancel");
+        d.frames(3);
+    }
+}
+
+/// What an export the window started says about itself is shown until it is closed, not only written to the log. A
+/// command answers with its warnings instead.
+#[test]
+fn the_warnings_of_an_export_are_shown() {
+    let mut d = Driver::new("warnings");
+    d.exec("markers.markIn", json!({"frame": 12}));
+    d.exec("markers.markOut", json!({"frame": 12}));
+    d.click("header.quickExport");
+    let file = d.path("quick.wav");
+    d.ok("ui.set", json!({"export": {"quickPreset": "Waveform Audio 48 kHz 16-bit", "quickPath": file}}));
+    d.frames(2);
+    d.click("quickExport.go");
+    assert!(d.has("export.warnings.close"), "one frame only: {}", d.app().ui.status);
+    // a real click holds the button for some frames: the window stays under it
+    let close = json!({"id": "export.warnings.close"});
+    d.ok("ui.drag", json!({"from": close, "to": close, "steps": 6, "hold": true}));
+    d.frames(3);
+    assert!(d.has("export.warnings.close"), "it stays while its button is held");
+    d.ok("ui.release", json!({}));
+    d.frames(2);
+    assert!(!d.has("export.warnings.close"));
+    d.wait_until("the export", exports_done);
+    d.exec("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": d.path("command.wav"), "wait": true}));
+    d.frames(2);
+    assert!(!d.has("export.warnings.close"), "a command answers with its warnings instead");
+}
+
+/// A retry that finds its name taken gets a number, and the window says so.
+#[test]
+fn a_retry_that_gets_a_number_says_so() {
+    let mut d = Driver::new("warnings-retry");
+    short_wave(&mut d);
+    d.click("export.sendToQueue");
+    let first = d.queue()[0]["id"].as_u64().unwrap();
+    d.click(&format!("export.queue.item.{first}.cancel"));
+    d.click("export.sendToQueue");
+    assert!(!d.has("export.warnings.close"), "the cancelled one let go of the name");
+    d.frames(2);
+    d.click(&format!("export.queue.item.{first}.retry"));
+    assert!(d.has("export.warnings.close"), "the new name is told: {}", d.app().ui.status);
+    d.wait_until("the queue", exports_done);
+}

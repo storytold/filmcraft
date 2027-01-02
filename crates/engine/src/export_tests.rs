@@ -167,6 +167,214 @@ fn each_job_reports_the_kind_that_started_it() {
     }
 }
 
+/// Asked to look at the files, `export.resolve` names those the export would replace: its own, the caption file, the
+/// channel files of an OP-Atom MXF, and of an image sequence the numbered stills it writes, not a still past its end or
+/// another file of the folder.
+#[test]
+fn resolve_names_the_files_an_export_would_replace() {
+    let dir = Scratch::new("replaces");
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 1.0, "text": "Hello"})).unwrap();
+    let sound = dir.path("atom.mxf");
+    let channel = filmcraft_export::opatom_audio_paths(&sound, 2).remove(1);
+    let channel_name = Path::new(&channel).file_name().unwrap().to_string_lossy().into_owned();
+    for file in ["clip.wav", "clip.srt", "shot003.png", "shot009.png", "shot010.png", "shot3.png", "shot003.jpg", "other.wav", &channel_name] {
+        std::fs::write(dir.path(file), b"earlier").unwrap();
+    }
+    let mut replaces = |params: Value| {
+        let mut asked = params.clone();
+        asked["checkFiles"] = json!(true);
+        assert!(s.execute("export.resolve", params).unwrap().get("replaces").is_none(), "only when asked");
+        s.execute("export.resolve", asked).unwrap()["replaces"].clone()
+    };
+    let range = json!({"startFrame": 0, "endFrame": 10});
+    assert_eq!(replaces(json!({"path": dir.path("clip.wav"), "format": "wav"})), json!(["clip.wav"]));
+    assert_eq!(replaces(json!({"path": dir.path("new.wav"), "format": "wav"})), json!([]));
+    assert_eq!(replaces(json!({"path": dir.path("clip.wav"), "format": "wav", "captionSidecar": "srt"})), json!(["clip.wav", "clip.srt"]));
+    assert_eq!(replaces(json!({"path": dir.path("shot.png"), "format": "png", "range": range})), json!(["shot003.png", "shot009.png"]));
+    assert_eq!(replaces(json!({"path": sound, "format": "mxf-opatom"})), json!([channel_name]));
+
+    // where the file system takes an accent written as one letter or as two for the same name, both find the still
+    for file in ["cafe\u{301}004.png", "na\u{ef}ve004.png", "caf\u{e9}_2004.png"] {
+        std::fs::write(dir.path(file), b"earlier").unwrap();
+    }
+    let same = Path::new(&dir.path("caf\u{e9}004.png")).exists();
+    let found = replaces(json!({"path": dir.path("caf\u{e9}.png"), "format": "png", "range": range}));
+    assert_eq!(found, if same { json!(["caf\u{e9}004.png"]) } else { json!([]) }, "and not another name with an accent");
+    std::fs::write(dir.path("na\u{ef}ve005.png"), b"earlier").unwrap();
+    let found = replaces(json!({"path": dir.path("na\u{ef}ve.png"), "format": "png", "range": range}));
+    assert_eq!(found, json!(["na\u{ef}ve004.png", "na\u{ef}ve005.png"]));
+}
+
+/// A retry need not ask about the file the item's own run left, only about another one, or that one written again.
+#[test]
+fn a_retried_export_replaces_its_own_file_but_not_a_changed_one() {
+    let dir = Scratch::new("own-file");
+    let mut s = demo();
+    let path = dir.path("clip.wav");
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    let added = s.execute("export.queue.add", json!({"path": path, "format": "wav", "range": range})).unwrap();
+    let id = added["added"][0].as_u64().unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert!(crate::export_tools::queue_replaces(&s, Some(id)).is_empty());
+    std::fs::write(&path, b"another").unwrap();
+    assert_eq!(crate::export_tools::queue_replaces(&s, Some(id)).len(), 1);
+}
+
+/// A run that ends before it writes leaves the file that was there, which is not the item's own.
+#[test]
+fn a_run_that_wrote_nothing_does_not_make_the_file_its_own() {
+    let dir = Scratch::new("not-own-file");
+    let mut s = demo();
+    let path = dir.path("clip.wav");
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    let added = s.execute("export.queue.add", json!({"path": path, "format": "wav", "range": range})).unwrap();
+    let id = added["added"][0].as_u64().unwrap();
+    std::fs::write(&path, b"made meanwhile").unwrap();
+    // refused as the encode starts: no 16-bit floating-point samples
+    s.export_queue.items[0].settings.audio.float = true;
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(s.export_queue.items[0].status, crate::export_tools::QueueStatus::Failed);
+    assert_eq!(std::fs::read(&path).unwrap(), b"made meanwhile");
+    assert_eq!(crate::export_tools::queue_replaces(&s, Some(id)).len(), 1);
+
+    s.export_queue.items[0].settings.audio.float = false;
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    assert!(crate::export_tools::queue_replaces(&s, Some(id)).is_empty(), "this run wrote it");
+    s.export_queue.items[0].settings.audio.float = true;
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    assert!(crate::export_tools::queue_replaces(&s, Some(id)).is_empty(), "and it still is the one it wrote");
+}
+
+/// A folder that may be written to but not listed still has its stills asked about.
+#[cfg(unix)]
+#[test]
+fn stills_in_a_folder_that_cannot_be_listed_are_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch::new("unlisted");
+    let mut s = demo();
+    std::fs::write(dir.path("shot003.png"), b"earlier").unwrap();
+    let mode = |mode| std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o300);
+    let params = json!({"path": dir.path("shot.png"), "format": "png", "range": {"startFrame": 0, "endFrame": 10}, "checkFiles": true});
+    let resolved = s.execute("export.resolve", params);
+    mode(0o700);
+    assert_eq!(resolved.unwrap()["replaces"], json!(["shot003.png"]));
+}
+
+/// A file somebody else makes while a run that fails before it writes is under way is not the item's own.
+#[test]
+fn a_file_made_during_a_run_that_wrote_nothing_is_not_its_own() {
+    let dir = Scratch::new("made-during");
+    let mut s = demo();
+    let path = dir.path("clip.wav");
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    let added = s.execute("export.queue.add", json!({"path": path, "format": "wav", "range": range})).unwrap();
+    let id = added["added"][0].as_u64().unwrap();
+    s.export_queue.items[0].settings.audio.float = true;
+    s.execute("export.queue.start", json!({})).unwrap();
+    // the queue notes how the run ended only when it is next looked at, after this
+    std::fs::write(&path, b"made meanwhile").unwrap();
+    crate::export_tools::pump_queue(&mut s, true);
+    assert_eq!(s.export_queue.items[0].status, crate::export_tools::QueueStatus::Failed);
+    assert_eq!(crate::export_tools::queue_replaces(&s, Some(id)).len(), 1);
+}
+
+/// A queue the window started after asking stops before an export that would replace a file made while the exports
+/// before it ran, and says so; started again after asking, it replaces it.
+#[test]
+fn the_queue_stops_before_an_export_whose_file_was_made_while_it_waited() {
+    let dir = Scratch::new("made-while-waiting");
+    let mut s = demo();
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    let (first, second) = (dir.path("first.wav"), dir.path("second.wav"));
+    for path in [&first, &second] {
+        s.execute("export.queue.add", json!({"path": path, "format": "wav", "range": range, "asked": true})).unwrap();
+    }
+    let waiting = s.export_queue.items[1].id;
+    s.execute("export.queue.start", json!({"asked": true})).unwrap();
+    // the queue starts the next export only when it is next looked at, after this
+    std::fs::write(&second, b"made meanwhile").unwrap();
+    s.drain_events();
+    crate::export_tools::pump_queue(&mut s, true);
+    assert!(std::fs::read(&first).unwrap().starts_with(b"RIFF"));
+    assert_eq!(std::fs::read(&second).unwrap(), b"made meanwhile");
+    assert_eq!(s.export_queue.items[1].status, crate::export_tools::QueueStatus::Ready);
+    assert!(!s.export_queue.running);
+    assert!(s.drain_events().contains(&crate::Event::ExportQueueHeld(waiting)));
+
+    s.execute("export.queue.start", json!({"asked": true, "wait": true})).unwrap();
+    assert!(std::fs::read(&second).unwrap().starts_with(b"RIFF"));
+}
+
+/// A retry the window asked about without starting the queue is noted too: a file made at its name before a later
+/// start without `asked` stops the queue before it.
+#[test]
+fn a_retry_asked_about_without_start_stops_before_a_file_made_since() {
+    let dir = Scratch::new("retried-while-stopped");
+    let mut s = demo();
+    let path = dir.path("retried.wav");
+    let range = json!({"startFrame": 0, "endFrame": 5});
+    s.execute("export.queue.add", json!({"path": path, "format": "wav", "range": range, "asked": true})).unwrap();
+    let id = s.export_queue.items[0].id;
+    s.execute("export.queue.cancel", json!({"id": id})).unwrap();
+    s.execute("export.queue.retry", json!({"id": id, "asked": true})).unwrap();
+    std::fs::write(&path, b"made meanwhile").unwrap();
+    s.drain_events();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"made meanwhile");
+    assert_eq!(s.export_queue.items[0].status, crate::export_tools::QueueStatus::Ready);
+    assert!(s.drain_events().contains(&crate::Event::ExportQueueHeld(id)));
+}
+
+/// A retry need not ask about the stills and the caption file its own run wrote.
+#[test]
+fn a_retried_export_does_not_ask_about_its_stills_and_caption_file() {
+    let dir = Scratch::new("own-stills");
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 1.0, "text": "Hello"})).unwrap();
+    let params =
+        json!({"path": dir.path("shot.png"), "format": "png", "captionSidecar": "srt", "range": {"startFrame": 0, "endFrame": 3}, "start": true, "wait": true});
+    let id = s.execute("export.queue.add", params).unwrap()["added"][0].as_u64().unwrap();
+    assert!(Path::new(&dir.path("shot000.png")).exists() && Path::new(&dir.path("shot.srt")).exists());
+    assert!(crate::export_tools::queue_replaces(&s, Some(id)).is_empty());
+}
+
+/// An export the queue gives a number replaces what is beside the numbered name, such as a caption file. Names that
+/// differ only in letter case are one to the queue.
+#[test]
+fn a_numbered_export_replaces_the_files_beside_its_number() {
+    let dir = Scratch::new("numbered");
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 1.0, "text": "Hello"})).unwrap();
+    let params = |name: &str| json!({"path": dir.path(name), "format": "wav", "captionSidecar": "srt", "range": {"startFrame": 0, "endFrame": 5}});
+    let first = s.execute("export.queue.add", params("clip.wav")).unwrap()["added"][0].as_u64().unwrap();
+    s.export_queue.items[0].status = crate::export_tools::QueueStatus::Cancelled;
+    s.execute("export.queue.add", params("clip.wav")).unwrap();
+    s.export_queue.items[1].status = crate::export_tools::QueueStatus::Done;
+    for file in ["clip.wav", "clip.srt", "clip_2.srt"] {
+        std::fs::write(dir.path(file), b"earlier").unwrap();
+    }
+    let retried = crate::export_tools::queue_replaces(&s, Some(first));
+    let names: Vec<_> = retried.iter().flat_map(|(_, files)| files).map(|file| file.path.clone()).collect();
+    assert_eq!(names, [dir.path("clip_2.srt")]);
+
+    for name in ["clip.wav", "Clip.wav"] {
+        let mut asked = params(name);
+        asked["checkFiles"] = json!(true);
+        asked["queued"] = json!(true);
+        let resolved = s.execute("export.resolve", asked).unwrap();
+        let numbered = name.replace(".wav", "_2.wav");
+        assert_eq!(resolved["settings"]["path"], json!(dir.path(&numbered)), "the name the queue gives it");
+        // a file system that takes both spellings for one name finds the caption file for either
+        let sidecar = numbered.replace(".wav", ".srt");
+        let expected = if Path::new(&dir.path(&sidecar)).exists() { json!([sidecar]) } else { json!([]) };
+        assert_eq!(resolved["replaces"], expected, "{resolved}");
+    }
+    let added = s.execute("export.queue.add", params("clip.wav")).unwrap();
+    assert_eq!(added["items"][2]["path"], json!(dir.path("clip_2.wav")));
+}
+
 #[test]
 fn single_frame_in_out_warning_follows_the_selected_range() {
     let mut s = demo();

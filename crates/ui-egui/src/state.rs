@@ -714,6 +714,9 @@ pub struct UiState {
     /// shown until closed ([`crate::panels::caption_export::show_warnings`]). Not restored.
     #[serde(skip_deserializing)]
     pub caption_export_warnings: Option<crate::panels::caption_export::ExportWarnings>,
+    /// What the exports the window started said about themselves, until the window listing it is closed. Not restored.
+    #[serde(skip_deserializing)]
+    pub export_warnings: Vec<crate::panels::export_mode::ask::ExportWarning>,
     /// The colour parameter an armed eyedropper will fill with the next pixel clicked in the Program
     /// monitor (Esc or a click elsewhere disarms it). Never saved.
     #[serde(skip)]
@@ -944,6 +947,7 @@ impl Default for UiState {
             failed_link: None,
             caption_import_warnings: None,
             caption_export_warnings: None,
+            export_warnings: Vec::new(),
             eyedropper: None,
             matte_eyedropper: None,
             matte_outcome: None,
