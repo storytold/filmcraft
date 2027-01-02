@@ -88,10 +88,15 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             super::palette_manager::open(app, &ctx);
         }
     });
+    // a row's gap above and below the search field, so it does not crowd the scope buttons or the title
+    let gap = craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row;
+    ui.add_space(gap);
     TextField::search(tl!("Search markers"), Bind::bound(&mut state.search))
         .placeholder(tl!("Search name, notes, author"))
+        .sizing(craft::ui::contract::Sizing::FillWidth)
         .automation_key("markers.search")
         .show(ui);
+    ui.add_space(gap);
     let owner = Owner::current(app, state.source);
     if owner != state.owner || state.project.as_ref().is_none_or(|p| !std::sync::Arc::ptr_eq(p, &app.session.project_instance)) {
         state.selection = Selection::default();
