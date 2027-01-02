@@ -309,6 +309,49 @@ fn glitch_interval_changes_the_pattern_without_retiming_the_cut() {
 }
 
 #[test]
+fn glitch_clean_switch_changes_live_sources_even_during_a_held_pattern() {
+    let mut e = filmcraft_project::find_effect("glitch").unwrap().instance();
+    e.param_mut("clean_switch").unwrap().value = ParamValue::Bool(true);
+    e.param_mut("pattern_interval").unwrap().value = ParamValue::Float(350.0);
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    // These frames straddle the cut within a single pattern interval.
+    for frame in 28..=32 {
+        let marker = frame as f32 + 0.5;
+        let a = paint(W, H, |x, _| if x == marker { [1.0; 4] } else { [1.0, 0.0, 0.0, 1.0] });
+        let b = paint(W, H, |x, _| if x == marker { [1.0; 4] } else { [0.0, 0.0, 1.0, 1.0] });
+        let out = apply(&e, &a, &b, frame as f32 / 60.0);
+        assert_eq!(out, if frame < 30 { a } else { b });
+    }
+}
+
+#[test]
+fn glitch_damage_is_independent_of_the_switch_and_defaults_to_the_saved_look() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("glitch").unwrap().instance();
+    let mut saved = e.clone();
+    saved.params.retain(|id, _| matches!(id.as_str(), "amount" | "seed" | "pattern_interval"));
+    for p in [0.45, 0.5, 0.55] {
+        assert_eq!(apply(&saved, &a, &b, p), apply(&e, &a, &b, p));
+    }
+    for id in ["distortion", "color_separation", "block_noise"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.0);
+    }
+    saved.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    let bands = apply(&e, &a, &b, 0.5);
+    assert_eq!(bands, apply(&saved, &a, &b, 0.5));
+    assert_ne!(bands, b);
+    e.param_mut("clean_switch").unwrap().value = ParamValue::Bool(true);
+    assert_eq!(apply(&e, &a, &b, 0.5), b);
+    for id in ["distortion", "color_separation", "block_noise"] {
+        let mut single = e.clone();
+        single.param_mut(id).unwrap().value = ParamValue::Float(100.0);
+        let damaged = apply(&single, &a, &b, 0.5);
+        assert_ne!(damaged, b, "{id}");
+        assert_eq!(damaged, apply(&single, &b, &b, 0.5), "{id} leaked the outgoing picture");
+    }
+}
+
+#[test]
 fn endpoints_are_exact_outgoing_and_incoming() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {
