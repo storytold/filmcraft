@@ -963,3 +963,161 @@ fn the_top_right_curve_point_is_not_under_the_scroll_bar() {
     assert_eq!(after.len(), before.len(), "the white point moved, no point was added: {after:?}");
     assert!(after.iter().all(|p| p[1] < 0.9), "the white point came down: {after:?}");
 }
+
+/// With no video clip selected the Color Grading panel grades the clip the Program monitor shows at the playhead, on
+/// the topmost shown video track, and says so; a selected clip takes over; an empty spot shows a notice.
+#[test]
+fn lumetri_grades_the_clip_at_the_playhead_when_none_is_selected() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    let title = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": "lumetri.clip"}))[0]["label"].as_str().unwrap_or_default().to_string();
+    let shown = title(&mut d);
+    assert!(shown.contains("(at playhead)"), "the playhead picked the clip: {shown}");
+
+    // the clip under the playhead on the topmost video track that has one
+    let seq = d.exec("sequence.inspect", json!({}));
+    let playhead = d.harness.state().session.playhead().0;
+    let under = seq["video"].as_array().unwrap().iter().rev().find_map(|track| {
+        track["items"].as_array().unwrap().iter().find(|it| {
+            let start = it["start"].as_i64().unwrap();
+            start <= playhead && playhead < start + it["duration"].as_i64().unwrap()
+        })
+    });
+    let under = under.expect("a clip under the playhead").clone();
+    assert!(shown.contains(under["name"].as_str().unwrap()), "{shown} names {under}");
+    d.click("lumetri.add");
+    d.frames(2);
+    assert!(!lumetri(&mut d, under["clip"].as_u64().unwrap()).is_null(), "Add put Color Grading on the clip at the playhead");
+
+    // a selected clip is graded instead, without the playhead note
+    d.exec("timeline.select", json!({"clips": [under["clip"]]}));
+    d.frames(2);
+    assert!(!title(&mut d).contains("(at playhead)"));
+
+    // nothing under the playhead and nothing selected: the panel says so
+    d.exec("timeline.select", json!({"clips": []}));
+    d.exec("playhead.set", json!({"seconds": 3600}));
+    d.frames(3);
+    assert!(d.ids("lumetri.clip").is_empty(), "no clip to grade past the sequence's end");
+}
+
+/// With nothing selected the Color Grading panel passes over the clip on a locked track, and the one on a track that is
+/// not targeted, and grades the clip below, as Select Clip at Playhead picks it.
+#[test]
+fn lumetri_at_the_playhead_passes_over_locked_and_untargeted_tracks() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    // a spot where a clip on V2 covers one on V1
+    let seq = d.exec("sequence.inspect", json!({}));
+    let span = |it: &Value| (it["start"].as_i64().unwrap(), it["start"].as_i64().unwrap() + it["duration"].as_i64().unwrap());
+    let (over, under, at) = seq["video"][1]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|top| {
+            let (s, e) = span(top);
+            seq["video"][0]["items"].as_array().unwrap().iter().find_map(|low| {
+                let (ls, le) = span(low);
+                let (from, to) = (s.max(ls), e.min(le));
+                (from < to)
+                    .then(|| (top["name"].as_str().unwrap().to_owned(), (low["name"].as_str().unwrap().to_owned(), low["clip"].clone()), (from + to) / 2))
+            })
+        })
+        .expect("the demo stacks a clip on V2 over one on V1");
+    let (under, under_id) = under;
+    assert_ne!(over, under, "the two clips have names apart");
+    d.harness.state_mut().session.set_playhead(filmcraft_time::Tick(at));
+    d.frames(3);
+    let title = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": "lumetri.clip"}))[0]["label"].as_str().unwrap_or_default().to_string();
+    assert!(title(&mut d).contains(&over), "the top clip is graded while V2 is open");
+
+    d.exec("timeline.setTrack", json!({"track": "V2", "locked": true}));
+    d.frames(3);
+    let locked = title(&mut d);
+    assert!(locked.contains(&under) && !locked.contains(&over), "a locked V2 is passed over: {locked}");
+    let target = d.ok("ui.inspect", json!({}))["colorGrading"].clone();
+    assert_eq!(target["atPlayhead"], true, "a script reads that the playhead chose the clip: {target}");
+    assert_eq!(target["clip"], under_id, "and which clip: {target}");
+
+    d.exec("timeline.setTrack", json!({"track": "V2", "locked": false}));
+    d.exec("timeline.setTargeting", json!({"track": "V2", "targeted": false}));
+    d.frames(3);
+    let untargeted = title(&mut d);
+    assert!(untargeted.contains(&under) && !untargeted.contains(&over), "an untargeted V2 is passed over: {untargeted}");
+}
+
+/// With nothing selected, Export .cube… run as a command exports the graded clip the panel shows at the playhead, as
+/// its enabled state promises, through the save dialog and given a path.
+#[test]
+fn export_cube_command_exports_the_graded_clip_at_the_playhead() {
+    let mut d = Driver::demo();
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("playhead-grade.cube");
+    let files = d.scripted_files();
+    let result = d.ok("ui.menu.invoke", json!({"id": "lumetri.exportCube", "params": {"size": 9}}));
+    assert_eq!(result["dialog"], "open", "{result}");
+    files.answer_next(Picked::Saved { path: path.clone(), file_type: None }).unwrap();
+    d.frames(6);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("LUT_3D_SIZE 9"));
+    std::fs::remove_file(&path).unwrap();
+
+    // given a path, without the dialog, it exports the same clip
+    d.ok("ui.menu.invoke", json!({"id": "lumetri.exportCube", "params": {"path": path.to_string_lossy(), "size": 9}}));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("LUT_3D_SIZE 9"), "the direct export wrote the file");
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// A slider held while the playhead crosses into the next clip stops there, even when both clips hold the same value:
+/// the rest of the press does not grade the clip the panel now shows.
+#[test]
+fn a_lumetri_drag_held_across_a_cut_leaves_the_next_clip_alone() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    for track in 2..=seq["video"].as_array().unwrap().len() {
+        d.exec("timeline.setTargeting", json!({"track": format!("V{track}"), "targeted": false}));
+    }
+    let items = seq["video"][0]["items"].as_array().unwrap().clone();
+    let end = |it: &Value| it["start"].as_i64().unwrap() + it["duration"].as_i64().unwrap();
+    let (first, next) = items
+        .windows(2)
+        .find(|pair| end(&pair[0]) == pair[1]["start"].as_i64().unwrap())
+        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .expect("the demo has two clips that meet on V1");
+    let (first, next) = (first["clip"].as_u64().unwrap(), next["clip"].as_u64().unwrap());
+    d.exec("effects.apply", json!({"clips": [first, next], "effect": "lumetri"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    let middle = |it: &Value| filmcraft_time::Tick(it["start"].as_i64().unwrap() + it["duration"].as_i64().unwrap() / 2);
+    let place = |clip: u64| items.iter().find(|it| it["clip"] == clip).map(middle).unwrap();
+    d.harness.state_mut().session.set_playhead(place(first));
+    d.frames(3);
+    let before = (lumetri(&mut d, first), lumetri(&mut d, next));
+    assert_eq!(before.0["params"]["exposure"], before.1["params"]["exposure"], "both clips start at the same Exposure");
+    let r = d.element("lumetri.param.exposure.track").expect("the Exposure slider");
+    let mut at = egui::pos2(r[0] + r[2] * 0.5, r[1] + r[3] / 2.0);
+    let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    push(&mut d, egui::Event::PointerMoved(at));
+    d.frames(1);
+    push(&mut d, button(at, true));
+    d.frames(2);
+    // The playhead crosses the cut while the slider is held.
+    d.harness.state_mut().session.set_playhead(place(next));
+    d.frames(2);
+    for _ in 0..6 {
+        at.x += 8.0;
+        push(&mut d, egui::Event::PointerMoved(at));
+        d.frames(1);
+    }
+    push(&mut d, button(at, false));
+    d.frames(3);
+    assert_eq!(lumetri(&mut d, next), before.1, "the rest of the press leaves the next clip as it was");
+    assert_eq!(lumetri(&mut d, first), before.0, "and the clip it started on");
+}

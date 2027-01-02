@@ -87,6 +87,19 @@ fn picked_path(picked: Picked) -> Option<PathBuf> {
     }
 }
 
+/// The clip Export .cube… exports, with its name: the `clip` asked for, else a graded clip in the selection, else the
+/// clip the Color Grading panel grades at the playhead. None when that clip has no enabled Color Grading.
+fn cube_clip(app: &FilmcraftApp, params: &Value) -> Option<(u64, String)> {
+    let has_lumetri = |c: &filmcraft_project::ClipId| {
+        let (_, it) = app.session.active_sequence()?.find_item(*c)?;
+        it.effects.iter().any(|e| e.enabled && e.effect == "lumetri").then(|| (c.0, it.name.clone()))
+    };
+    match params.get("clip").and_then(Value::as_u64) {
+        Some(c) => has_lumetri(&filmcraft_project::ClipId(c)),
+        None => app.session.state.selection.iter().find_map(has_lumetri).or_else(|| crate::panels::lumetri::graded_clip(app).as_ref().and_then(has_lumetri)),
+    }
+}
+
 /// Route a menu command; with `dialogs` false no picker opens.
 pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, dialogs: bool) -> Option<Result<Value, String>> {
     match id {
@@ -159,19 +172,18 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
                 }
             }))
         }
+        // A path without a clip exports the clip a dialog would have named.
+        "lumetri.exportCube" if params.get("path").is_some() && params.get("clip").is_none() => {
+            let (clip, _) = cube_clip(app, params)?;
+            let mut p = params.as_object().cloned().unwrap_or_default();
+            p.insert("clip".into(), json!(clip));
+            Some(app.session.execute(id, Value::Object(p)).map_err(|e| e.to_string()))
+        }
         "lumetri.exportCube" if params.get("path").is_none() && dialogs => {
             if let Err(e) = enabled(app, id) {
                 return Some(Err(e));
             }
-            let has_lumetri = |c: &filmcraft_project::ClipId| {
-                let (_, it) = app.session.active_sequence()?.find_item(*c)?;
-                it.effects.iter().any(|e| e.enabled && e.effect == "lumetri").then(|| (c.0, it.name.clone()))
-            };
-            let found = match params.get("clip").and_then(Value::as_u64) {
-                Some(c) => has_lumetri(&filmcraft_project::ClipId(c)),
-                None => app.session.state.selection.iter().find_map(has_lumetri),
-            };
-            let Some((clip, stem)) = found else { return Some(Err("select a clip with Color Grading".into())) };
+            let Some((clip, stem)) = cube_clip(app, params) else { return Some(Err("select a clip with Color Grading".into())) };
             let stem: String = stem.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '-' } else { c }).collect();
             let mut p = params.as_object().cloned().unwrap_or_default();
             p.entry("clip").or_insert(json!(clip));

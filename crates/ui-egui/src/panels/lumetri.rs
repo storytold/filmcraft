@@ -16,17 +16,40 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
-fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem)> {
+/// The video clip the panel grades: the first selected video clip or, with none selected, the clip the Program monitor
+/// shows at the playhead, on the topmost targeted, shown and unlocked video track, as Select Clip at Playhead picks it.
+/// The flag says the playhead picked it.
+fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem, bool)> {
     let seq = app.session.active_sequence()?;
-    app.session.state.selection.iter().find_map(|c| {
+    let picked = app.session.state.selection.iter().find_map(|c| {
         let (tid, it) = seq.find_item(*c)?;
-        (seq.track(tid)?.kind == filmcraft_project::TrackKind::Video).then(|| (*c, it.clone()))
+        (seq.track(tid)?.kind == filmcraft_project::TrackKind::Video).then(|| (*c, it.clone(), false))
+    });
+    picked.or_else(|| {
+        let t = app.session.playhead();
+        let targeted = app.session.targeting().targeted;
+        seq.video_tracks
+            .iter()
+            .rev()
+            .filter(|track| track.enabled && !track.locked && targeted.contains(&track.id))
+            .find_map(|track| track.item_at(t).filter(|it| it.enabled))
+            .map(|it| (it.id, it.clone(), true))
     })
+}
+
+/// The panel's title line: the clip it grades, and whether the playhead chose it, so an edit's target is never a guess.
+fn clip_title(name: &str, at_playhead: bool) -> String {
+    if at_playhead { tlf!("Master · {name} (at playhead)", name) } else { tlf!("Master · {name}", name) }
+}
+
+/// The clip the Color Grading panel grades, for `ui.inspect`: its id and whether the playhead chose it, or null.
+pub(crate) fn graded_target(app: &FilmcraftApp) -> Value {
+    selected(app).map_or(Value::Null, |(clip, _, at_playhead)| json!({"clip": clip.0, "atPlayhead": at_playhead}))
 }
 
 /// The shown video clip when it has an enabled Color Grading effect.
 pub(crate) fn graded_clip(app: &FilmcraftApp) -> Option<ClipId> {
-    selected(app).filter(|(_, item)| item.effects.iter().any(|effect| effect.enabled && effect.effect == "lumetri")).map(|(clip, _)| clip)
+    selected(app).filter(|(_, item, _)| item.effects.iter().any(|effect| effect.enabled && effect.effect == "lumetri")).map(|(clip, ..)| clip)
 }
 
 /// The engine commands of the Color Grading panel's menu; the app catalog names them, as they take a file.
@@ -64,15 +87,15 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::ui::layout_components::{Grid, Row, Stack};
     use craft::ui::primitives::IconSpec;
 
-    let Some((clip, it)) = selected(app) else {
-        craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, tl!("(no clip selected)"))
+    let Some((clip, it, at_playhead)) = selected(app) else {
+        craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, tl!("No video clip at the playhead"))
             .layout(craft::ui::notices::NoticeLayout::Centred)
             .sizing(craft::ui::contract::Sizing::Fill)
             .show(ui);
         return;
     };
     let Some(idx) = it.effects.iter().position(|e| e.effect == "lumetri") else {
-        Text::new(tlf!("Master · {name}", name = it.name)).shade(Shade::Muted).elide(Elide::End).show(ui);
+        Text::new(clip_title(&it.name, at_playhead)).shade(Shade::Muted).elide(Elide::End).automation_key("lumetri.clip").show(ui);
         if Button::new(tl!("Add Color Grading to clip")).automation_key("lumetri.add").show(ui).clicked()
             && let Err(err) = app.session.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"}))
         {
@@ -86,7 +109,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mt = crate::panels::effect_controls::effect_time_now(&it, app.session.playhead(), app.session.sequence_rate());
     // The clip's name at the start and the fx toggle at the end of the row, as production's.
     Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-        Text::new(tlf!("Master · {name}", name = it.name)).shade(Shade::Muted).elide(Elide::End).show(ui);
+        Text::new(clip_title(&it.name, at_playhead)).shade(Shade::Muted).elide(Elide::End).automation_key("lumetri.clip").show(ui);
         let fx = ToggleButton::new(tl!("Color Grading"), Bind::given(e.enabled))
             .icon(IconSpec::svg(IconId::new("fx_off")))
             .on_icon(IconSpec::svg(IconId::new("fx_large")))
@@ -456,7 +479,9 @@ fn param_slider(
                 .field_look(FieldLook::Inline)
                 .field_decimals(FieldDecimals::Fixed(1))
                 .field_sizing(Sizing::Content)
-                .automation_key(format!("lumetri.param.{id}"));
+                .automation_key(format!("lumetri.param.{id}"))
+                // A new clip under the playhead ends a held drag, so the rest of the press does not grade it.
+                .edit_target((clip.0, idx));
             if !stops.is_empty() {
                 field = field.track_face(TrackFace::new(ToneRamp::new(&stops)));
             }
