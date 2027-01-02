@@ -137,8 +137,8 @@ fn home_starts_a_new_project_or_the_demo() {
     for id in ["home.file.import", "home.file.newBarsAndTone", "home.file.importDemoFootage"] {
         assert!(!cards.iter().any(|c| c == id), "{id} is not on the page: {cards:?}");
     }
-    // The New Project card is a card named by its visible title, which a keyboard reaches.
-    assert!(d.names("ListItem").iter().any(|n| n.starts_with("New Project")), "the card is named by its title");
+    // New Project leads the sidebar: a button named by its visible title, which a keyboard reaches.
+    assert!(d.names("Button").iter().any(|n| n.starts_with("New Project")), "the button is named by its title");
     // The demo card's picture is the demo's frame: it lands off the UI thread, and is named by the card's title.
     d.wait_until("the demo frame", |d| d.names("Image").iter().any(|n| n.starts_with("Demo project")));
     d.snapshot("cards");
@@ -176,7 +176,7 @@ fn recent_projects_list_their_details_and_open_on_a_click() {
     }
     let tops: Vec<f64> = (0..3).map(|i| d.expect_rect(&format!("home.recent.{i}"))[1]).collect();
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "the rows follow the list's order: {tops:?}");
-    // The community links stand in a footer under the list, never over it.
+    // The community links stand at the sidebar's foot, never over the list.
     let last = d.expect_rect("home.recent.2");
     let discord = d.expect_rect("home.link.discord");
     assert!(discord[1] >= last[1] + last[3], "the footer {discord:?} is under the last row {last:?}");
@@ -348,7 +348,7 @@ fn the_open_demo_s_card_goes_back_into_it_or_closes_it() {
     d.exec("file.newBin", json!({"name": "Kept"}));
     let epoch = d.app().session.document_epoch;
     d.home();
-    assert!(d.label("home.file.openDemoProject").contains("This project is open"), "the card says it is the open one");
+    assert!(d.label("home.file.openDemoProject").contains("Open now"), "the card says it is the open one");
     assert!(!d.label("home.file.newProject").contains("open"));
     // A click goes back into the project as it stands, not a fresh demo.
     d.click("home.file.openDemoProject");
@@ -381,7 +381,7 @@ fn the_open_demo_s_card_goes_back_into_it_or_closes_it() {
     d.confirm("dontSave");
     d.assert_no_project();
     // The card is a starting point again: no mark, no Close, no menu.
-    assert!(!d.label("home.file.openDemoProject").contains("open"));
+    assert!(!d.label("home.file.openDemoProject").contains("Open now"));
     d.hover("home.file.openDemoProject");
     assert!(!d.has("home.close"));
     d.right_click("home.file.openDemoProject");
@@ -624,4 +624,66 @@ fn with_no_project_open_a_bin_makes_a_project_and_text_fields_keep_their_edit_co
     d.frames(2);
     assert!(d.app().project_open());
     assert_eq!(d.app().ui.mode, Mode::Edit);
+}
+
+/// Tab goes from the sidebar's buttons to the page, the Demo card first, and reaches the community links at the
+/// sidebar's foot only after the page.
+#[test]
+fn tab_goes_from_the_sidebar_buttons_to_the_page_before_the_community_links() {
+    let mut d = Driver::demo();
+    d.home();
+    d.snapshot("home-tab-order");
+    d.focus_node("Button", "Open Project…");
+    let links = ["Join us on Discord", "ArtCraft Website", "FilmCraft on getartcraft.com", "FilmCraft on GitHub"];
+    let focused = |d: &Driver, name: &str| d.harness.query_all_by_label(name).any(|node| node.accesskit_node().is_focused());
+    let mut order = Vec::new();
+    for _ in 0..12 {
+        d.ok("ui.key", json!({"key": "Tab"}));
+        d.frames(2);
+        let on_link = links.iter().position(|link| focused(&d, link));
+        let on_page = d
+            .harness
+            .query_all(egui_kittest::kittest::by().predicate(|node| node.is_focused()))
+            .any(|node| node.accesskit_node().label().is_some_and(|label| label.contains("Demo project") || label.contains("Start a project")));
+        order.push((on_page, on_link));
+    }
+    let demo = order.iter().position(|(on_page, _)| *on_page).expect("Tab reaches the Demo card");
+    let first_link = order.iter().position(|(_, on_link)| on_link.is_some()).expect("Tab reaches the community links");
+    assert!(demo < first_link, "the Demo card ({demo}) comes before the first community link ({first_link}): {order:?}");
+}
+
+/// In a window too short for the sidebar's buttons and the community links together, the links never cover New Project
+/// or Open Project…, which stay whole and take a pointer press; in a tall one the links stand under them.
+#[test]
+fn the_community_links_never_cover_the_sidebar_buttons() {
+    for height in [200.0, 360.0, 900.0] {
+        let mut d = Driver::open(demo_session(), with_snapshots(builder().with_size(egui::vec2(1280.0, height))));
+        d.home();
+        d.frames(3);
+        let buttons: Vec<[f64; 4]> = ["home.file.newProject", "home.file.open"]
+            .iter()
+            .map(|id| crate::support::rect_of(&d.find_element(id).unwrap_or_else(|| panic!("{id} at height {height}"))))
+            .collect();
+        let bottom = buttons.iter().map(|r| r[1] + r[3]).fold(f64::MIN, f64::max);
+        for link in ["home.link.discord", "home.link.website", "home.link.appPage", "home.link.github"] {
+            if let Some(element) = d.find_element(link) {
+                let r = crate::support::rect_of(&element);
+                assert!(r[1] >= bottom, "at height {height} {link} {r:?} stands under the buttons, which end at {bottom}");
+            } else {
+                assert!(height < 900.0, "a tall window shows {link}");
+            }
+        }
+        // Pointer presses at each button's centre, so a link or anything else drawn over it would take the press.
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+        craft::host::Host::try_of_ctx(&d.harness.ctx).expect("host installed").with_files(files.clone()).install(&d.harness.ctx);
+        d.ok("ui.click", json!({"id": "home.file.open", "fx": 0.5, "fy": 0.5}));
+        d.frames(3);
+        assert_eq!(files.open(), 1, "at height {height} Open Project… asks for a file");
+        files.answer(craft::host::Picked::Cancelled);
+        d.frames(3);
+        assert!(d.find_element("newProject.create").is_none(), "at height {height} the New Project dialog starts closed");
+        d.ok("ui.click", json!({"id": "home.file.newProject", "fx": 0.5, "fy": 0.5}));
+        d.frames(3);
+        assert!(d.find_element("newProject.create").is_some(), "at height {height} New Project opens its dialog");
+    }
 }
