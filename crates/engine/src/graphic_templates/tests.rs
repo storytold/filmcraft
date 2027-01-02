@@ -95,6 +95,50 @@ fn template_exports_keep_distinct_non_ascii_names() {
     }
 }
 
+/// A template that comes into the library leaves every other one there. Names can give the same file name, and two people can
+/// choose the same name.
+#[test]
+fn a_new_template_replaces_no_other_one_in_the_library() {
+    let export = |s: &mut Session, text: &str, name: &str| {
+        let c = clip_of(&s.execute("graphics.newText", json!({"text": text})).unwrap());
+        s.execute("graphics.template.export", json!({"clip": c.0, "name": name})).unwrap()["path"].as_str().unwrap().to_string()
+    };
+    // the name of each template, and its text when it is applied by its id
+    fn library(s: &mut Session) -> Vec<String> {
+        let list = s.execute("graphics.template.list", json!({"source": "user"})).unwrap();
+        let mut all: Vec<String> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let c = clip_of(&s.execute("graphics.template.apply", json!({"template": t["id"]})).unwrap());
+                format!("{}: {}", t["name"].as_str().unwrap(), texts(s, c).concat())
+            })
+            .collect();
+        all.sort();
+        all
+    }
+    let mut s = demo("gt-same-file-name");
+    let first = export(&mut s, "first", "Sale 50%");
+    // a file can have the id that is next in line: older versions kept the one that a template came with
+    let old = std::fs::read_to_string(&first).unwrap().replace("user:sale-50", "user:sale-50-2").replace("Sale 50%", "Old").replace("\"first\"", "\"old\"");
+    std::fs::write(std::path::Path::new(&first).with_file_name("old.fcgt"), old).unwrap();
+    export(&mut s, "second", "Sale 50");
+    assert_eq!(library(&mut s), ["Old: old", "Sale 50%: first", "Sale 50: second"]);
+    let from_someone = export(&mut demo("gt-same-name-elsewhere"), "third", "Sale 50");
+    let install = |s: &mut Session| s.execute("graphics.template.install", json!({"path": from_someone})).unwrap();
+    install(&mut s);
+    assert_eq!(library(&mut s), ["Old: old", "Sale 50%: first", "Sale 50: second", "Sale 50: third"]);
+    // the same file again adds nothing and an export under its own name replaces the template, also when the first one is gone
+    install(&mut s);
+    export(&mut s, "first, revised", "Sale 50%");
+    assert_eq!(library(&mut s), ["Old: old", "Sale 50%: first, revised", "Sale 50: second", "Sale 50: third"]);
+    s.execute("graphics.template.remove", json!({"template": "Sale 50%"})).unwrap();
+    install(&mut s);
+    export(&mut s, "second, revised", "Sale 50");
+    assert_eq!(library(&mut s), ["Old: old", "Sale 50: second, revised", "Sale 50: third"]);
+}
+
 #[test]
 fn template_export_install_apply_round_trip() {
     let mut s = demo("gt-export");
