@@ -1071,3 +1071,47 @@ mod switches {
         f()
     }
 }
+
+#[test]
+fn a_scan_waiting_in_one_vst3_module_does_not_hold_up_another() {
+    let _turn = turn();
+    let (root, report) = scanned("slow-scan");
+    let d = find(&report, PluginFormat::Vst3);
+    let gain = d.params.iter().find(|p| p.name == "Gain").unwrap().id.clone();
+    let e = effect(d, &[(&gain, 1.0)]);
+    let mut fx = running(&e);
+    assert!(fx.is_running());
+    // a second module whose entry waits until the test lets it go
+    let slow = root.join("slow");
+    let contents = slow.join(format!("Slow.vst3/Contents/{}-linux", std::env::consts::ARCH));
+    std::fs::create_dir_all(&contents).unwrap();
+    std::fs::copy(library(), contents.join("Slow.so")).unwrap();
+    let contents = contents.canonicalize().unwrap();
+    let (hold, held) = (contents.join("Slow.so.hold"), contents.join("Slow.so.held"));
+    std::fs::write(&hold, "").unwrap();
+    let scan = std::thread::spawn(move || filmcraft_plugin_host::Host.scan(&[(PluginFormat::Vst3, slow)]));
+    let start = std::time::Instant::now();
+    while !held.exists() && start.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(held.exists(), "the scan is inside the slow module's entry");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // a changed setting and a block: the latency is read again on the module's own thread
+        fx.set_param(&gain, 0.1);
+        let (mut l, mut r) = (vec![0.25f32; 256], vec![0.25f32; 256]);
+        fx.process(&mut [&mut l, &mut r]);
+        fx.settle();
+        let latency = fx.latency();
+        // and another instance starts
+        let second = running(&e);
+        let _ = tx.send((latency, second.is_running()));
+    });
+    let live = rx.recv_timeout(std::time::Duration::from_secs(10));
+    let scan_still_waiting = !scan.is_finished();
+    std::fs::remove_file(&hold).unwrap();
+    let scanned_slow = scan.join().unwrap();
+    assert_eq!(live, Ok((16, true)), "the live plug-in waited for the scan of another module");
+    assert!(scan_still_waiting);
+    assert_eq!(scanned_slow.plugins.len(), 1, "{:?}", scanned_slow.failures);
+}

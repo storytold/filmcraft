@@ -36,6 +36,8 @@ and FilmCraft lists the effect units (`aufx`, `aumf`) the system knows.
   line says it is scanning, and when it ends the lists update and the status line says how many
   plug-ins it found. Below the button, the number of plug-ins found per format, and how many files
   could not be read (the log says why). One scan runs at a time.
+  Each VST3 module has its own "main thread" for loading and starting it, so one that is slow to
+  load does not hold up the VST3 plug-ins already playing.
 
 The Effects panel's **Audio Plug-ins** folder has the same **Rescan Plug-in Folders** row.
 

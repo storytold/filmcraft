@@ -403,8 +403,11 @@ pub(crate) fn executable_identity(bundle: &Path) -> Option<(String, u64, u128)> 
     crate::folders::identity_for_key(&exe, loaded.unwrap_or_else(|| crate::folders::identity(&exe)))
 }
 
+/// The module of `bundle`, loaded on first use. Call on the bundle's [`ui_of`] thread: that makes
+/// loads of one bundle take turns, so the module list is not locked while a library loads and runs
+/// its entry code (which may be slow, and another plug-in must not wait for).
 fn load(bundle: &Path) -> Result<Arc<Module>, String> {
-    let mut list = modules().lock().unwrap_or_else(|e| e.into_inner());
+    let list = modules().lock().unwrap_or_else(|e| e.into_inner());
     let exe = binary_of(bundle);
     if let Some((_, loaded, m)) = list.iter().find(|(p, _, _)| p == bundle) {
         // the module loaded is the one on disk now: never an old binary read as the new version
@@ -413,6 +416,7 @@ fn load(bundle: &Path) -> Result<Arc<Module>, String> {
         }
         return Ok(Arc::clone(m));
     }
+    drop(list);
     let loaded = crate::folders::identity(&exe);
     if !exe.exists() {
         return Err(format!("no module binary at {}", exe.display()));
@@ -427,7 +431,7 @@ fn load(bundle: &Path) -> Result<Arc<Module>, String> {
         }
     };
     let module = Arc::new(Module { factory, _lib: lib });
-    list.push((bundle.to_path_buf(), loaded, Arc::clone(&module)));
+    modules().lock().unwrap_or_else(|e| e.into_inner()).push((bundle.to_path_buf(), loaded, Arc::clone(&module)));
     loaded_identities().lock().unwrap_or_else(|e| e.into_inner()).push((bundle.to_path_buf(), loaded));
     Ok(module)
 }
@@ -930,15 +934,28 @@ fn main_buses(component: &ComPtr<IComponent>) -> (u32, u32) {
     (count(int(BusDirections_::kInput)), count(int(BusDirections_::kOutput)))
 }
 
-/// The thread VST3's UI-thread calls are made on: loading modules, creating, initialising,
-/// configuring, activating and terminating components (the SDK's "UI-thread" calls). Processing,
-/// and `setProcessing`, stay on the renderer's threads.
-static UI: crate::ui_thread::UiThread = crate::ui_thread::UiThread::new("vst3-main");
+/// The thread a module's VST3 UI-thread calls are made on: loading it, creating, initialising,
+/// configuring, activating and terminating its components (the SDK's "UI-thread" calls).
+/// Processing, and `setProcessing`, stay on the renderer's threads.
+///
+/// One per module, and always the same one for a module: a scan that waits in one plug-in's entry
+/// code holds up that plug-in only, never the latency read or the start of another. (Modules stay
+/// loaded for the life of the process, so their threads do too.)
+fn ui_of(bundle: &Path) -> &'static crate::ui_thread::UiThread {
+    static UI: OnceLock<Mutex<Vec<(PathBuf, &'static crate::ui_thread::UiThread)>>> = OnceLock::new();
+    let mut list = UI.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, ui)) = list.iter().find(|(p, _)| p == bundle) {
+        return ui;
+    }
+    let ui: &'static crate::ui_thread::UiThread = Box::leak(Box::new(crate::ui_thread::UiThread::new("vst3-main")));
+    list.push((bundle.to_path_buf(), ui));
+    ui
+}
 
 /// The audio effects in one `.vst3` bundle or file.
 pub(crate) fn scan(bundle: &Path) -> Result<Vec<PluginDescriptor>, String> {
     let bundle = bundle.to_path_buf();
-    UI.run(move || scan_here(&bundle)).unwrap_or_else(|| Err("the scan failed".into()))
+    ui_of(&bundle.clone()).run(move || scan_here(&bundle)).unwrap_or_else(|| Err("the scan failed".into()))
 }
 
 fn scan_here(bundle: &Path) -> Result<Vec<PluginDescriptor>, String> {
@@ -1008,6 +1025,8 @@ struct Vst3Instance {
     parts: Option<Parts>,
     /// `setProcessing(true)` was sent (by the thread that processes).
     processing: bool,
+    /// Its module's [`ui_of`] thread.
+    ui: &'static crate::ui_thread::UiThread,
     changes: ComWrapper<Changes>,
     out_changes: ComWrapper<Changes>,
     /// Parameter ids by descriptor index.
@@ -1045,7 +1064,9 @@ unsafe impl Send for Vst3Instance {}
 
 pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let d = d.clone();
-    UI.run(move || instantiate_here(&d, sample_rate, channels, max_block, offline)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
+    ui_of(Path::new(&d.path))
+        .run(move || instantiate_here(&d, sample_rate, channels, max_block, offline))
+        .unwrap_or_else(|| Err("starting the plug-in failed".into()))
 }
 
 /// Creates, configures and activates the component (on the UI thread).
@@ -1143,6 +1164,7 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
     let mut inst = Vst3Instance {
         parts: Some(Parts { component, processor, _host: host }),
         processing: false,
+        ui: ui_of(Path::new(&d.path)),
         changes: ComWrapper::new(Changes::new(n)),
         out_changes: ComWrapper::new(Changes::new(n.max(64))),
         ids,
@@ -1284,7 +1306,7 @@ impl Vst3Instance {
         }
         let Some(parts) = self.parts.take() else { return };
         // `getLatencySamples` is a UI-thread call
-        let read = UI.run(move || {
+        let read = self.ui.run(move || {
             // SAFETY: an active processor.
             let latency = unsafe { parts.processor.getLatencySamples() } as usize;
             (parts, latency)
@@ -1337,7 +1359,7 @@ impl PluginInstance for Vst3Instance {
             self.processing = false;
         }
         // deactivating and activating again drops what it holds (on the UI thread)
-        let again = UI.run(move || {
+        let again = self.ui.run(move || {
             // SAFETY: an active, stopped component.
             let active = unsafe {
                 parts.component.setActive(0);
@@ -1386,7 +1408,7 @@ impl Drop for Vst3Instance {
         // deactivated (when active), terminated and released on the UI thread, in the order the
         // spec requires
         let active = self.active;
-        let _ = UI.run(move || {
+        let _ = self.ui.run(move || {
             // SAFETY: an initialised, stopped component, deactivated only when active, shut down once.
             unsafe {
                 if active {
