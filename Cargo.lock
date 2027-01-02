@@ -4678,6 +4678,7 @@ dependencies = [
  "craft",
  "craft-asr",
  "craft-behavior",
+ "craft-i18n",
  "craft-preview-policy",
  "craft-scopes",
  "craft-ui",
