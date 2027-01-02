@@ -1058,3 +1058,25 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
 }
+
+/// #6821: two projects with the same sequence/track layout and a stateful restoration insert
+/// (DeNoise) must not reuse each other's cached mixer graph state across exports in one process.
+#[test]
+fn different_projects_with_the_same_track_insert_do_not_share_restoration_state() {
+    let build = |sample_fn: fn(i64, usize) -> f32| {
+        let mut r = Rig::new(&[sample_fn]);
+        let mut denoise = filmcraft_project::find_effect("denoise").unwrap().instance();
+        denoise.param_mut("amount").unwrap().value = ParamValue::Float(90.0);
+        r.p.sequence_mut(r.seq).unwrap().audio_tracks[0].effects.push(denoise);
+        r
+    };
+    let voice_a = |s: i64, c: usize| 0.35 * (std::f32::consts::TAU * 320.0 * s as f32 / SR as f32).sin() + 0.01 * noise(s, c);
+    let loud_noise_b = |s: i64, c: usize| 0.5 * noise(s + 97, c);
+    let a = build(voice_a);
+    let b = build(loud_noise_b);
+    let first = mix_graph(&a.p, a.p.sequence(a.seq).unwrap(), 48_000, 4_800, &a.map, None);
+    // Run project B up to sample 48_000 so its DeNoise state sits at next_out == 48_000.
+    let _ = mix_graph(&b.p, b.p.sequence(b.seq).unwrap(), 0, 48_000, &b.map, None);
+    let second = mix_graph(&a.p, a.p.sequence(a.seq).unwrap(), 48_000, 4_800, &a.map, None);
+    assert_eq!(first.channels, second.channels, "project B's restoration state leaked into project A");
+}
