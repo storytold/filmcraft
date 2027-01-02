@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::panels::graphics::unscale;
+use crate::panels::monitor_view::on_locked_track;
 use crate::state::Tool;
 
 /// The `merge` key of a drag's changes: one undo step, whichever parameters the drag changes.
@@ -158,10 +159,10 @@ fn placement(app: &FilmcraftApp, it: &TrackItem, e: &EffectInstance, mt: Tick, f
 }
 
 /// The selected effect (its clip and index), its clip and its definition, while it is an enabled
-/// effect of a selected clip under the playhead.
+/// effect of a selected clip under the playhead, on a track that is not locked.
 fn selected_effect(app: &FilmcraftApp) -> Option<(Target, &TrackItem, &EffectInstance, &'static EffectDef)> {
     let sel = app.session.state.selected_effect.as_ref()?;
-    if !app.session.state.selection.contains(&sel.clip) {
+    if !app.session.state.selection.contains(&sel.clip) || on_locked_track(app, sel.clip) {
         return None;
     }
     let seq = app.session.active_sequence()?;
@@ -505,13 +506,13 @@ fn pin_changes(pins: &Pins, part: BoxPart, start: &BoxState, now: &BoxState) -> 
         .collect()
 }
 
-/// The top-most clip at the playhead whose picture is under the document point `p`.
+/// The top-most clip at the playhead whose picture is under the document point `p`, past the clips of locked tracks.
 fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
     let seq = app.session.active_sequence()?;
     let t = app.session.playhead();
     let frame = (seq.settings.width, seq.settings.height);
     let project = &app.session.project;
-    seq.video_tracks.iter().rev().filter(|tr| tr.enabled).filter_map(|tr| tr.item_at(t)).filter(|it| it.enabled).find_map(|it| {
+    seq.video_tracks.iter().rev().filter(|tr| tr.enabled && !tr.locked).filter_map(|tr| tr.item_at(t)).filter(|it| it.enabled).find_map(|it| {
         let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
         let mt = it.effect_time_at(t);
         let m = filmcraft_render::layer_matrix(project, seq, it, size, filmcraft_render::source_par(project, it.item), mt);

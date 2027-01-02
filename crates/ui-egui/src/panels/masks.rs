@@ -16,6 +16,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::panels::monitor_view::on_locked_track;
 
 /// The mask pen the Program canvas is drawing a mask with (`app.mask_pen`).
 #[derive(Debug)]
@@ -88,7 +89,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     let Some(sel) = app.session.state.selected_mask else { return };
     // the mask stays selected: its controls come back with its clip (#1341)
-    if !app.session.state.selection.contains(&sel.clip) {
+    if !app.session.state.selection.contains(&sel.clip) || on_locked_track(app, sel.clip) {
         return;
     }
     let ph = app.session.playhead();
@@ -327,7 +328,7 @@ pub(crate) fn mask_path_of(path: &craft::draw::ui::pen::EditSubpath) -> MaskPath
 
 /// Applies the pen's events of this canvas pass; the host calls it after `ToolHost::run`. A draft that ends
 /// closed (a press on its first anchor, or Enter or Escape with enough anchors) becomes a Bézier mask in one undo
-/// step; any end disarms the pen, as does the clip going.
+/// step; any end disarms the pen, as does the clip going or its track being locked.
 pub(crate) fn pen_events(app: &mut FilmcraftApp) {
     use craft::behavior::EditEvent;
     use craft::draw::ui::pen::PenEvent;
@@ -339,6 +340,11 @@ pub(crate) fn pen_events(app: &mut FilmcraftApp) {
         app.mask_pen = None;
         return;
     };
+    if on_locked_track(app, clip) {
+        app.mask_pen = None;
+        app.ui.status = filmcraft_edit::EditError::Locked.to_string();
+        return;
+    }
     let mut committed = None;
     for event in events {
         match event {

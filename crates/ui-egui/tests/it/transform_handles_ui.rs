@@ -726,6 +726,53 @@ fn clear_in_effect_controls_removes_a_shown_transition() {
     assert!(clips > 1, "the clips stay");
 }
 
+/// A clip on a locked track stays put on the Program monitor (#4162): Motion and Corner Pin have no handles, a drag on
+/// its picture edits nothing and a double click selects the clip below it. Unlocking brings the handles back.
+#[test]
+fn a_clip_on_a_locked_track_takes_no_edit_on_the_monitor() {
+    let mut d = Driver::demo();
+    let (overlay, under, time) = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        let overlay = &seq.video_tracks[1].items[0];
+        let time = overlay.start + Tick(filmcraft_time::TICKS_PER_SECOND);
+        (overlay.id.0, seq.video_tracks[0].item_at(time).unwrap().id.0, time)
+    };
+    d.exec("playhead.set", json!({"time": time.0}));
+    d.exec("timeline.select", json!({"clips": [overlay]}));
+    d.exec("effects.apply", json!({"clips": [overlay], "effect": "corner_pin"}));
+    let shown = |d: &mut Driver, effect: &str, control: &str| {
+        d.exec("effects.select", json!({"clip": overlay, "effect": effect}));
+        d.frames(3);
+        d.find(control).is_some()
+    };
+    let controls = [("corner_pin", "program.cornerPin.box"), ("motion", "program.transform.box")];
+    for (effect, control) in controls {
+        assert!(shown(&mut d, effect, control), "{control} before the lock");
+    }
+
+    d.exec("timeline.setTrack", json!({"track": "V2", "locked": true}));
+    for (effect, control) in controls {
+        assert!(!shown(&mut d, effect, control), "{control} on a locked track");
+    }
+    let (position, undo) = (d.point(overlay, "motion", "position"), d.undo_len());
+    let pic = d.rect("program.picture");
+    let at = (pic[0] + pic[2] * 0.8, pic[1] + pic[3] * 0.76);
+    d.drag_from(at, 40.0, 20.0);
+    assert_eq!(d.point(overlay, "motion", "position"), position, "a drag leaves the picture where it is");
+    assert_eq!(d.undo_len(), undo);
+    // half a second later, or egui counts the double click's clicks as a triple click
+    d.frames(30);
+    d.ok("ui.click", json!({"x": at.0, "y": at.1, "count": 2}));
+    d.frames(3);
+    assert_eq!(d.selected_effect(), json!({"clip": under, "effect": "motion", "instance": 0}), "the clip below the locked one");
+
+    d.exec("timeline.setTrack", json!({"track": "V2", "locked": false}));
+    d.exec("timeline.select", json!({"clips": [overlay]}));
+    for (effect, control) in controls {
+        assert!(shown(&mut d, effect, control), "{control} after unlocking");
+    }
+}
+
 /// A double click inside Corner Pin's box selects the picture's Motion and moves no corner, as one inside the Motion
 /// box does.
 #[test]

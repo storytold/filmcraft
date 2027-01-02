@@ -152,6 +152,12 @@ pub(crate) fn frame_size(app: &FilmcraftApp, w: Which) -> Option<(u32, u32)> {
     }
 }
 
+/// Whether `clip` is on a locked track of the active sequence: the Program monitor shows it and takes
+/// no edit of it.
+pub(crate) fn on_locked_track(app: &FilmcraftApp, clip: filmcraft_project::ClipId) -> bool {
+    app.session.active_sequence().and_then(|seq| seq.track(seq.find_item(clip)?.0)).is_some_and(|track| track.locked)
+}
+
 /// Width over height of one pixel of a monitor's picture: the active sequence's pixel aspect
 /// ratio (Program) or the Source item's (Interpret Footage first). Monitors show the picture at
 /// its display aspect, so a 1440 x 1080 frame with 4:3 pixels is drawn 16:9.

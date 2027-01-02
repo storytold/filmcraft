@@ -69,6 +69,8 @@ pub struct LayerView {
     /// Graphic canvas → screen (the clip's Motion and the monitor fit).
     pub canvas_to_screen: Affine,
     pub local: [f32; 4],
+    /// Its track is locked: the layer shows and takes no edit on the monitor.
+    pub locked: bool,
 }
 
 impl LayerView {

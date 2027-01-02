@@ -174,6 +174,37 @@ fn mask_handles_follow_the_clip_selection() {
     assert!(d.has("program.mask.vertex.0"), "handles return when the playhead returns to the clip");
 }
 
+/// A clip on a locked track keeps its masks as they are (#4162): the selected mask has no handles on the monitor, and
+/// the pen lets go of the clip.
+#[test]
+fn a_clip_on_a_locked_track_has_no_mask_handles_and_takes_no_pen() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "ellipse"}));
+    d.frames(3);
+    assert!(d.has("program.mask.vertex.0"));
+    let lock = |d: &mut Driver, locked: bool| {
+        d.exec("timeline.setTrack", json!({"track": "V1", "locked": locked}));
+        d.frames(3);
+    };
+    lock(&mut d, true);
+    assert!(!d.has("program.mask"), "no mask overlay on a locked track");
+    lock(&mut d, false);
+    assert!(d.has("program.mask.vertex.0"), "unlocking brings the handles back");
+
+    d.ok("ui.click", json!({"id": PEN}));
+    d.frames(2);
+    assert!(d.pen_armed());
+    lock(&mut d, true);
+    assert!(!d.pen_armed(), "the lock ends the pen");
+    assert_eq!(d.masks().len(), 1, "no mask was drawn");
+}
+
 /// A vertex deletion, by the overlay or by a command while other vertices are selected, must not
 /// leave a selection whose indices name different vertices (#3150).
 #[test]

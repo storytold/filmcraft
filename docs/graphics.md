@@ -50,6 +50,10 @@ selected graphic clip whose layer at that place is the same kind (text or shape)
 step. The other selected clips on locked tracks keep their values. Character styles of a
 Type-tool selection stay on the clip being edited.
 
+On the Program monitor a clip on a locked track shows and takes no edit: its layers, Motion, Corner
+Pin and masks have no handles, a click or double click goes to the clip below it, and the Type,
+shape and pen tools make a new graphic instead of adding a layer to it.
+
 ### Point text and paragraph text
 
 A text layer is one of two types, as in Premiere Pro (behaviour observed in Premiere Pro 26):
