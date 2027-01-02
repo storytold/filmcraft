@@ -154,6 +154,7 @@ pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
     match app.session.export_presets.find(name) {
         Some(p) => {
             app.ui.export.settings = p.settings;
+            settings::drop_mp4_pcm(&mut app.ui.export.settings);
             app.ui.export.preset = p.name;
             true
         }
@@ -282,7 +283,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if sequence.is_some()
         && settings_json(&app.ui.export.settings) != before
         && app.ui.export.preset != CUSTOM
-        && app.session.export_presets.find(&app.ui.export.preset).is_none_or(|p| settings_json(&p.settings) != settings_json(&app.ui.export.settings))
+        && app.session.export_presets.find(&app.ui.export.preset).is_none_or(|mut p| {
+            // Compared as `apply_preset` loads it.
+            settings::drop_mp4_pcm(&mut p.settings);
+            settings_json(&p.settings) != settings_json(&app.ui.export.settings)
+        })
     {
         app.ui.export.preset = CUSTOM.into();
     }

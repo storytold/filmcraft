@@ -566,6 +566,9 @@ impl ExportSettings {
     /// Matroska request on any other format is refused (not turned into another container); MP3
     /// has no Matroska mapping here. Both are found before any file is created.
     fn validate_multiplexer(&self) -> Result<()> {
+        if self.has_audio() && self.audio.codec == AudioCodec::Pcm && self.format.is_mp4_with(self.effective_multiplexer()) {
+            return Err(ExportError::Unsupported("PCM audio cannot be written in MP4: choose AAC or FLAC, or export as QuickTime or Matroska".into()));
+        }
         if self.multiplexer != Multiplexer::Mkv {
             return Ok(());
         }

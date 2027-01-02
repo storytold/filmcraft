@@ -2369,3 +2369,18 @@ fn uncompressed_quicktime_settings_and_names() {
         assert!(preset.name.starts_with("Uncompressed"), "{}", preset.name);
     }
 }
+
+#[test]
+fn mp4_rejects_explicit_pcm_audio_instead_of_writing_aac() {
+    let pcm = AudioSettings { codec: AudioCodec::Pcm, ..Default::default() };
+    let mp4 = |format, multiplexer| ExportSettings { format, multiplexer, audio: pcm.clone(), ..Default::default() };
+    let e = mp4(Format::H264, Multiplexer::Mp4).validate().unwrap_err().to_string();
+    assert!(e.contains("PCM") && e.contains("MP4"), "{e}");
+    assert!(mp4(Format::Av1, Multiplexer::Mp4).validate().is_err());
+    // QuickTime and Matroska carry PCM; Auto still picks AAC in MP4
+    assert!(mp4(Format::H264, Multiplexer::Mov).validate().is_ok());
+    assert!(mp4(Format::H264, Multiplexer::Mkv).validate().is_ok());
+    assert!(ExportSettings { format: Format::H264, ..Default::default() }.validate().is_ok());
+    // no audio in the file, nothing to refuse
+    assert!(ExportSettings { include_audio: false, ..mp4(Format::H264, Multiplexer::Mp4) }.validate().is_ok());
+}
