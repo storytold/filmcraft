@@ -49,6 +49,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("zh-tw", "繁體中文（台灣）"),
     ("ko", "한국어"),
+    ("ka", "ქართული"),
 ];
 
 /// The catalogs, one per offered language other than English, as the app's column of craft-i18n's
@@ -63,6 +64,7 @@ pub static EMBEDDED: &Embedded = &[
     ("id", "", include_str!("i18n/id.tsv")),
     ("it", "", include_str!("i18n/it.tsv")),
     ("ja", "", include_str!("i18n/ja.tsv")),
+    ("ka", "", include_str!("i18n/ka.tsv")),
     ("ko", "", include_str!("i18n/ko.tsv")),
     ("pl", "", include_str!("i18n/pl.tsv")),
     ("pt-br", "", include_str!("i18n/pt-br.tsv")),
