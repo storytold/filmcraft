@@ -323,6 +323,28 @@ fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::them
     ensure_contrast(ink, fill, text_contrast_min(contrast))
 }
 
+/// While EffectCraft renders a clip (a replacement, or a saved change), a dim layer over it with
+/// what it is doing and a progress bar along its bottom edge, like Premiere's "analyzing in the
+/// background" mark.
+fn paint_effectcraft_overlay(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, body: Rect, visible: Rect, it: &TrackItem) {
+    let Some((fraction, frames_flow)) = app.session.effectcraft_clip_overlay(it.id, it.item) else { return };
+    let clip = body.intersect(visible);
+    if !clip.is_positive() {
+        return;
+    }
+    let text = crate::panels::monitor::effectcraft_overlay_text(fraction, frames_flow);
+    let accent = cx.painter.ctx().global_style().visuals.selection.bg_fill;
+    let bar = Rect::from_min_max(pos2(body.min.x, (body.max.y - 4.0).max(body.min.y)), body.max);
+    cx.data_shapes([
+        Shape::rect_filled(clip, 0.0, Color32::from_black_alpha(150)),
+        Shape::rect_filled(bar.intersect(visible), 0.0, Color32::from_black_alpha(140)),
+        Shape::rect_filled(Rect::from_min_max(bar.min, pos2(bar.min.x + bar.width() * fraction.clamp(0.0, 1.0), bar.max.y)).intersect(visible), 0.0, accent),
+    ]);
+    // the text stays at the visible left edge of a clip that runs off the screen
+    let x = body.min.x.max(clip.min.x) + 6.0;
+    cx.painter.text(pos2(x, body.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(11.0), Color32::WHITE);
+}
+
 /// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
 /// the part of the body inside the lane and `info` the clip as the model lists it. The clip is read from the previewed
 /// item while a gesture changes it, so a waveform stays on its media.
@@ -404,6 +426,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
                 cx.data_shapes([Shape::rect_filled(Rect::from_min_max(pos2(x0, body.max.y - tokens.stroke.heavy), pos2(x1, body.max.y)), 0.0, col)]);
             }
         }
+        paint_effectcraft_overlay(app, cx, body, visible, it);
     });
 }
 
