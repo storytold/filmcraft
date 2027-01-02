@@ -171,13 +171,13 @@ fn bokeh(op: u32, p: vec2<i32>) -> vec4<f32> {
         }
         case OP_BOKEH: {
             // the iris gather through its kernel (`vfx::bokeh_kernel`): i1.z entries in aux,
-            // 64 a row, each (dx, dy, weight); the reads edge-clamped within the halved image
+            // 256 a row, each (dx, dy, weight); the reads edge-clamped within the halved image
             if p.x >= r.x || p.y >= r.y {
                 return vec4(0.0);
             }
             var acc = vec4(0.0);
             for (var k = 0u; k < u.i1.z; k++) {
-                let c = textureLoad(aux, vec2(i32(k % 64u), i32(k / 64u)), 0);
+                let c = textureLoad(aux, vec2(i32(k % 256u), i32(k / 256u)), 0);
                 acc += ld_in(p + vec2<i32>(c.xy), r) * c.z;
             }
             return acc;

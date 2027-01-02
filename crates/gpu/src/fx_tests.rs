@@ -380,9 +380,7 @@ fn fxc_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     desc.backends = wgpu::Backends::DX12;
     desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
     let instance = wgpu::Instance::new(desc);
-    let adapter = [false, true].into_iter().find_map(|force_fallback_adapter| {
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { force_fallback_adapter, ..Default::default() })).ok()
-    })?;
+    let adapter = crate::adapter::pick_off_screen(&instance).ok()?;
     eprintln!("DX12 + FXC on {}", adapter.get_info().name);
     Some(pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("DX12 device"))
 }

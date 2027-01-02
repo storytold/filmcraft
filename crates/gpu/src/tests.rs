@@ -817,7 +817,12 @@ fn many_threads_create_use_and_drop_devices_at_once() {
     let deadline = Instant::now() + Duration::from_secs(120);
     for i in 0..THREADS {
         let left = deadline.saturating_duration_since(Instant::now());
-        assert!(rx.recv_timeout(left).is_ok(), "only {i} of {THREADS} threads finished within 120 s: device setup deadlocked");
+        match rx.recv_timeout(left) {
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("only {i} of {THREADS} threads finished within 120 s: device setup deadlocked"),
+            // every sender is gone: the threads that did not report panicked
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("only {i} of {THREADS} threads finished: the others failed, see their panics above"),
+        }
     }
 }
 
