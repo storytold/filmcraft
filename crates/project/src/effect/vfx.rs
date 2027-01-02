@@ -188,9 +188,9 @@ fn immersive() -> Vec<EffectDef> {
             "vr_digital_glitch",
             "VR Digital Glitch",
             vec![
-                pct("amplitude", "Master Amplitude", 0.0),
+                pct("amplitude", "Master Amplitude", 100.0),
                 fs("distortion", "Distortion Complexity", 20.0, (1.0, 100.0), (1.0, 100.0), "", 0),
-                f("rate", "Distortion Rate", 10.0, 0.0, 60.0, ""),
+                f("rate", "Distortion Rate", 0.0, 0.0, 60.0, ""),
                 pct("color", "Color Distortion", 50.0),
                 pct("scanlines", "Scan Lines", 0.0),
                 seed(),

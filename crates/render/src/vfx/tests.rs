@@ -235,7 +235,7 @@ fn neutral_parameters_are_identity() {
         ("vr_blur", vec![]),
         ("vr_sharpen", vec![]),
         ("vr_denoise", vec![]),
-        ("vr_digital_glitch", vec![]),
+        ("vr_digital_glitch", vec![("amplitude", ParamValue::Float(0.0)), ("rate", ParamValue::Float(10.0))]),
         ("vr_chromatic_aberrations", vec![]),
         ("vr_rotate_sphere", vec![]),
         ("vr_projection", vec![]),
@@ -1253,6 +1253,38 @@ fn vr_rotate_sphere_pans_exactly() {
     set(&mut e, "frame_layout", ParamValue::Choice(1));
     let o = run("vr", &e, &img, &cx());
     assert_eq!((o.w, o.h), (64, 32));
+}
+
+#[test]
+fn vr_digital_glitch_starts_visible_and_still_but_saved_clips_keep_their_motion() {
+    let id = "vr_digital_glitch";
+    let img = picture(128, 64);
+    let at = |effect: &EffectInstance, frame| {
+        let seconds = f64::from(frame) / 30.;
+        run(id, effect, &img, &FxCtx { seconds, t: Tick::from_seconds_f64(seconds), frame_rate: 30., ..cx() })
+    };
+    let mut fresh = inst(id);
+    assert!(max_diff(&at(&fresh, 0), &img) > 0.1);
+    setf(&mut fresh, "amplitude", 50.);
+    let start = at(&fresh, 0);
+    assert!(max_diff(&start, &img) > 0.1);
+    for frame in 1..15 {
+        assert!(at(&fresh, frame) == start);
+    }
+
+    let mut saved = fresh.clone();
+    saved.params.remove("rate");
+    let mut explicit = fresh.clone();
+    setf(&mut explicit, "rate", 10.);
+    assert!(at(&saved, 0) == start);
+    assert!(at(&saved, 3) != start);
+    for frame in 0..15 {
+        assert!(at(&saved, frame) == at(&explicit, frame));
+    }
+    saved.params.remove("amplitude");
+    assert!(at(&saved, 3) == img);
+    setf(&mut explicit, "amplitude", 0.);
+    assert!(at(&explicit, 3) == img);
 }
 
 /// #6340: a new VR Projection moves the picture left for a positive Pan, as the reference does, on
