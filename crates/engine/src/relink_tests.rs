@@ -786,6 +786,23 @@ fn new_offline_file_keeps_only_the_file_name() {
     }
 }
 
+/// A new offline file whose size the project file refuses to open is refused, so the project a
+/// person saves afterwards still opens.
+#[test]
+fn an_offline_file_with_a_size_no_project_can_open_is_refused() {
+    let mut s = Session::default();
+    for size in [json!({"width": 0}), json!({"height": 0}), json!({"width": 4_294_967_296_u64}), json!({"width": 40_000})] {
+        let mut params = size.clone();
+        params["name"] = json!("Media");
+        assert!(s.execute("file.newOfflineFile", params).is_err(), "{size}");
+    }
+    assert!(s.project.items.values().all(|i| i.name != "Media"), "a refused command adds nothing");
+    // Without video no size is stored, so none is checked.
+    s.execute("file.newOfflineFile", json!({"name": "Sound", "video": false, "width": 0})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "width": 640, "height": 360})).unwrap();
+    assert!(filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).is_ok(), "the saved project opens again");
+}
+
 // Offline All must be saved with the project: reopening it should not ask for the files again
 // (Premiere behaves this way). It used to only close the dialog, so every open asked again.
 #[test]
