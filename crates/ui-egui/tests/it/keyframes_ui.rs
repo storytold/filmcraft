@@ -231,6 +231,38 @@ fn effect_controls_reset_button_keeps_keyframes() {
     assert_eq!(value, 100.0);
 }
 
+/// A portrait and a landscape clip need different scales, even when framed together.
+#[test]
+fn properties_fit_and_fill_each_selected_video_and_undo_together() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut d, other) = Driver::demo();
+    let mut place = |width, height, seconds| {
+        let item = d.exec("file.newColorMatte", json!({"width":width, "height":height, "color":"#0077ff"}));
+        let result = d.exec("timeline.place", json!({"item":item["item"], "track":"V3", "seconds":seconds}));
+        Clip { id: result["clips"][0].as_u64().unwrap() }
+    };
+    let portrait = place(600, 1080, 0);
+    let wide = place(1920, 720, 10);
+    d.exec("timeline.select", json!({"clips":[portrait.id,wide.id]}));
+    let untouched = d.scale(&other);
+    let scales = |d: &mut Driver| [d.scale(&portrait).1, d.scale(&wide).1];
+    d.click("properties.motion.fillFrame");
+    let filled = scales(&mut d);
+    assert!(filled[0] > filled[1], "the narrower clip needs more enlargement");
+    d.harness.get_by_role_and_label(egui::Role::Button, "Fit to frame").focus();
+    d.frames(3);
+    assert!(d.harness.get_by_role_and_label(egui::Role::Button, "Fit to frame").is_focused());
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(3);
+    let fitted = scales(&mut d);
+    assert!(fitted[0] < filled[0] && fitted[1] < filled[1]);
+    assert_eq!(d.scale(&other), untouched);
+    d.shot("properties-fit-fill");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(scales(&mut d), filled);
+}
+
 /// Crop is not on a clip until it is used: its diamond applies the effect, then adds the keyframe.
 #[test]
 fn properties_diamond_applies_crop_first() {
