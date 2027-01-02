@@ -15,10 +15,12 @@
 //! source (the media reference and stream info, interpretation, nested sequences recursively,
 //! adjustment layer settings; of media, what [`filmcraft_project::MediaClip::content`] holds).
 //! Ids, names, labels, markers, link/group membership, source In/Out marks and proxies are
-//! excluded because they don't change pixels (previews are rendered from the original media).
+//! excluded because they don't change pixels (previews are rendered from the original media); a
+//! name counts where an effect draws it (Clip Name, Metadata & Timecode Burn-in).
 //! Because positions are relative, a ripple edit that moves a segment along the timeline keeps
 //! its hash (and its preview); only the segments whose content changed get a new hash. Effects
-//! that print absolute sequence time (the Timecode effect) also hash the absolute start frame.
+//! that print absolute sequence time (the Timecode effect, a burn-in of the sequence timecode)
+//! also hash the absolute start frame.
 //! The hash is computed from the serde JSON form of those values, so it is stable across
 //! save/load and across processes.
 //!
@@ -163,13 +165,14 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         h.json(&seq.settings);
         h.json(&(fb - fa));
         let mut clips = Vec::new();
-        let mut absolute = false;
+        let (mut absolute, mut named) = (false, false);
         for l in &layers {
             match l {
                 Layer::Item(ti, it) => {
                     h.json(&("item", ti));
                     hash_item(&mut h, project, it, t, TrackKind::Video, 0);
-                    absolute |= prints_time(it);
+                    absolute |= prints_time(project, it);
+                    named |= burns_in(it, SEQUENCE_NAME);
                     clips.push(it.id);
                 }
                 Layer::Transition(ti, x, a, b) => {
@@ -183,7 +186,8 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                         match side {
                             Some(it) => {
                                 hash_item(&mut h, project, it, t, TrackKind::Video, 0);
-                                absolute |= prints_time(it);
+                                absolute |= prints_time(project, it);
+                                named |= burns_in(it, SEQUENCE_NAME);
                                 clips.push(it.id);
                             }
                             None => h.json(&"none"),
@@ -194,6 +198,9 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         }
         if absolute {
             h.json(&("absolute", fa));
+        }
+        if named {
+            h.json(&("sequence name", project.item(seq_id).map(|p| &p.name)));
         }
         let cost_ms = estimate_cost(project, seq, &layers);
         let budget = rate.frame_duration().seconds() * 1000.0 * REALTIME_BUDGET;
@@ -298,8 +305,23 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     out
 }
 
-fn prints_time(it: &TrackItem) -> bool {
+fn prints_time(project: &Project, it: &TrackItem) -> bool {
     it.effects.iter().any(|e| e.enabled && e.effect == "timecode")
+        || burns_in(it, SEQUENCE_TIMECODE)
+        // an adjustment layer has no media: it draws the sequence's time instead
+        || (burns_in(it, MEDIA_TIMECODE) && crate::is_adjustment(project, it))
+}
+
+// What a Metadata & Timecode Burn-in can draw that the hash leaves out otherwise: places in its Source list.
+const SEQUENCE_TIMECODE: u32 = 0;
+const MEDIA_TIMECODE: u32 = 1;
+const CLIP_NAME: u32 = 2;
+const FILE_NAME: u32 = 3;
+const SEQUENCE_NAME: u32 = 5;
+
+/// Whether `it` has a Metadata & Timecode Burn-in on that draws `source`.
+fn burns_in(it: &TrackItem, source: u32) -> bool {
+    it.effects.iter().any(|e| e.enabled && e.effect == "metadata_burnin" && crate::vfx::chv(e, "source") == source)
 }
 
 /// Hash a clip and its source as heard (`kind` Audio) or seen (`kind` Video): a nested sequence
@@ -312,10 +334,14 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     c.markers.clear();
     c.link = None;
     c.group = None;
-    if !c.effects.iter().any(|e| e.effect == "clip_name") {
+    // for a file's name too: an adjustment layer has no file and draws its own
+    if !c.effects.iter().any(|e| e.effect == "clip_name") && !burns_in(it, CLIP_NAME) && !burns_in(it, FILE_NAME) {
         c.name.clear();
     }
     h.json(&c);
+    if burns_in(it, FILE_NAME) {
+        h.json(&("file name", project.item(it.item).map(|p| &p.name)));
+    }
     hash_source(h, project, it.item, kind, depth);
 }
 
@@ -363,6 +389,9 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
             }
             // a nested sequence's captions are drawn into its picture
             h.json(&("captions", &s.caption_tracks));
+            if s.video_tracks.iter().flat_map(|t| &t.items).any(|it| burns_in(it, SEQUENCE_NAME)) {
+                h.json(&("sequence name", &pi.name));
+            }
             for (ti, tr) in s.video_tracks.iter().enumerate() {
                 h.json(&("track", ti, tr.enabled, tr.items.len()));
                 for it in &tr.items {

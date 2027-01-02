@@ -166,6 +166,47 @@ fn renaming_relabelling_and_moving_keep_hashes() {
     assert_ne!(by_frame(&after, 60), by_frame(&trimmed, 60));
 }
 
+/// A burn-in draws the sequence time or a name into the picture: moving or renaming what it reads makes the rendered
+/// preview stale, also when the burn-in is in a nested sequence.
+#[test]
+fn hashes_follow_what_a_burn_in_draws() {
+    let (mut p, _, shot, seq) = setup();
+    // a generator's name is hashed for its own sake
+    p.item_mut(shot).unwrap().as_media_mut().unwrap().media = MediaRef::File { path: "/shot.mov".into() };
+    let rate = FrameRate::FPS_24;
+    let layer = ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate, duration: rate.tick_of(48) };
+    let layer = p.add_item("Adjustment Layer", Label::Lavender, layer, None);
+    let settings = p.sequence(seq).unwrap().settings.clone();
+    let outer = p.new_sequence("outer", settings, 1, 0, None);
+    place(&mut p, outer, 0, seq, 0, 48);
+    let hashes = |p: &Project| [seq, outer].map(|q| by_frame(&video_segments(p, q), 20));
+
+    type Edit<'a> = &'a dyn Fn(&mut Project, ClipId);
+    let moved: Edit = &|p, clip| p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.start = rate.tick_of(10);
+    let renamed: Edit = &|p, clip| p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.name = "Shot 2".into();
+    let cases: [(&str, ItemId, u32, Edit); 6] = [
+        ("Sequence Timecode", shot, 0, moved),
+        ("Clip Name", shot, 2, renamed),
+        ("File Name", shot, 3, &|p, _| p.item_mut(shot).unwrap().name = "Shot 2".into()),
+        ("Sequence Name", shot, 5, &|p, _| p.item_mut(seq).unwrap().name = "Reel 2".into()),
+        // an adjustment layer has no media: it draws the sequence's time and its own name
+        ("Media Timecode of an adjustment layer", layer, 1, moved),
+        ("File Name of an adjustment layer", layer, 3, renamed),
+    ];
+    for (drawn, item, source, edit) in cases {
+        let mut p = p.clone();
+        let clip = place(&mut p, seq, 0, item, 0, 48);
+        add_fx(&mut p, seq, clip, "metadata_burnin");
+        let effect = p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effect_mut("metadata_burnin").unwrap();
+        effect.param_mut("source").unwrap().value = ParamValue::Choice(source);
+        let before = hashes(&p);
+        edit(&mut p, clip);
+        let after = hashes(&p);
+        assert_ne!(before[0], after[0], "{drawn}");
+        assert_ne!(before[1], after[1], "{drawn}, in a nested sequence");
+    }
+}
+
 #[test]
 fn hashes_are_stable_across_save_and_load() {
     let (mut p, matte, ocean, seq) = setup();
