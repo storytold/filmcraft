@@ -824,6 +824,36 @@ fn first_clip(s: &Session) -> (ItemId, filmcraft_time::Tick) {
     (ti.item, ti.source_in)
 }
 
+/// A recording with a start time, 4 s from 01:00:00, has no picture to give a frame rate. Our own EDL of it
+/// brings the clip back to the same place in the file, as it does for a movie.
+#[test]
+fn an_edl_of_a_recording_with_a_start_time_comes_back_at_the_same_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("REC01.wav");
+    crate::media_test_util::write_wav(&wav, 4.0);
+    let mut bytes = std::fs::read(&wav).unwrap();
+    let mut bext = [0; 602];
+    bext[338..342].copy_from_slice(&(3600 * 48_000u32).to_le_bytes());
+    bytes.splice(12..12, [b"bext".as_slice(), &602u32.to_le_bytes(), &bext].concat());
+    let riff = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+    std::fs::write(&wav, bytes).unwrap();
+
+    let mut s = Session::default();
+    // an EDL does not say its frame rate: 24 is what the import takes for this one
+    s.execute("file.newSequence", json!({"name": "Cut", "fps": 24.0})).unwrap();
+    let item = s.execute("file.import", json!({"paths": [wav.to_string_lossy()]})).unwrap()["items"][0].clone();
+    let (frame, second) = (s.sequence_rate().frame_duration(), s.sequence_rate().tick_of(24));
+    s.execute("timeline.place", json!({"item": item, "track": "A1", "time": 0, "sourceIn": second.0, "duration": second.0})).unwrap();
+    let edl = dir.path().join("cut.edl").to_string_lossy().into_owned();
+    s.execute("file.exportInterchange", json!({"format": "edl", "path": edl})).unwrap();
+
+    let mut back = Session::default();
+    back.execute("file.import", json!({"paths": [edl]})).unwrap();
+    let clip = back.active_sequence().unwrap().audio_tracks.iter().find_map(|t| t.items.first()).unwrap();
+    assert!((clip.source_in - second).abs() < frame, "the clip starts {} s into its file", clip.source_in.seconds());
+}
+
 // An EDL's source times are timecodes. Imported next to its media, a clip lands on the file's
 // own time. Imported elsewhere and relinked with Align Timecode, it kept the timecode as media
 // time, so it showed the file's last frame.
