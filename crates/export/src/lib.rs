@@ -120,6 +120,11 @@ pub struct Progress {
     pub loudness: Mutex<Option<LoudnessReport>>,
     /// Readings of `done` over time, for [`Progress::eta`].
     pace: Mutex<pace::Pace>,
+    /// The export is rendered to a staging file: it is finished once that file has the
+    /// destination's name, not when the encoder is done ([`export`]).
+    staged: AtomicBool,
+    /// The "Done" status a staged export's encoder reported, shown once the file is renamed.
+    staged_status: Mutex<Option<String>>,
     /// A time left that `Progress::eta` reports as is, for a stand-in job held for a capture.
     held_eta: Mutex<Option<std::time::Duration>>,
 }
@@ -160,6 +165,25 @@ impl Progress {
 
     fn set_status(&self, s: impl Into<String>) {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = s.into();
+    }
+
+    /// The export is done: finished, with its "Done" status (both held back while the output is
+    /// still a staging file, until [`Progress::finish_staged`]).
+    fn set_done(&self, status: String) {
+        if self.staged.load(Ordering::Relaxed) {
+            *self.staged_status.lock().unwrap_or_else(PoisonError::into_inner) = Some(status);
+        } else {
+            self.finished.store(true, Ordering::Relaxed);
+            self.set_status(status);
+        }
+    }
+
+    /// A staged export has taken its destination's name: finished, with the status its encoder
+    /// reported, or how long it took.
+    fn finish_staged(&self, secs: f64) {
+        let status = self.staged_status.lock().unwrap_or_else(PoisonError::into_inner).take();
+        self.finished.store(true, Ordering::Relaxed);
+        self.set_status(status.unwrap_or_else(|| format!("Done in {secs:.1}s")));
     }
 }
 
