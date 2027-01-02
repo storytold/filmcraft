@@ -870,6 +870,7 @@ fn export_with_presets() {
     assert!(written.ends_with("apv.mp4.mov") && std::path::Path::new(&written).exists(), "{v}");
     let msg = String::from_utf8_lossy(&o.stderr);
     assert!(msg.contains(&format!("exported {written} in ")), "{msg}");
+    assert!(msg.contains("the file is apv.mp4.mov;") && !msg.contains("--range entire"), "the renaming is told, without the range hint: {msg}");
     let qa = dir.join("queued-apv.mp4");
     let o = cli(&[
         "--demo",

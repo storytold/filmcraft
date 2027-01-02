@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use filmcraft_export::presets::{DEFAULT_PRESET, preset_key};
-use filmcraft_export::{BitrateMode, ExportPreset, ExportSettings, Format, GpuRendering, HardwareEncoding};
+use filmcraft_export::{BitrateMode, ExportPreset, ExportSettings, Format, GpuRendering, HardwareEncoding, Multiplexer, MxfVideoCodec};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -498,6 +498,56 @@ fn with_extension(path: &str, settings: &ExportSettings) -> String {
     }
 }
 
+/// Extensions that name a media file's type: a `path` ending in one says which file the caller expects.
+const MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "qt", "mxf", "avi", "mkv", "webm", "wav", "aif", "aiff", "m4a", "aac", "flac", "gif", "mp3", "ogg", "opus", "mpg", "mpeg", "ts",
+    "m2ts", "png", "jpg", "jpeg", "tif", "tiff", "bmp", "tga", "dpx", "exr", "webp", "heic",
+];
+
+/// `warnings` and, when the `path` param's extension names another file type than `settings` writes
+/// (`a.mxf` for DNxHR, a QuickTime format), one saying what the file is called instead: the export
+/// adds its own extension to such a name (`a.mxf.mov`, #341), which a caller asking for `.mxf` does
+/// not expect (#2760). A name with another dot (`Final.v2`), and formats that replace the extension
+/// (image sequences, AIFF), get none. `settings.path` is the file the export writes.
+fn with_extension_warning(warnings: Vec<&'static str>, p: &Value, settings: &ExportSettings) -> Vec<String> {
+    let mut warnings: Vec<String> = warnings.into_iter().map(str::to_string).collect();
+    warnings.extend(extension_warning(p, settings));
+    warnings
+}
+
+/// The warning [`with_extension_warning`] adds.
+fn extension_warning(p: &Value, settings: &ExportSettings) -> Option<String> {
+    let asked = expand_home(str_p(p, "path")?);
+    if is_folder(&asked) || settings.is_image_sequence() || settings.format == Format::Aiff {
+        return None;
+    }
+    let ext = Path::new(&asked).extension()?.to_str()?.to_ascii_lowercase();
+    if !MEDIA_EXTENSIONS.contains(&ext.as_str()) || with_extension(&asked, settings) == asked {
+        return None;
+    }
+    let own = settings.extension();
+    // only what the export accepts with the other settings as they are is worth passing
+    let works = |candidate: ExportSettings| candidate.extension() == ext && candidate.validate().is_ok();
+    let mxf_codec = MxfVideoCodec::ALL.into_iter().find(|codec| {
+        codec.encoder_format() == settings.format && works(ExportSettings { format: Format::MxfOp1a, mxf_video_codec: *codec, ..settings.clone() })
+    });
+    let multiplexer = Multiplexer::ALL.into_iter().find(|mux| works(ExportSettings { multiplexer: *mux, ..settings.clone() }));
+    let instead = match (mxf_codec, multiplexer) {
+        (Some(codec), _) => format!(", or pass format: mxf-op1a and mxfVideoCodec: {}", json!(codec).as_str().unwrap_or_default()),
+        (_, Some(mux)) => format!(", or pass settings: {{\"multiplexer\": \"{}\"}}", mux.id()),
+        _ if Format::ALL.iter().any(|format| works(ExportSettings { format: *format, ..settings.clone() })) => {
+            format!(", or pick a format that writes .{ext}")
+        }
+        _ => String::new(),
+    };
+    Some(format!(
+        "{} names a .{ext} file, but {} with these settings is written as .{own}: the file is {}; end the path in .{own}{instead}",
+        file_name(&asked),
+        settings.format.label(),
+        file_name(&settings.path),
+    ))
+}
+
 /// `~/` expanded to the home directory (`USERPROFILE` on Windows). On Windows `/` becomes `\`:
 /// after a `\\?\` prefix (what `canonicalize` returns) `/` is not a separator.
 pub fn expand_home(p: &str) -> String {
@@ -805,6 +855,7 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
     settings.range = range;
     settings.path = output_path(s, p, seq, &settings, None);
+    let warnings = with_extension_warning(warnings, p, &settings);
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
@@ -1203,7 +1254,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let (range, range_warnings) = range_param(s, &project, seq, *r, times, cmd)?;
             st.range = range;
-            warnings.extend(range_warnings);
+            warnings.extend(range_warnings.into_iter().map(str::to_string));
             // several ranges of one sequence get numbered names; several sequences their own names
             let suffix = if many && (ranges.len() > 1 || str_p(p, "path").is_some_and(|x| !is_folder(&expand_home(x)))) { Some(n) } else { None };
             st.path = output_path(s, p, seq, &st, suffix);
@@ -1216,8 +1267,9 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
     for item in &mut items {
         if let Some(path) = claims.free_path(s, &project, item.sequence, &item.settings) {
             item.settings.path = path;
-            warnings.push(RENAMED_WARNING);
+            warnings.push(RENAMED_WARNING.to_string());
         }
+        warnings.extend(extension_warning(p, &item.settings));
         claims.add(&project, item.sequence, &item.settings);
     }
     let ids = enqueue(s, p, project, preset.as_ref(), items);
@@ -1413,6 +1465,7 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, warnings) = range_with_warnings(s, &project, seq, q.get("range"), &q, cmd)?;
     settings.range = range;
     settings.path = output_path(s, &q, seq, &settings, None);
+    let warnings = with_extension_warning(warnings, &q, &settings);
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
@@ -1432,6 +1485,7 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
     settings.range = range;
     settings.path = output_path(s, p, seq, &settings, None);
+    let warnings = with_extension_warning(warnings, p, &settings);
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     let range = filmcraft_export::export_range(&project, seq, &settings).map_err(|e| EngineError::Other(e.to_string()))?;
     let (w, h, rate, sr) = (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);

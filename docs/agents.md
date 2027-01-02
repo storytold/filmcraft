@@ -267,8 +267,11 @@ progress and stop it:
   sequence frame and at least one mark is set, the warning suggests `range: "entire"` (#3364).
   The export still succeeds, including with `wait: true` over MCP or the bridge. Explicit custom,
   work-area and entire-sequence ranges are unchanged and do not warn. Queue additions collect
-  warnings from the newly added ranges. `filmcraft-cli export` (including `--queue`)
-  also prints the warning on stderr and suggests `--range entire`; the warning does not change
+  warnings from the newly added ranges. A `path` whose extension names another file type than the
+  settings write keeps its name and gets the written extension added (`a.mxf` with `format: "dnxhr"`,
+  a QuickTime format, becomes `a.mxf.mov`); a warning then names the file and what to pass to get the
+  type asked for (#2760). `filmcraft-cli export` (including `--queue`)
+  also prints the warnings on stderr, the In/Out one with `--range entire`; a warning does not change
   the exit status. Frame counts here use the sequence rate, even when the export rate differs.
 - A finished export's `result` (`file.exportMedia` with `wait: true`, its job in `jobs.list`, each
   finished item of `export.queue.list` and `export.queue.add`) names the video encoder that ran in `encoder`: `"NVENC"` or `"VideoToolbox"`, or `"software"` for

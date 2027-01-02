@@ -1996,3 +1996,66 @@ fn cqp_multipass_spatial_aq_and_lookahead_flat_params_reach_export_settings() {
     assert_eq!(implied_cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
     assert_eq!(implied_cqp.qp, Some(28));
 }
+
+/// #2760: a path whose extension names another file type still gets the written extension added
+/// (#341), and a warning names the file and what to pass to get the type asked for. A matching
+/// extension, a name with a dot that is no file type, and a folder get none.
+#[test]
+fn a_path_naming_another_file_type_is_warned_about() {
+    let mut s = demo();
+    let dir = Scratch::new("ext-mismatch");
+    let run = |s: &mut Session, command: &str, file: &str, extra: Value| {
+        let mut p = json!({"path": dir.path(file), "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "audio": false});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.execute(command, p).unwrap()
+    };
+    let warned = |r: &Value, parts: &[&str]| {
+        let warnings = r["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{r}");
+        let text = warnings[0].as_str().unwrap();
+        assert!(parts.iter().all(|part| text.contains(part)), "{parts:?}: {text}");
+    };
+    let r = run(&mut s, "file.exportMedia", "a.mxf", json!({"format": "dnxhr", "wait": true}));
+    assert_eq!(r["path"], json!(dir.path("a.mxf.mov")));
+    assert!(Path::new(&dir.path("a.mxf.mov")).exists());
+    warned(&r, &["the file is a.mxf.mov;", "mxf-op1a", "mxfVideoCodec: dnxhr"]);
+    let cases: [(&str, Value, &[&str]); 4] = [
+        ("shot.png", json!({"format": "dnxhr"}), &["the file is shot.png.mov;", "a format that writes .png"]),
+        ("b.avi", json!({"format": "mjpeg"}), &["the file is b.avi.mov; end the path in .mov"]),
+        ("c.mkv", json!({"format": "h264"}), &["the file is c.mkv.mp4;", r#""multiplexer": "mkv""#]),
+        ("d.wav", json!({"format": "dnxhr"}), &["the file is d.wav.mov;", "a format that writes .wav"]),
+    ];
+    for (file, extra, parts) in cases {
+        warned(&run(&mut s, "export.resolve", file, extra), parts);
+    }
+    // nothing else is offered where no format writes the type, or where the other settings rule it
+    // out: MXF and WAV do not go into Matroska, nor does MP3 audio
+    let unanswered = [
+        ("b.avi", json!({"format": "mjpeg"}), "mov"),
+        ("a.mxf", json!({"format": "h264", "settings": {"multiplexer": "mkv"}}), "mkv"),
+        ("d.wav", json!({"format": "h264", "settings": {"multiplexer": "mkv"}}), "mkv"),
+        ("c.mkv", json!({"format": "h264", "audio": true, "audioCodec": "mp3"}), "mp4"),
+    ];
+    for (file, extra, own) in unanswered {
+        let r = run(&mut s, "export.resolve", file, extra);
+        assert!(r["warnings"][0].as_str().unwrap().ends_with(&format!("the file is {file}.{own}; end the path in .{own}")), "{r}");
+    }
+    // what the warning says to pass gives the name asked for
+    assert_eq!(run(&mut s, "export.resolve", "a.mxf", json!({"format": "mxf-op1a", "mxfVideoCodec": "dnxhr"}))["warnings"], json!([]));
+    assert_eq!(run(&mut s, "export.resolve", "c.mkv", json!({"format": "h264", "settings": {"multiplexer": "mkv"}}))["warnings"], json!([]));
+
+    warned(
+        &run(&mut s, "export.quick", "quick.mov", json!({"preset": filmcraft_export::presets::DEFAULT_PRESET, "wait": true})),
+        &["the file is quick.mov.mp4;"],
+    );
+    // the queue names each file it adds
+    let ranges = json!({"format": "dnxhr", "ranges": [{"startSeconds": 0, "endSeconds": 0.1}, {"startSeconds": 1, "endSeconds": 1.1}]});
+    let q = run(&mut s, "export.queue.add", "q.mxf", ranges);
+    let warnings: Vec<&str> = q["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
+    assert!(matches!(warnings[..], [one, two] if one.contains("the file is q.mxf.mov;") && two.contains("the file is q.mxf_2.mov;")), "{q}");
+
+    std::fs::create_dir(dir.path("cut.mxf")).unwrap();
+    for file in ["e.mov", "E.MOV", "Final.v2", "cut.mxf"] {
+        assert_eq!(run(&mut s, "export.resolve", file, json!({"format": "dnxhr"}))["warnings"], json!([]), "{file}");
+    }
+}
