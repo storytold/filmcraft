@@ -129,7 +129,7 @@ fn s_source(s: local::Source) -> shared::Source {
         offset: s_tick(s.offset),
         start_tc: s.start_tc,
         tc_rate: s_rate(s.tc_rate),
-        embedded: s.embedded,
+        embedded: s.embedded.map(Into::into),
         markers: s.markers.into_iter().map(s_marker).collect(),
         nested: s.nested,
     }
@@ -152,8 +152,8 @@ fn l_source(s: shared::Source) -> local::Source {
         offset: l_tick(s.offset),
         start_tc: s.start_tc,
         tc_rate: l_rate(s.tc_rate),
-        embedded: s.embedded,
-        markers: s.markers.into_iter().map(l_marker).collect(),
+        embedded: s.embedded.map(|data| data.to_vec()),
+        markers: s.markers.iter().cloned().map(l_marker).collect(),
         nested: s.nested,
     }
 }
