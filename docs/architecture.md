@@ -360,7 +360,17 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   and VideoToolbox converts them to 4:2:0, so the encode thread only copies: converting on the CPU
   there competed with the render of the next frames for the thread pool and cost more than the
   hardware encode (20 ms a 1080p frame). A VideoToolbox that refuses RGB input on the first picture
-  gets the CPU's conversion into NV12 instead, and the export goes on.
+  gets the CPU's conversion into NV12 instead, and the export goes on. In MP4 and MOV the sample entry carries the
+  BT.709 `colr` box the software encoders write, H.265 is `hvc1`, and groups of pictures are closed. A VideoToolbox session lives on
+  a thread of its own, and every call into it is waited for for at most 20 s of time awake, with the export's cancel
+  heard meanwhile (`videotoolbox_encode/watched.rs`). Without an answer the export fails with a plain message, the
+  session is left alone and no further hardware session is opened until the Mac is restarted (a
+  note with the boot's id in the data folder, `hardware-encoder-silent`, outlives the app): H.264 is
+  then written by the software encoder, which the report says, and an H.265 export fails with the same message. This is a safety net for a
+  hung encoder; with the settings FilmCraft uses none has been seen. A session that reports a failure after it
+  has given frames is replaced once: the pictures it had not answered go to the new one, the first as a key frame, and
+  the report says when. If the new session's parameter sets differ, or if it fails again within 10 s of film, the
+  export stops and says when. A real failure has not been seen; the tests make one up.
 - **Compositor.** `render` is the reference for monitors, thumbnails and export. `render::plan`
   turns a frame into GPU layers, each with its opacity and blend mode. All 27 blend modes run on the
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by

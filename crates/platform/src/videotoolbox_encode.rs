@@ -24,7 +24,11 @@
 //! The first frame is completed straight away: the parameter sets the container needs (SPS / PPS
 //! for H.264, VPS / SPS / PPS and VideoToolbox's own `hvcC` record for HEVC) come with the first
 //! compressed frame, and the muxer asks for them after the first group of frames.
+//!
+//! A hung encoder returns from no call, so each session lives on a thread of its own and [`VtEncoder`] waits for every
+//! answer for a bounded time ([`watched`]).
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
@@ -61,6 +65,11 @@ const BGRA_8: u32 = u32::from_be_bytes(*b"BGRA");
 const MAX_FRAME_BYTES: usize = 256 << 20;
 /// Largest picture the hardware encoder is asked for.
 const MAX_SIDE: u32 = 8192;
+/// A session that fails is replaced by a new one, but not twice within this many seconds of film.
+const RESTART_SECONDS: u64 = 10;
+
+/// What an encoder says when its export was cancelled while it waited for the hardware.
+pub(crate) const CANCELLED: &str = "cancelled";
 
 /// The codec of a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,23 +458,123 @@ fn fill_bgra(pb: &CVImageBuffer, w: usize, h: usize, rgba: &[u8]) -> Result<(), 
     Ok(())
 }
 
-/// A hardware H.264 or HEVC encoder: feed pictures, collect compressed frames (in presentation
-/// order, which is decoding order since nothing is reordered).
-pub struct VtEncoder {
+/// A session and everything that goes with it, on the session's own thread ([`watched`]).
+struct Core {
     session: Session,
     config: VtConfig,
     input: VtInput,
     pool: Option<CFRetained<CVPixelBufferPool>>,
-    attrs: CFRetained<CFDictionary<CFString, CFType>>,
     /// Pictures submitted so far.
     submitted: u64,
+    /// Pictures the present session was given.
+    session_frames: u64,
+    /// The pictures that no compressed frame has answered yet: what a new session is given again. A few at most, as
+    /// many as the encoder holds back.
+    unanswered: VecDeque<(u64, CFRetained<CVImageBuffer>)>,
+    /// A compressed frame has come out.
+    delivered: bool,
+    /// The pictures at which a new session took over, not yet told ([`VtEncoder::take_restarts`]).
+    restarts: Vec<u64>,
+    restarted_at: Option<u64>,
+    /// [`VtEncoder::stopped_at`].
+    stopped_at: Option<u64>,
+    /// Test only: the pictures whose compressed frame is taken for a failure, once each, in order.
+    #[cfg(test)]
+    faults: Vec<u64>,
 }
 
-// SAFETY: the session and its callback state are `Send` (see `Session`); the dictionary of source
-// buffer attributes is never mutated after creation and CoreFoundation dictionaries and
-// CoreVideo pixel buffer pools are thread-safe; the encoder is used by one thread at a time
-// (`&mut self`), so moving it to another thread (the export job's) is sound.
+/// What the caller keeps of the session, brought up to date by every answer.
+struct Told {
+    pool: Option<Passed<CVPixelBufferPool>>,
+    /// Asked for until known: they are the same for the whole stream.
+    params: Option<ParamSets>,
+    submitted: u64,
+    restarts: Vec<u64>,
+    stopped_at: Option<u64>,
+}
+
+/// A new [`Core`], its pixel buffer pool and the attributes of its source buffers.
+type OpenedCore = (Core, Option<CFRetained<CVPixelBufferPool>>, CFRetained<CFDictionary<CFString, CFType>>);
+
+/// A CoreVideo object on its way to or from the session's thread.
+struct Passed<T: ?Sized>(CFRetained<T>);
+
+// SAFETY: CoreVideo pixel buffers may be retained, released and handed from one thread to another. A buffer is filled
+// before it is passed and not written afterwards.
+unsafe impl Send for Passed<CVImageBuffer> {}
+
+// SAFETY: CoreVideo pixel buffer pools are thread-safe.
+unsafe impl Send for Passed<CVPixelBufferPool> {}
+
+impl<T: ?Sized> Passed<T> {
+    fn into_inner(self) -> CFRetained<T> {
+        self.0
+    }
+}
+
+/// The source buffer attributes, made with the session.
+struct Attributes(CFRetained<CFDictionary<CFString, CFType>>);
+
+// SAFETY: a CoreFoundation dictionary that is never mutated after creation may be used from any thread.
+unsafe impl Send for Attributes {}
+
+/// A hardware H.264 or HEVC encoder: feed pictures, collect compressed frames (in presentation
+/// order, which is decoding order since nothing is reordered).
+///
+/// Every call that reaches the hardware waits for its answer for a bounded time and hears the cancel of the export it
+/// works for. After an answer that did not come, every later call fails.
+pub struct VtEncoder {
+    core: Watched<Core>,
+    config: VtConfig,
+    input: VtInput,
+    pool: Option<CFRetained<CVPixelBufferPool>>,
+    attrs: CFRetained<CFDictionary<CFString, CFType>>,
+    uses_hardware: bool,
+    /// Asked for until known: they are the same for the whole stream.
+    params: Option<ParamSets>,
+    submitted: u64,
+    restarts: Vec<u64>,
+    stopped_at: Option<u64>,
+}
+
+// SAFETY: the dictionary of source buffer attributes is never mutated after creation and CoreFoundation dictionaries and
+// CoreVideo pixel buffer pools are thread-safe; the session is on a thread of its own, reached by messages; the encoder
+// is used by one thread at a time (`&mut self`), so moving it to another thread (the export job's) is sound.
 unsafe impl Send for VtEncoder {}
+
+/// The data folder the watchdog leaves its note in ([`marker`]).
+static NOTE_FOLDER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Called once, before any session: where the note of a hung encoder lives. One left in this boot of the Mac refuses
+/// every session of this run.
+pub(crate) fn heed_note(folder: &std::path::Path) {
+    let folder = NOTE_FOLDER.get_or_init(|| folder.to_path_buf());
+    if folder.join(marker::NAME).symlink_metadata().is_ok()
+        && let Some(boot) = marker::boot_id()
+    {
+        marker::heed(&watched::HARDWARE, folder, &boot);
+    }
+}
+
+/// What the app's watchdog does once: tell the process, and leave the note for the next start of the app.
+fn encoder_hung() {
+    filmcraft_export::note_hardware_silent();
+    if let (Some(folder), Some(boot)) = (NOTE_FOLDER.get(), marker::boot_id())
+        && let Err(why) = marker::leave(folder, &boot)
+    {
+        log::warn!("could not note that the video encoder stopped answering: {why}");
+    }
+}
+
+/// Why there is no answer, in the words of the export.
+fn silent(why: Silent) -> String {
+    match why {
+        Silent::Hung => filmcraft_export::HARDWARE_SILENT.into(),
+        Silent::Cancelled => CANCELLED.into(),
+        Silent::Busy => filmcraft_export::HARDWARE_BUSY.into(),
+        Silent::Gone => "the hardware encoder's thread ended".into(),
+    }
+}
 
 fn set_bool(session: &VTCompressionSession, key: &CFString, on: bool) -> i32 {
     set_value(session, key, CFBoolean::new(on).as_ref())
@@ -493,7 +602,14 @@ fn constant_bitrate_key() -> Option<&'static CFString> {
     unsafe { slot.read().as_ref() }
 }
 
+/// Test only: the name of every property any session of this process was told.
+#[cfg(test)]
+static PROPERTIES_SET: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// The only place a property of a session is set.
 fn set_value(session: &VTCompressionSession, key: &CFString, value: &CFType) -> i32 {
+    #[cfg(test)]
+    PROPERTIES_SET.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_string());
     // SAFETY: the session is valid, `key` is a framework constant and `value` a live CF object.
     unsafe { VTSessionSetProperty(session.as_ref(), key, Some(value)) }
 }
@@ -518,7 +634,196 @@ impl VtEncoder {
         Self::with_input(config, VtInput::Bgra)
     }
 
+    /// A new session for `config` on a thread of its own, its pictures taken as `input` says.
     fn with_input(config: VtConfig, input: VtInput) -> Result<VtEncoder, String> {
+        let mut core = Watched::<Core>::start(&watched::HARDWARE, watched::LIMITS).map_err(silent)?;
+        let asked = config.clone();
+        let (pool, attrs, uses_hardware) = core
+            .call(move |slot| {
+                let (session, pool, attrs) = Core::open(asked, input)?;
+                let answer = (pool.map(Passed), Attributes(attrs), session.uses_hardware());
+                *slot = Some(session);
+                Ok::<_, String>(answer)
+            })
+            .map_err(silent)??;
+        Ok(VtEncoder {
+            core,
+            config,
+            input,
+            pool: pool.map(Passed::into_inner),
+            attrs: attrs.0,
+            uses_hardware,
+            params: None,
+            submitted: 0,
+            restarts: Vec::new(),
+            stopped_at: None,
+        })
+    }
+
+    /// Run `job` on the session's thread, wait for it and take over what it says about the session.
+    fn on<R: Send + 'static>(&mut self, job: impl FnOnce(&mut Core) -> Result<R, String> + Send + 'static) -> Result<R, String> {
+        let need_params = self.params.is_none();
+        let answer = self.core.call(move |slot| slot.as_mut().map(|core| (job(core), core.tell(need_params))));
+        let (result, told) = answer.map_err(silent)?.ok_or("there is no hardware session")?;
+        self.pool = told.pool.map(Passed::into_inner);
+        self.params = self.params.take().or(told.params);
+        self.submitted = told.submitted;
+        self.restarts.extend(told.restarts);
+        self.stopped_at = told.stopped_at;
+        result
+    }
+
+    /// Whether VideoToolbox says this session runs on a hardware encoder. The session is created
+    /// with one required, so it should always hold; asking (and testing it) means a requirement
+    /// dropped by accident could never turn into a silent software encode.
+    pub fn uses_hardware(&self) -> bool {
+        self.uses_hardware
+    }
+
+    /// The configuration this encoder was created with.
+    pub fn config(&self) -> &VtConfig {
+        &self.config
+    }
+
+    /// The stream's parameter sets, known once the first compressed frame came out.
+    pub fn parameter_sets(&self) -> Option<ParamSets> {
+        self.params.clone()
+    }
+
+    /// Test only: an encoder whose thread holds no session, watched by the test's own `health`.
+    #[cfg(test)]
+    fn made_up(health: &'static watched::Health, limits: watched::Limits, config: VtConfig) -> Result<VtEncoder, String> {
+        Ok(VtEncoder {
+            core: Watched::start(health, limits).map_err(silent)?,
+            config,
+            input: VtInput::Bgra,
+            pool: None,
+            attrs: CFDictionary::<CFString, CFType>::from_slices(&[], &[]),
+            uses_hardware: true,
+            params: None,
+            submitted: 0,
+            restarts: Vec::new(),
+            stopped_at: None,
+        })
+    }
+
+    /// An input buffer in the session's pixel format (from its pool when it has one).
+    fn new_buffer(&self) -> Result<CFRetained<CVImageBuffer>, String> {
+        let mut raw: *mut CVImageBuffer = std::ptr::null_mut();
+        let status = match &self.pool {
+            // SAFETY: the pool is valid and `raw` is a valid out-pointer.
+            Some(pool) => unsafe { CVPixelBufferPool::create_pixel_buffer(None, pool, NonNull::from(&mut raw)) },
+            // SAFETY: `attrs` is a valid dictionary of CF types and `raw` a valid out-pointer.
+            None => unsafe {
+                CVPixelBufferCreate(
+                    None,
+                    self.config.width as usize,
+                    self.config.height as usize,
+                    match self.input {
+                        VtInput::Nv12 => NV12_VIDEO,
+                        VtInput::Bgra => BGRA_8,
+                    },
+                    Some(self.attrs.as_ref()),
+                    NonNull::from(&mut raw),
+                )
+            },
+        };
+        let raw = NonNull::new(raw).filter(|_| status == 0).ok_or_else(|| format!("cannot allocate an input buffer ({status})"))?;
+        // SAFETY: both creation functions return the buffer retained (+1).
+        Ok(unsafe { CFRetained::from_raw(raw) })
+    }
+
+    /// Submit picture number `index` (planar BT.709 limited-range Y'CbCr, tightly packed) to a
+    /// planar session ([`VtEncoder::new`]) and return the compressed frames that came out meanwhile.
+    pub fn encode(&mut self, index: u64, y: &[u8], u: &[u8], v: &[u8]) -> Result<Vec<VtPacket>, String> {
+        if self.input != VtInput::Nv12 {
+            return Err("this session takes RGBA pictures, not Y'CbCr planes".into());
+        }
+        let buffer = self.new_buffer()?;
+        fill(&buffer, self.config.width as usize, self.config.height as usize, y, u, v)?;
+        self.encode_picture(index, buffer)
+    }
+
+    /// Submit picture number `index` (the export's straight RGBA8 picture, `width × height × 4`
+    /// bytes, tightly packed) to an RGB session ([`VtEncoder::with_rgba_input`]) and return the
+    /// compressed frames that came out meanwhile, with the time the copy into the input buffer
+    /// took (the CPU's whole share of the conversion; VideoToolbox does the rest). The buffer is
+    /// tagged BT.709 primaries and transfer, like the stream, so VideoToolbox applies no transfer
+    /// conversion: only the session's BT.709 matrix to limited-range 4:2:0, as the planar path does
+    /// on the CPU.
+    pub fn encode_rgba(&mut self, index: u64, rgba: &[u8]) -> Result<(Vec<VtPacket>, std::time::Duration), String> {
+        if self.input != VtInput::Bgra {
+            return Err("this session takes Y'CbCr planes, not RGBA pictures".into());
+        }
+        let t = std::time::Instant::now();
+        let buffer = self.new_buffer()?;
+        fill_bgra(&buffer, self.config.width as usize, self.config.height as usize, rgba)?;
+        // SAFETY: reading immutable framework constants.
+        let (primaries_key, transfer_key, primaries, transfer): (&CFString, &CFString, &CFString, &CFString) = unsafe {
+            (
+                kCVImageBufferColorPrimariesKey,
+                kCVImageBufferTransferFunctionKey,
+                kCVImageBufferColorPrimaries_ITU_R_709_2,
+                kCVImageBufferTransferFunction_ITU_R_709_2,
+            )
+        };
+        // SAFETY: `buffer` is a valid pixel buffer we hold retained; the keys are framework
+        // constants and the values the CFStrings CoreVideo documents for them.
+        unsafe {
+            buffer.set_attachment(primaries_key, primaries.as_ref(), CVAttachmentMode::ShouldPropagate);
+            buffer.set_attachment(transfer_key, transfer.as_ref(), CVAttachmentMode::ShouldPropagate);
+        }
+        let copied = t.elapsed();
+        Ok((self.encode_picture(index, buffer)?, copied))
+    }
+
+    /// The format pictures go in as.
+    pub fn input(&self) -> VtInput {
+        self.input
+    }
+
+    /// Pictures submitted so far.
+    pub fn submitted(&self) -> u64 {
+        self.submitted
+    }
+
+    /// Hand a filled input buffer to the session as picture number `index` and return the compressed frames that came
+    /// out meanwhile ([`Core::encode_picture`]).
+    fn encode_picture(&mut self, index: u64, buffer: CFRetained<CVImageBuffer>) -> Result<Vec<VtPacket>, String> {
+        let buffer = Passed(buffer);
+        self.on(move |core| core.encode_picture(index, &buffer.into_inner()))
+    }
+
+    /// Finish every pending frame and return them.
+    pub fn flush(&mut self) -> Result<Vec<VtPacket>, String> {
+        self.on(Core::flush)
+    }
+
+    /// The pictures at which a new session took over since this was last asked.
+    pub fn take_restarts(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.restarts)
+    }
+
+    /// The picture at which the hardware failed for good, once a call has failed for that.
+    pub fn stopped_at(&self) -> Option<u64> {
+        self.stopped_at
+    }
+
+    /// Test only: let these pictures fail ([`Core::faults`]).
+    #[cfg(test)]
+    fn fail_at(&mut self, pictures: Vec<u64>) {
+        self.on(move |core| {
+            core.faults = pictures;
+            Ok(())
+        })
+        .expect("the session answers");
+    }
+}
+
+impl Core {
+    /// A new session for `config`, its pictures taken as `input` says, its buffer pool and the attributes of its source
+    /// buffers.
+    fn open(config: VtConfig, input: VtInput) -> Result<OpenedCore, String> {
         let (w, h) = (config.width, config.height);
         if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
             return Err(format!("picture size {w}x{h}"));
@@ -578,7 +883,22 @@ impl VtEncoder {
         require(unsafe { session.session.prepare_to_encode_frames() }, "to prepare the encoder")?;
         // SAFETY: the session is valid; the pool (if any) is returned retained.
         let pool = unsafe { session.session.pixel_buffer_pool() };
-        Ok(VtEncoder { session, config, input, pool, attrs, submitted: 0 })
+        let core = Core {
+            session,
+            config,
+            input,
+            pool: pool.clone(),
+            submitted: 0,
+            session_frames: 0,
+            unanswered: VecDeque::new(),
+            delivered: false,
+            restarts: Vec::new(),
+            restarted_at: None,
+            stopped_at: None,
+            #[cfg(test)]
+            faults: Vec::new(),
+        };
+        Ok((core, pool, attrs))
     }
 
     fn configure(session: &VTCompressionSession, c: &VtConfig) -> Result<(), String> {
@@ -655,10 +975,8 @@ impl VtEncoder {
         Ok(())
     }
 
-    /// Whether VideoToolbox says this session runs on a hardware encoder. The session is created
-    /// with one required, so it should always hold; asking (and testing it) means a requirement
-    /// dropped by accident could never turn into a silent software encode.
-    pub fn uses_hardware(&self) -> bool {
+    /// What VideoToolbox says of [`VtEncoder::uses_hardware`].
+    fn uses_hardware(&self) -> bool {
         // SAFETY: reading an immutable framework constant.
         let key: &CFString = unsafe { kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder };
         let mut value: *mut CFType = std::ptr::null_mut();
@@ -671,99 +989,34 @@ impl VtEncoder {
         value.downcast_ref::<CFBoolean>().is_some_and(CFBoolean::as_bool)
     }
 
-    /// The configuration this encoder was created with.
-    pub fn config(&self) -> &VtConfig {
-        &self.config
-    }
-
-    /// The stream's parameter sets, known once the first compressed frame came out.
-    pub fn parameter_sets(&self) -> Option<ParamSets> {
-        self.session.shared.params.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    /// An input buffer in the session's pixel format (from its pool when it has one).
-    fn new_buffer(&self) -> Result<CFRetained<CVImageBuffer>, String> {
-        let mut raw: *mut CVImageBuffer = std::ptr::null_mut();
-        let status = match &self.pool {
-            // SAFETY: the pool is valid and `raw` is a valid out-pointer.
-            Some(pool) => unsafe { CVPixelBufferPool::create_pixel_buffer(None, pool, NonNull::from(&mut raw)) },
-            // SAFETY: `attrs` is a valid dictionary of CF types and `raw` a valid out-pointer.
-            None => unsafe {
-                CVPixelBufferCreate(
-                    None,
-                    self.config.width as usize,
-                    self.config.height as usize,
-                    match self.input {
-                        VtInput::Nv12 => NV12_VIDEO,
-                        VtInput::Bgra => BGRA_8,
-                    },
-                    Some(self.attrs.as_ref()),
-                    NonNull::from(&mut raw),
-                )
-            },
-        };
-        let raw = NonNull::new(raw).filter(|_| status == 0).ok_or_else(|| format!("cannot allocate an input buffer ({status})"))?;
-        // SAFETY: both creation functions return the buffer retained (+1).
-        Ok(unsafe { CFRetained::from_raw(raw) })
-    }
-
-    /// Submit picture number `index` (planar BT.709 limited-range Y'CbCr, tightly packed) to a
-    /// planar session ([`VtEncoder::new`]) and return the compressed frames that came out meanwhile.
-    pub fn encode(&mut self, index: u64, y: &[u8], u: &[u8], v: &[u8]) -> Result<Vec<VtPacket>, String> {
-        if self.input != VtInput::Nv12 {
-            return Err("this session takes RGBA pictures, not Y'CbCr planes".into());
+    /// What the caller keeps of the session.
+    fn tell(&mut self, need_params: bool) -> Told {
+        Told {
+            pool: self.pool.clone().map(Passed),
+            params: if need_params { self.parameter_sets() } else { None },
+            submitted: self.submitted,
+            restarts: std::mem::take(&mut self.restarts),
+            stopped_at: self.stopped_at,
         }
-        let buffer = self.new_buffer()?;
-        fill(&buffer, self.config.width as usize, self.config.height as usize, y, u, v)?;
-        self.encode_picture(index, &buffer)
-    }
-
-    /// Submit picture number `index` (the export's straight RGBA8 picture, `width × height × 4`
-    /// bytes, tightly packed) to an RGB session ([`VtEncoder::with_rgba_input`]) and return the
-    /// compressed frames that came out meanwhile, with the time the copy into the input buffer
-    /// took (the CPU's whole share of the conversion; VideoToolbox does the rest). The buffer is
-    /// tagged BT.709 primaries and transfer, like the stream, so VideoToolbox applies no transfer
-    /// conversion: only the session's BT.709 matrix to limited-range 4:2:0, as the planar path does
-    /// on the CPU.
-    pub fn encode_rgba(&mut self, index: u64, rgba: &[u8]) -> Result<(Vec<VtPacket>, std::time::Duration), String> {
-        if self.input != VtInput::Bgra {
-            return Err("this session takes Y'CbCr planes, not RGBA pictures".into());
-        }
-        let t = std::time::Instant::now();
-        let buffer = self.new_buffer()?;
-        fill_bgra(&buffer, self.config.width as usize, self.config.height as usize, rgba)?;
-        // SAFETY: reading immutable framework constants.
-        let (primaries_key, transfer_key, primaries, transfer): (&CFString, &CFString, &CFString, &CFString) = unsafe {
-            (
-                kCVImageBufferColorPrimariesKey,
-                kCVImageBufferTransferFunctionKey,
-                kCVImageBufferColorPrimaries_ITU_R_709_2,
-                kCVImageBufferTransferFunction_ITU_R_709_2,
-            )
-        };
-        // SAFETY: `buffer` is a valid pixel buffer we hold retained; the keys are framework
-        // constants and the values the CFStrings CoreVideo documents for them.
-        unsafe {
-            buffer.set_attachment(primaries_key, primaries.as_ref(), CVAttachmentMode::ShouldPropagate);
-            buffer.set_attachment(transfer_key, transfer.as_ref(), CVAttachmentMode::ShouldPropagate);
-        }
-        let copied = t.elapsed();
-        Ok((self.encode_picture(index, &buffer)?, copied))
-    }
-
-    /// The format pictures go in as.
-    pub fn input(&self) -> VtInput {
-        self.input
-    }
-
-    /// Pictures submitted so far.
-    pub fn submitted(&self) -> u64 {
-        self.submitted
     }
 
     /// Submit a filled input buffer as picture number `index` and return the compressed frames
     /// that came out meanwhile.
+    ///
+    /// A session that fails is replaced once by a new one, which is given every picture not yet answered, the first of
+    /// them as a key frame ([`VtEncoder::take_restarts`]). Where that cannot be done the call fails, and
+    /// [`VtEncoder::stopped_at`] says at which picture.
     fn encode_picture(&mut self, index: u64, buffer: &CVImageBuffer) -> Result<Vec<VtPacket>, String> {
+        // SAFETY: the buffer is a live CoreVideo object; retaining it keeps the pool from handing it out again.
+        let kept = unsafe { CFRetained::retain(NonNull::from(buffer)) };
+        self.unanswered.push_back((index, kept));
+        self.submitted += 1;
+        let given = self.submit(index, buffer);
+        self.collect(given, index)
+    }
+
+    /// Hand picture number `index` to the present session.
+    fn submit(&mut self, index: u64, buffer: &CVImageBuffer) -> Result<(), String> {
         let value = i64::try_from(index).ok().and_then(|i| i.checked_mul(i64::from(self.config.frame_duration))).ok_or("frame index out of range")?;
         let (pts, duration) = (cm_time(value, self.config.timescale), cm_time(i64::from(self.config.frame_duration), self.config.timescale));
         // SAFETY: the session and buffer are valid (VideoToolbox retains the buffer as long as it
@@ -772,37 +1025,135 @@ impl VtEncoder {
         if status != 0 {
             return Err(format!("VTCompressionSessionEncodeFrame failed ({status})"));
         }
-        self.submitted += 1;
-        if self.submitted == 1 {
+        self.session_frames += 1;
+        if self.session_frames == 1 {
             // the first compressed frame carries the parameter sets the container needs
             // SAFETY: the session is valid.
             require(unsafe { self.session.session.complete_frames(pts) }, "to finish the first frame")?;
         }
-        self.drain()
+        Ok(())
     }
 
     /// Finish every pending frame and return them.
-    pub fn flush(&mut self) -> Result<Vec<VtPacket>, String> {
+    fn flush(&mut self) -> Result<Vec<VtPacket>, String> {
         // SAFETY: the session is valid; an invalid time means "all pending frames".
-        require(unsafe { self.session.session.complete_frames(invalid_time()) }, "to finish the pending frames")?;
-        self.drain()
+        let finished = require(unsafe { self.session.session.complete_frames(invalid_time()) }, "to finish the pending frames");
+        self.collect(finished, self.submitted)
     }
 
-    fn drain(&mut self) -> Result<Vec<VtPacket>, String> {
+    /// What came out after a call that ended as `called` says, restarting the session if it failed at or before
+    /// picture `at`.
+    fn collect(&mut self, called: Result<(), String>, at: u64) -> Result<Vec<VtPacket>, String> {
+        let (mut packets, failed) = self.drain();
+        self.answer(&packets);
+        if let Some(why) = called.err().or(failed) {
+            packets.extend(self.recover(why, at)?);
+        }
+        Ok(packets)
+    }
+
+    /// Forget the pictures `packets` answer.
+    fn answer(&mut self, packets: &[VtPacket]) {
+        let duration = i64::from(self.config.frame_duration);
+        for p in packets {
+            self.delivered = true;
+            while self.unanswered.front().is_some_and(|(i, _)| i64::try_from(*i).is_ok_and(|i| i.saturating_mul(duration) <= p.pts)) {
+                self.unanswered.pop_front();
+            }
+        }
+    }
+
+    /// The session failed for `why`: go on with a new one, or say that the encoder stopped. A session that never
+    /// gave a frame is not restarted, so that the caller can try another way in (RGBA pictures refused).
+    fn recover(&mut self, why: String, at: u64) -> Result<Vec<VtPacket>, String> {
+        if !self.delivered {
+            return Err(why);
+        }
+        let at = self.unanswered.front().map_or(at, |(i, _)| *i);
+        let apart = RESTART_SECONDS * u64::from(self.config.timescale) / u64::from(self.config.frame_duration.max(1));
+        let restartable = !self.unanswered.is_empty() && self.restarted_at.is_none_or(|last| at.saturating_sub(last) >= apart);
+        let restarted = if restartable { self.restart() } else { Err("it cannot be started again here".into()) };
+        match restarted {
+            Ok(packets) => {
+                log::warn!("VideoToolbox failed ({why}): a new session goes on from picture {at}");
+                self.restarted_at = Some(at);
+                self.restarts.push(at);
+                Ok(packets)
+            }
+            Err(again) => {
+                self.stopped_at = Some(at);
+                Err(format!("{why}; {again}"))
+            }
+        }
+    }
+
+    /// A new session with the same settings, given every unanswered picture again. Its first frame is a key frame,
+    /// and the stream can go on only if its parameter sets are those the file was started with.
+    fn restart(&mut self) -> Result<Vec<VtPacket>, String> {
+        // another session of this process found the encoder silent: nothing new is opened on it
+        if watched::HARDWARE.hung() {
+            return Err(filmcraft_export::HARDWARE_SILENT.into());
+        }
+        let before = self.parameter_sets();
+        let (new, ..) = Self::open(self.config.clone(), self.input)?;
+        (self.session, self.pool, self.session_frames) = (new.session, new.pool, 0);
+        let pending: Vec<_> = self.unanswered.iter().cloned().collect();
+        for (index, buffer) in &pending {
+            self.submit(*index, buffer)?;
+        }
+        // SAFETY: the session is valid; an invalid time means "all pending frames".
+        require(unsafe { self.session.session.complete_frames(invalid_time()) }, "to finish the pictures given again")?;
+        let (packets, failed) = self.drain();
+        if let Some(why) = failed {
+            return Err(why);
+        }
+        if self.parameter_sets() != before {
+            return Err("the new session writes other parameter sets".into());
+        }
+        self.answer(&packets);
+        Ok(packets)
+    }
+
+    /// The compressed frames that came out, up to the first failure, and what it was. What came after a failed
+    /// frame is dropped: it may refer to it.
+    fn drain(&mut self) -> (Vec<VtPacket>, Option<String>) {
         let outputs = std::mem::take(&mut *self.session.shared.out.lock().unwrap_or_else(PoisonError::into_inner));
         let mut packets = Vec::with_capacity(outputs.len());
         for o in outputs {
             match o {
-                Output::Packet(p) => packets.push(p),
-                Output::Failed(why) => return Err(why),
+                Output::Packet(p) => {
+                    #[cfg(test)]
+                    if self.faults.first().is_some_and(|at| p.pts >= (*at as i64).saturating_mul(i64::from(self.config.frame_duration))) {
+                        self.faults.remove(0);
+                        return (packets, Some("a made-up failure".into()));
+                    }
+                    packets.push(p);
+                }
+                Output::Failed(why) => return (packets, Some(why)),
             }
         }
-        Ok(packets)
+        (packets, None)
+    }
+
+    fn parameter_sets(&self) -> Option<ParamSets> {
+        self.session.shared.params.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
+use watched::{Silent, Watched};
+
+#[cfg(test)]
+mod hang_tests;
+mod marker;
+#[cfg(test)]
+mod property_tests;
+#[cfg(test)]
+mod restart_tests;
 #[cfg(test)]
 mod tests;
+mod watched;
+#[cfg(test)]
+mod watched_tests;
 
 #[cfg(test)]
 mod apple_nv12_transfer {
