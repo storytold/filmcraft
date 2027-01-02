@@ -31,6 +31,8 @@ pub struct HybridDecoder {
     sw: Option<Box<dyn VideoDecoder>>,
     entry: SampleEntry,
     info: StreamInfo,
+    /// VP8 skip decisions depend on the headers already accepted by the hardware.
+    vp8_headers: Option<Box<craft_video::vp8::HeaderTracker>>,
     draft: bool,
     /// Samples (and pts) since the last restart point; `None` once the bound was passed.
     log: Option<Vec<(Vec<u8>, i64)>>,
@@ -64,6 +66,7 @@ impl HybridDecoder {
             hw: Some(hw),
             sw: None,
             entry,
+            vp8_headers: matches!(&info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp8).then(Box::default),
             info,
             draft: false,
             log: Some(Vec::new()),
@@ -264,6 +267,12 @@ impl VideoDecoder for HybridDecoder {
         };
         match hw.decode(sample, pts) {
             Ok(out) => {
+                if let Some(headers) = &mut self.vp8_headers
+                    && headers.observe(sample).is_err()
+                {
+                    // Hardware accepted a header we could not track. Wait for a new key frame.
+                    headers.reset();
+                }
                 filmcraft_codecs::hw::note_hw_frames(out.len());
                 self.note_emitted(&out);
                 Ok(out)
@@ -286,6 +295,9 @@ impl VideoDecoder for HybridDecoder {
     }
 
     fn reset(&mut self) {
+        if let Some(headers) = &mut self.vp8_headers {
+            headers.reset();
+        }
         if let Some(hw) = self.hw.as_mut() {
             hw.reset();
         }
@@ -317,6 +329,10 @@ impl VideoDecoder for HybridDecoder {
     }
 
     fn is_disposable(&self, sample: &[u8]) -> bool {
+        if let Some(headers) = &self.vp8_headers {
+            // After replay the software decoder has its own reference and entropy state.
+            return self.sw.as_ref().map_or_else(|| headers.is_disposable(sample), |sw| sw.is_disposable(sample));
+        }
         self.info.is_disposable(sample)
     }
 
@@ -425,6 +441,44 @@ mod tests {
         assert!(!started.is_hardware(), "a started failure switches to software");
         assert!(after.fallbacks > before.fallbacks, "started failure is a fallback: {before:?} -> {after:?}");
         assert_eq!(after.declined, before.declined, "not a decline");
+    }
+
+    #[test]
+    fn vp8_skips_only_with_current_header_state_in_hardware_and_after_fallback() {
+        use filmcraft_codecs::hw::FrameStreamInfo;
+        use filmcraft_isobmff::{CodecConfig, FourCc};
+
+        let _counters = counters();
+        let fourcc = FourCc(*b"vp08");
+        let entry = SampleEntry::video(fourcc, CodecConfig::Unknown { fourcc, raw: Vec::new() }, 16, 16);
+        let info = FrameStreamInfo::from_entry(&entry).unwrap().unwrap();
+        // RFC 6386 §9: one macroblock, a 64-byte control partition and zero tokens.
+        // The inter frame refreshes no reference buffers or probabilities.
+        let mut key = vec![0x10, 0x08, 0, 0x9d, 1, 0x2a, 16, 0, 16, 0];
+        key.resize(10 + 64 + 32, 0);
+        let mut inter = vec![0x11, 0x08, 0];
+        inter.resize(3 + 64 + 32, 0);
+
+        let mut decoder = HybridDecoder::new(Box::new(StubHwDecoder), entry, info);
+        assert!(!decoder.is_disposable(&inter));
+        decoder.decode(&key, 0).unwrap();
+        assert!(decoder.is_hardware());
+        assert!(decoder.is_disposable(&inter));
+        assert!(!decoder.is_disposable(&key));
+        // Hardware accepted a sample whose header the tracker cannot read.
+        decoder.decode(&inter[..4], 1).unwrap();
+        assert!(!decoder.is_disposable(&inter));
+        decoder.decode(&key, 2).unwrap();
+        assert!(decoder.is_disposable(&inter));
+        decoder.reset();
+        assert!(!decoder.is_disposable(&inter));
+
+        decoder.hw = Some(Box::new(Failing { pending: false }));
+        decoder.decode(&key, 3).unwrap();
+        assert!(!decoder.is_hardware());
+        assert!(decoder.is_disposable(&inter));
+        decoder.reset();
+        assert!(!decoder.is_disposable(&inter));
     }
 
     fn vp9_keyframe_header(w: u16, h: u16) -> Vec<u8> {

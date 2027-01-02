@@ -374,7 +374,10 @@ opens keep their priority. Windows and Linux are not covered yet ([ADR 0002](../
   GPU-backed decoder (Media Foundation) or a VA-API configuration and context (Linux).
 - **Interchangeable:** colour, pixel aspect, pts, presentation order, `is_random_access` and
   `is_disposable` come from the software decoders' own helpers (`filmcraft_codecs::hw`,
-  `video::vui_color`, `sar_par`).
+  `video::vui_color`, `sar_par`). For VP8, the hybrid decoder tracks accepted frame headers with
+  `craft_video::vp8::HeaderTracker` so catch-up can skip frames that leave decoder state unchanged.
+  A seek or unreadable header disables skipping until the next key frame. After fallback, the
+  software decoder decides from its own state.
 - **Never crash:** no `unwrap` / `expect` / `panic!` outside tests; the output callback (and
   libva's error-message callback) runs under `catch_unwind`; every `unsafe` block has a `// SAFETY:` comment; the public API is safe.
 - **Counted:** `perf.stats` `decode.hardware` (frames, software frames, sessions, declined,
