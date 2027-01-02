@@ -103,6 +103,9 @@ impl EffectDef {
         if self.id == "fft_filter" {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if takes_reference_twirl(self.id) {
+            params.insert(REFERENCE_TWIRL.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -153,6 +156,22 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "lens_distortion" => &["curvature"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after Twirl and Twirl (Legacy) were changed
+/// to follow the reference (#6375): the angle falls off smoothly to nothing at a radius of Twirl
+/// Radius per cent of the picture width, and a positive angle turns the content clockwise.
+/// [`EffectDef::instance`] writes it on every new instance of the effects [`takes_reference_twirl`]
+/// names, so every path that builds an instance from the definition (Effects panel,
+/// `effects.apply`, Premiere preset and interchange import) gets it. An instance saved without it
+/// keeps the twist it was made with, so opening a saved project never changes its picture. Like
+/// [`REFERENCE_SIGN`] it is not a declared parameter: Effect Controls and `effects.list` don't show
+/// it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_TWIRL: &str = "reference_twirl";
+
+/// Whether new instances of `effect` carry [`REFERENCE_TWIRL`]: Twirl and Twirl (Legacy).
+pub fn takes_reference_twirl(effect: &str) -> bool {
+    matches!(effect, "twirl" | "twirl_legacy")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1226,7 +1245,10 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra
+                    .iter()
+                    .all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ, REFERENCE_TWIRL]
+                        .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
