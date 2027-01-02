@@ -183,8 +183,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
-            let entries: Vec<_> =
-                options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
+            let def = effect.as_ref().and_then(|(id, _)| filmcraft_project::find_effect(id));
+            let entries: Vec<_> = options
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let shown = def.and_then(|def| def.choice_label(pd.id, i)).unwrap_or(name);
+                    Entry::new(i as u32, crate::i18n::t(shown).to_owned()).key(format!("option.{i}"))
+                })
+                .collect();
             let events = Select::new(label, Bind::given(*v), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(Sizing::Content)

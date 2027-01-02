@@ -264,7 +264,13 @@ fn stabilize_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, idx
     use craft::ui::contract::{Props as _, Show as _};
     let running = filmcraft_engine::stabilizer::running(&app.session, clip, idx);
     let label = if running { tl!("Stop") } else { tl!("Stabilize") };
-    if Button::new(label).automation_key(format!("effectControls.{}.stabilize", e.effect)).show(ui).clicked() {
+    let button = Button::new(label).automation_key(format!("effectControls.{}.stabilize", e.effect));
+    let button = if running {
+        button
+    } else {
+        button.tooltip(tl!("Similarity adjusts position, scale and rotation. Rolling shutter correction is unavailable. Stabilize Only leaves borders exposed without cropping or automatic zoom."))
+    };
+    if button.show(ui).clicked() {
         let cmd = if running { "effects.stopStabilize" } else { "effects.stabilize" };
         if let Err(err) = app.session.execute(cmd, json!({"clip": clip.0, "effect": idx})) {
             app.ui.status = err.to_string();

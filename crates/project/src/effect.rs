@@ -88,6 +88,17 @@ impl EffectDef {
     pub fn param(&self, id: &str) -> Option<&ParamDef> {
         self.params.iter().find(|p| p.id == id)
     }
+    /// Override a stored name when the renderer provides a more limited effect.
+    /// Warp Stabilizer fits a similarity transform for both higher methods and
+    /// stretches the edge pixels. Commands and project files keep the original names.
+    pub fn choice_label(&self, param: &str, option: usize) -> Option<&'static str> {
+        match (self.id, param, option) {
+            ("warp_stabilizer", "method", 2) => Some("Similarity (Perspective)"),
+            ("warp_stabilizer", "method", 3) => Some("Similarity (Subspace Warp)"),
+            ("warp_stabilizer", "framing", 3) => Some("Stretch Edges"),
+            _ => None,
+        }
+    }
     pub fn instance(&self) -> EffectInstance {
         let mut params: BTreeMap<String, Param> = self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect();
         if !reference_sign_params(self.id).is_empty() {

@@ -5581,7 +5581,7 @@ fn list_effects(p: &Value) -> Value {
                 "badges": {"accelerated": d.accelerated, "float32": d.float32, "yuv": d.yuv},
             });
             if detail {
-                v["paramInfo"] = Value::Array(d.params.iter().map(param_info).collect());
+                v["paramInfo"] = Value::Array(d.params.iter().map(|p| param_info(d, p)).collect());
             }
             v
         })
@@ -5589,12 +5589,17 @@ fn list_effects(p: &Value) -> Value {
     Value::Array(out)
 }
 
-fn param_info(p: &filmcraft_project::ParamDef) -> Value {
+fn param_info(def: &filmcraft_project::EffectDef, p: &filmcraft_project::ParamDef) -> Value {
     use filmcraft_project::ParamKind as K;
     let mut j = json!({"id": p.id, "label": p.label, "animatable": p.animatable, "default": serde_json::to_value(&p.default).unwrap_or_default()});
     let ty = match &p.kind {
         K::Choice(opts) => {
             j["options"] = json!(opts);
+            // what Effect Controls shows, where it differs; `effects.setParam` takes the names in `options`
+            let shown: Vec<&str> = opts.iter().enumerate().map(|(i, name)| def.choice_label(p.id, i).unwrap_or(name)).collect();
+            if shown != *opts {
+                j["optionLabels"] = json!(shown);
+            }
             "choice"
         }
         K::Float { min, max, unit, .. } => {

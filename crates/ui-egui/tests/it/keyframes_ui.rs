@@ -140,6 +140,27 @@ fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
     }
 }
 
+#[test]
+fn stabilization_choices_describe_what_the_renderer_applies() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "warp_stabilizer";
+    d.exec("effects.apply", json!({"clips":[clip.id],"effect":effect}));
+    for (param, index, shown) in [
+        ("method", 2, "Similarity (Perspective)"),
+        ("method", 3, "Similarity (Subspace Warp)"),
+        ("framing", 3, "Stretch Edges"),
+        ("framing", 0, "Stabilize Only"),
+    ] {
+        d.exec("effects.setParam", json!({"clip":clip.id,"effect":effect,"param":param,"value":index}));
+        let key = format!("effectControls.{effect}.{param}");
+        d.reveal(&key);
+        let rows = d.ok("ui.elements", json!({"prefix":key}));
+        let row = rows.as_array().unwrap().iter().find(|r| r["id"] == key).unwrap();
+        assert_eq!(row["value"], shown);
+        assert_eq!(d.parameter(&clip, effect, param).value, filmcraft_project::ParamValue::Choice(index));
+    }
+}
+
 /// Cycle length stays visible while inactive. Its field and keys become editable together.
 #[test]
 fn cycle_length_follows_cycle_evolution_without_losing_keys() {

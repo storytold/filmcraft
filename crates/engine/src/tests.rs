@@ -1244,6 +1244,13 @@ fn effects_list_reports_transition_folders() {
     let aa = lw["paramInfo"].as_array().unwrap().iter().find(|p| p["id"] == "antialias").unwrap();
     assert_eq!(aa["type"], "choice");
     assert_eq!(aa["options"].as_array().unwrap().len(), 4);
+    assert!(aa.get("optionLabels").is_none());
+    // a script reads what Warp Stabilizer's choices really give, as Effect Controls shows it
+    let all = s.execute("effects.list", json!({"detail": true})).unwrap();
+    let warp = all.as_array().unwrap().iter().find(|e| e["id"] == "warp_stabilizer").unwrap();
+    let method = warp["paramInfo"].as_array().unwrap().iter().find(|p| p["id"] == "method").unwrap();
+    assert_eq!(method["options"][3], "Subspace Warp");
+    assert_eq!(method["optionLabels"], json!(["Position", "Position, Scale, Rotation", "Similarity (Perspective)", "Similarity (Subspace Warp)"]));
     let legacy = s.execute("effects.list", json!({"folder": "Legacy/Video Transitions"})).unwrap();
     assert_eq!(legacy.as_array().unwrap().len(), 21);
     // the default transition accepts names shared with video effects
