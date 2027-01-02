@@ -932,7 +932,7 @@ fn caption_runs(text: &str) -> (String, Vec<filmcraft_project::StyleRun>) {
 }
 
 fn upgrade_caption(s: &mut Session, p: &Value) -> Result<Value> {
-    s.one_undo_step("Upgrade Caption to Graphic", |s| upgrade_captions(s, p))
+    s.one_undo_step_or_none("Upgrade Caption to Graphic", |s| upgrade_captions(s, p))
 }
 
 fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
