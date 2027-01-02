@@ -124,9 +124,12 @@ fn category_of(id: &str, menu: &[&str]) -> String {
     }
 }
 
-/// Engine commands worth binding: undoable actions that need no required parameters.
+/// Commands that edit nothing, so they are not journaled and leave a pending trim alone, but are actions worth a key.
+const BINDABLE_QUERIES: &[&str] = &["file.reveal"];
+
+/// Engine commands worth binding: undoable actions that need no required parameters, and [`BINDABLE_QUERIES`].
 fn bindable(c: &CommandSpec) -> bool {
-    if !c.journal || c.id.starts_with("shortcuts.") || c.id.starts_with("prefs.") || c.id == "trim.tick" {
+    if (!c.journal && !BINDABLE_QUERIES.contains(&c.id)) || c.id.starts_with("shortcuts.") || c.id.starts_with("prefs.") || c.id == "trim.tick" {
         return false;
     }
     if c.shortcut.is_some() {
