@@ -615,6 +615,39 @@ fn keyframe_menu_interpolation_applies_to_every_selected_keyframe() {
     assert_eq!(interps, [Interpolation::Linear, Interpolation::Linear, Interpolation::Linear, Interpolation::Hold]);
 }
 
+/// #2149: an interpolation is a command of its own, so Keyboard Shortcuts lists it and a key given to it changes the
+/// selected keyframes. With none selected, or only keyframes of a clip that is no longer selected, it changes nothing.
+#[test]
+fn a_shortcut_sets_the_interpolation_of_the_selected_keyframes() {
+    use Interpolation::{EaseIn, Linear};
+    let (mut d, clip) = Driver::demo();
+    let keys = lane_keys(&mut d, &clip, &[("scale", 0.5), ("scale", 1.5), ("scale", 2.5)]);
+    let interps = |d: &mut Driver| d.parameter(&clip, "motion", "scale").keyframes.iter().map(|k| k.interp).collect::<Vec<_>>();
+    let listed = d.exec("shortcuts.list", json!({"query": "Keyframe Interpolation"}));
+    for i in Interpolation::ALL {
+        let label = format!("Keyframe Interpolation: {}", i.label());
+        assert!(listed.as_array().unwrap().iter().any(|row| row["label"] == label), "{label} is listed: {listed}");
+    }
+    d.exec("shortcuts.set", json!({"command": "keyframes.interpolation.easeIn", "keys": "Alt+Shift+F9"}));
+    let undo = d.undo_len();
+    d.ok("ui.key", json!({"key": "Alt+Shift+F9"}));
+    d.frames(3);
+    assert_eq!((interps(&mut d), d.undo_len()), (vec![Linear; 3], undo), "nothing selected");
+
+    select_keys(&mut d, &keys[..2]);
+    d.ok("ui.key", json!({"key": "Alt+Shift+F9"}));
+    d.frames(3);
+    assert_eq!((interps(&mut d), d.undo_len()), (vec![EaseIn, EaseIn, Linear], undo + 1));
+
+    // another tab hides Effect Controls, which otherwise drops keyframes of clips it no longer shows
+    d.ok("ui.panel.show", json!({"panel": "Source"}));
+    d.exec("timeline.select", json!({"clips": []}));
+    assert!(!d.harness.state().ui.keyframe_selection.is_empty());
+    let r = d.call("ui.menu.invoke", json!({"id": "keyframes.interpolation.hold"}));
+    assert_ne!(r["ok"], true, "{r}");
+    assert_eq!(interps(&mut d), [EaseIn, EaseIn, Linear]);
+}
+
 #[test]
 fn effect_and_mask_keyframes_move_together_without_crossing_parameters() {
     let (mut d, clip) = Driver::demo();

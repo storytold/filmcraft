@@ -135,6 +135,14 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("mixer.showHideTracks", "Show/Hide Tracks…", [], None),
     uic!("mixer.meterInputOnly", "Meter Input(s) Only", [], None),
     uic!("graphics.beginTextEditing", "Begin Text Editing for a Graphic Layer", [], Some("Cmd+Alt+'")),
+    // for the keyframes selected in Effect Controls (#2149); no default keys, assign them in Keyboard Shortcuts
+    uic!("keyframes.interpolation.linear", "Keyframe Interpolation: Linear", [], None),
+    uic!("keyframes.interpolation.bezier", "Keyframe Interpolation: Bezier", [], None),
+    uic!("keyframes.interpolation.autoBezier", "Keyframe Interpolation: Auto Bezier", [], None),
+    uic!("keyframes.interpolation.continuousBezier", "Keyframe Interpolation: Continuous Bezier", [], None),
+    uic!("keyframes.interpolation.hold", "Keyframe Interpolation: Hold", [], None),
+    uic!("keyframes.interpolation.easeIn", "Keyframe Interpolation: Ease In", [], None),
+    uic!("keyframes.interpolation.easeOut", "Keyframe Interpolation: Ease Out", [], None),
     uic!("help.filmcraftHelp", "FilmCraft Help…", ["Help"], Some("F1")),
     // The in-window desktop bar needs its own visible row. macOS has a native app-menu Quit, and
     // the web build must not offer a window-close command the browser cannot honor.
@@ -247,6 +255,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Ok(Value::Null)
         }
         _ if id.starts_with("projectPanel.") => crate::panels::project::route(app, ctx, &id["projectPanel.".len()..], params)?,
+        _ if id.starts_with("keyframes.interpolation.") => {
+            crate::panels::effect_controls::keys::interpolate_selection(app, &id["keyframes.interpolation.".len()..])
+        }
         _ if id.starts_with("textPanel.") => text_panel(app, &id["textPanel.".len()..]),
         _ => return None,
     };
