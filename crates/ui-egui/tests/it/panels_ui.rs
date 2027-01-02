@@ -768,6 +768,21 @@ fn middle_closing_an_inactive_project_tab_keeps_the_inspector_target() {
 }
 
 #[test]
+fn closing_timeline_panel_tab_does_not_close_the_sequence() {
+    for (id, button) in [("panel.tab.Timeline", "middle"), ("panel.tab.Timeline.close", "left")] {
+        let mut d = Driver::demo();
+        let open = d.app().session.state.open_sequences.clone();
+        let active = d.app().session.state.active_sequence;
+        assert!(active.is_some());
+        d.ok("ui.click", json!({"id":id, "button":button}));
+        d.frames(3);
+        assert!(!d.has("panel.tab.Timeline"), "{button} on {id}");
+        assert_eq!(d.app().session.state.open_sequences, open);
+        assert_eq!(d.app().session.state.active_sequence, active);
+    }
+}
+
+#[test]
 fn metadata_custom_name_edits_without_renaming_clip() {
     let mut d = Driver::demo();
     let item = d.app().session.project.items.values().filter(|i| i.as_media().is_some()).map(|i| i.id).min().unwrap();
