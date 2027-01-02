@@ -148,6 +148,18 @@ fn centroid_cache() -> &'static CentroidCache {
     C.get_or_init(Default::default)
 }
 
+/// The key of a clip's subject positions in [`centroid_cache`]: the clip ([`FxEnv::clip_key`]) and
+/// what its frames are read with, the sequence's colour pipeline and frame rate (which numbers
+/// them). The same clip in two sequences then gets each one's own result, whichever renders first.
+fn subject_key(env: &dyn FxEnv) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    env.clip_key().hash(&mut h);
+    env.color().hash(&mut h);
+    env.frame_rate().to_bits().hash(&mut h);
+    h.finish()
+}
+
 /// Auto Reframe: keeps the subject (a saliency centroid averaged over a time window set by the
 /// Motion Preset) in a window of the target aspect, which Reframe Zoom narrows. On the sequence's
 /// aspect, the layer covers the frame ([`super::reframes_to_sequence`]); one it leaves smaller than
@@ -200,7 +212,7 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (half, step) = [(1.0, 0.25), (0.5, 0.125), (0.15, 0.05)][chv(e, "preset").min(2) as usize];
     let subject = match cx.env {
         Some(env) => {
-            let key = env.clip_key();
+            let key = subject_key(env);
             let fps = env.frame_rate().max(1.0);
             let mut acc = (0.0f64, 0.0f64, 0.0f64);
             let mut k = -half;
