@@ -27,6 +27,7 @@ jobs:
     with:
       tooling-revision: main
       app-name: filmcraft
+      web-packages: true
       manual-actors: '["bflatastic","dylanmtaylor","echelon","FredApps","skylartaylor"]'
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       # One producer run builds every listed platform for one all-or-nothing release. The pin is the
