@@ -523,3 +523,53 @@ fn make_subsequence_loads_the_new_sequence_in_the_source_monitor() {
     assert!(s.state.selection.contains(&ClipId(v)));
     assert!(s.drain_events().iter().any(|e| matches!(e, Event::OpenSource(i) if *i == sub)));
 }
+
+/// A neighbour that touches the selected sound between two frames, inside the picture's first or last frame, leaves
+/// the track free for the sound: the nest stays a linked pair. One that reaches a whole frame or more into the
+/// picture's extent takes the track, and the nest is picture only.
+#[test]
+fn nest_takes_its_sound_when_a_neighbour_touches_it_inside_the_pictures_edge_frames() {
+    // (picture cut in frames, which piece of picture and sound is nested, linked pair)
+    for (picture_cut, piece, linked) in [(21, 0, true), (22, 0, false), (20, 1, true), (19, 1, false)] {
+        let case = format!("picture cut at {picture_cut}, piece {piece}");
+        let mut s = demo();
+        s.execute("file.newSequence", json!({"name": "Between", "video": 1, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+        s.execute("timeline.place", json!({"item": item.0, "frame": 0, "duration": rate.tick_of(48).0})).unwrap();
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        s.execute("timeline.razor", json!({"time": rate.tick_of(20).0, "clip": clip_ids(&s, TrackKind::Audio, 0)[0]})).unwrap();
+        s.execute("timeline.razor", json!({"time": rate.tick_of(picture_cut).0, "clip": clip_ids(&s, TrackKind::Video, 0)[0]})).unwrap();
+        // the sound's cut goes to 20.4 frames: the second piece starts there, then the first is drawn out to it
+        let sounds = clip_ids(&s, TrackKind::Audio, 0);
+        let part = rate.frame_duration().0 * 2 / 5;
+        for (clip, edge) in [(sounds[1], "in"), (sounds[0], "out")] {
+            s.execute("timeline.trim", json!({"clip": clip, "edge": edge, "delta": part, "linked": false})).unwrap();
+        }
+        let picture = clip_ids(&s, TrackKind::Video, 0)[piece];
+        let (sound, neighbour) = (sounds[piece], sounds[1 - piece]);
+        let before = s.active_sequence().unwrap().audio_tracks[0].items.clone();
+        let cut = rate.tick_of(20) + Tick(part);
+        assert_eq!((before[0].end(), before[1].start), (cut, cut), "{case}: the sounds touch between two frames");
+        s.execute("timeline.select", json!({"clips": [picture, sound]})).unwrap();
+        let r = s.execute("clip.nest", json!({"name": "Inner"})).unwrap();
+        let inner = ItemId(r["sequence"].as_u64().unwrap());
+        let q = s.active_sequence().unwrap();
+        q.check().unwrap();
+        let items = &q.audio_tracks[0].items;
+        let nested = items.iter().find(|i| i.item == inner);
+        assert_eq!(nested.is_some(), linked, "{case}");
+        let kept = before.iter().find(|i| i.id.0 == neighbour).unwrap();
+        assert!(items.iter().any(|i| i.id == kept.id && i.range() == kept.range()), "{case}: the neighbour is untouched");
+        if let Some(nested) = nested {
+            let was = before.iter().find(|i| i.id.0 == sound).unwrap();
+            assert_eq!(nested.range(), was.range(), "{case}: the nest's sound is as long as the selected sound");
+            let picture = q.video_tracks.iter().flat_map(|t| &t.items).find(|i| i.item == inner).unwrap();
+            assert_eq!(nested.source_in, was.start - picture.start, "{case}: the sound keeps its offset inside the nest");
+            assert!(nested.link.is_some() && nested.link == picture.link, "{case}: a linked pair");
+        }
+        // one undo puts both sounds back
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().audio_tracks[0].items, before, "{case}");
+    }
+}
