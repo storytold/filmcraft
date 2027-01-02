@@ -57,6 +57,9 @@ image = { version = "0.25", default-features = false, features = ["png", "gif"] 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dirs = "7"
 
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.29", features = ["kernel"] }
+
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
 tempfile = "3"
