@@ -253,8 +253,14 @@ impl Backend {
         } else {
             None
         };
-        if let Some(Err(e)) = r {
-            fail(format!("saving: {e}"));
+        match r {
+            Some(Err(e)) => fail(format!("saving: {e}")),
+            Some(Ok(saved)) => {
+                if let Some(kept) = saved["keptVersion"].as_str() {
+                    diag(format_args!("filmcraft-cli: the project was changed by another program meanwhile; that version is kept as {kept}"));
+                }
+            }
+            None => {}
         }
     }
 }

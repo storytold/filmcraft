@@ -5,6 +5,7 @@ use std::sync::Arc;
 use craft::host::{PickRequest, Picked};
 use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
 use craft::ui::dialog::{DialogId, HostedUnsavedChangesDialog, UnsavedChangesDialog};
+use craft::ui::notices::{NoticeCenter, PostedNotice};
 use serde_json::{Value, json};
 
 use crate::panels::new_project;
@@ -212,8 +213,23 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let asked = app.save_prompt.is_some();
     advance(app, ctx);
+    tell_kept_version(app, ctx);
     if asked && app.save_prompt.is_none() && !app.os_files.is_empty() {
         ctx.request_repaint(); // the next pass opens the files that waited for the answer
+    }
+}
+
+/// Says in a notice that stays until it is closed where a save kept another window's version of the
+/// project. A measuring run posts nothing, so the next real pass posts it.
+fn tell_kept_version(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(path) = &app.kept_version else { return };
+    let message: String = tlf!("Another window or program had changed this project since it was opened here. Its version is kept as {path}", path);
+    let card = PostedNotice::new(tl!("The project was saved elsewhere too").to_owned()).sticky().message(message.clone()).automation_key("keptVersion.notice");
+    if !crate::notices::has_room(ctx) {
+        // the notice waits for room
+        app.ui.status = message;
+    } else if NoticeCenter::new().post(ctx, &card, &[]).is_some() {
+        app.kept_version = None;
     }
 }
 
@@ -304,9 +320,13 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
         }
         GuardStep::Save(_) => match app.session.execute("file.save", json!({})) {
-            Ok(_) if !app.session.is_dirty() => {
+            Ok(saved) if !app.session.is_dirty() => {
                 prompt.guard.saved();
-                finish(app, ctx, prompt.after, false);
+                // the window stays open to tell of another window's version; everything is saved, so
+                // closing it again asks nothing
+                if prompt.after != After::Quit || saved["keptVersion"].is_null() {
+                    finish(app, ctx, prompt.after, false);
+                }
             }
             Ok(_) => retry(app, ctx, prompt, None),
             Err(e) => retry(app, ctx, prompt, Some(e.to_string())),

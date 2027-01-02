@@ -17,6 +17,7 @@ pub mod clip_ops;
 pub mod color;
 pub mod commands;
 pub mod demo;
+mod disk_copy;
 pub mod doc_path;
 pub mod dolby_vision;
 pub mod essential_sound;
@@ -239,6 +240,11 @@ pub trait Services: Send + Sync {
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         self.write_file_new(path, data)
     }
+    /// [`Services::write_file_new_in_folder`] for a copy of a file that may be private: on Unix only the
+    /// new file's owner may read it. The default is for hosts whose files have no access mode.
+    fn write_file_new_private(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file_new(path, data)
+    }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
@@ -341,10 +347,13 @@ impl Services for FsServices {
                 error
             }
         })?;
-        publish_new(path, data)
+        publish_new(path, |path| filmcraft_format::atomic_write_new(path, data))
     }
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
-        publish_new(std::path::Path::new(path), data)
+        publish_new(std::path::Path::new(path), |path| filmcraft_format::atomic_write_new(path, data))
+    }
+    fn write_file_new_private(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        publish_new(std::path::Path::new(path), |path| filmcraft_format::atomic_write_new_private(path, data))
     }
     fn exclusive_writes(&self, _dir: &str) -> bool {
         true
@@ -396,11 +405,11 @@ impl Services for FsServices {
     }
 }
 
-/// Write the new file `path`, in a folder that is there.
-fn publish_new(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+/// Write the new file `path` with `write`, in a folder that is there.
+fn publish_new(path: &std::path::Path, write: impl FnOnce(&std::path::Path) -> std::io::Result<()>) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => filmcraft_format::atomic_write_new(path, data),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => write(path),
         Err(e) => Err(e),
     }
 }
@@ -656,6 +665,9 @@ pub enum Event {
     CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
+    /// A save found a version of the project file this session doesn't know (another window saved
+    /// it) and kept it as this file.
+    OtherVersionKept(String),
 }
 
 pub struct Session {
@@ -675,6 +687,8 @@ pub struct Session {
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
+    /// The project file as this session last read or wrote it.
+    pub(crate) disk_copy: disk_copy::DiskCopy,
     #[cfg(not(target_arch = "wasm32"))]
     project_folders: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -861,6 +875,7 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.disk_copy.lock().forget();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -906,6 +921,7 @@ impl Session {
             voiceover: Default::default(),
             tts_preview: None,
             tts_cache: Default::default(),
+            disk_copy: Default::default(),
             trim_play: Default::default(),
             shortcuts: shortcuts::Shortcuts::new(),
             offline: Default::default(),
@@ -1008,7 +1024,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.disk_copy.clone(), self.revision, self.path.clone());
         } else {
             p.send_clean();
         }
