@@ -860,6 +860,7 @@ pub(crate) fn add_tracks(s: &mut Session, p: &Value) -> Result<Value> {
             }
             t
         };
+        let before = edit::named_tracks::order(q);
         let mut ids: [Vec<u64>; 3] = Default::default();
         for (k, (tracks, n, at, kind, prefix, ch)) in [
             (&mut q.video_tracks, nv, at_v, TrackKind::Video, "Video", None),
@@ -881,6 +882,7 @@ pub(crate) fn add_tracks(s: &mut Session, p: &Value) -> Result<Value> {
                 renumber(tracks, prefix);
             }
         }
+        edit::named_tracks::follow(q, &before);
         Ok(ids)
     })?;
     let [video, audio, submix] = added;
@@ -965,7 +967,9 @@ fn delete_tracks(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let n = doomed.len();
     s.edit_sequence("Delete Tracks", |q, _, st| {
+        let before = edit::named_tracks::order(q);
         q.video_tracks.retain(|t| !doomed.contains(&t.id));
+        edit::named_tracks::follow(q, &before);
         q.audio_tracks.retain(|t| !doomed.contains(&t.id));
         q.caption_tracks.retain(|t| !doomed.contains(&t.id));
         st.selection.retain(|c| q.find_item(*c).is_some());

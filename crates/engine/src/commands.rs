@@ -3162,7 +3162,9 @@ fn build() -> Vec<CommandSpec> {
         cmd!("sequence.deleteTrack", "Delete Track", [], None, r#"{"track":"V3"|id}"#, has_seq, |s, p| {
             let tr = track_p(s, p, "track", "sequence.deleteTrack")?.ok_or_else(|| bad("sequence.deleteTrack", "need `track`"))?;
             s.edit_sequence("Delete Track", |q, _, _| {
+                let before = edit::named_tracks::order(q);
                 q.video_tracks.retain(|t| t.id != tr);
+                edit::named_tracks::follow(q, &before);
                 q.audio_tracks.retain(|t| t.id != tr);
                 Ok(())
             })?;

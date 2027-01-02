@@ -515,6 +515,42 @@ fn delete_tracks_empty_and_specific() {
     assert_eq!(s.active_sequence().unwrap(), &q);
 }
 
+/// Track Matte Key and Compound Blur name a track by its position. They go on naming the same track
+/// when tracks are added or removed below it, and no track once it is deleted.
+#[test]
+fn an_effect_that_names_a_track_follows_it() {
+    let (mut s, bars) = fresh();
+    let keyed = place(&mut s, bars, "V2", 0, 0, 24)[0];
+    place(&mut s, bars, "V3", 0, 24, 24);
+    for (effect, param) in [("track_matte", "matte"), ("compound_blur", "layer")] {
+        s.execute("effects.apply", json!({"clips": [keyed], "effect": effect})).unwrap();
+        s.execute("effects.setParam", json!({"clip": keyed, "effect": effect, "param": param, "value": "Video 3"})).unwrap();
+    }
+    let named = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        // Simplify Sequence gives the clips of its copy new ids
+        let it = q.video_tracks.iter().flat_map(|t| &t.items).find(|i| i.effect("track_matte").is_some()).unwrap();
+        ["matte", "layer"].map(|p| it.effects.iter().find_map(|e| e.param(p)).map(|p| p.value.clone()).unwrap())
+    };
+    let choice = |n| [filmcraft_project::ParamValue::Choice(n), filmcraft_project::ParamValue::Choice(n)];
+    assert_eq!(named(&s), choice(3));
+    for (command, params, expected) in [
+        ("sequence.addTracks", json!({"video": 2, "videoAfter": "first"}), 5),
+        ("sequence.addTracks", json!({"video": 1}), 3),
+        ("sequence.deleteTracks", json!({"video": "empty"}), 2),
+        ("sequence.deleteTracks", json!({"video": "V3"}), 0),
+        ("sequence.deleteTrack", json!({"track": "V1"}), 2),
+        ("sequence.deleteTrack", json!({"track": "V3"}), 0),
+    ] {
+        s.execute(command, params.clone()).unwrap();
+        assert_eq!(named(&s), choice(expected), "{command} {params}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(named(&s), choice(3), "undo of {command} {params}");
+    }
+    s.execute("sequence.simplify", json!({"name": "Simple"})).unwrap();
+    assert_eq!(named(&s), choice(2));
+}
+
 #[test]
 fn delete_tracks_removes_caption_tracks() {
     let mut s = demo();

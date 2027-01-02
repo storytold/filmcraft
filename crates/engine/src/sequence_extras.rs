@@ -446,6 +446,7 @@ pub fn simplify_sequence(proj: &filmcraft_project::Project, q: &mut Sequence, o:
     // empty tracks (one video and one audio track always stay unless "keep" dropped the kind)
     let mut removed_tracks = 0usize;
     if o.remove_empty_tracks {
+        let before = edit::named_tracks::order(q);
         for tracks in [&mut q.video_tracks, &mut q.audio_tracks] {
             // all empty: the first track stays so the sequence remains editable
             let all_empty = tracks.iter().all(|t| t.items.is_empty());
@@ -458,6 +459,7 @@ pub fn simplify_sequence(proj: &filmcraft_project::Project, q: &mut Sequence, o:
             });
             removed_tracks += n - tracks.len();
         }
+        edit::named_tracks::follow(q, &before);
     }
     json!({"removedClips": removed_clips, "removedEffects": removed_effects, "movedClips": moved, "closedGaps": closed.0, "removedTracks": removed_tracks})
 }

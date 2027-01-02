@@ -20,6 +20,7 @@
 pub mod captions;
 pub mod frame_size;
 pub mod multicam;
+pub mod named_tracks;
 pub mod through;
 pub mod transcript;
 pub mod transitions;
