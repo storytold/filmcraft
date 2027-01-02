@@ -1106,8 +1106,10 @@ pub fn std_list_entries(dir: &str) -> std::io::Result<Vec<DirEntry>> {
     Ok(rd
         .flatten()
         .map(|e| {
-            // follow symlinks (aliases to folders show as folders)
-            let md = std::fs::metadata(e.path()).ok();
+            // follow symlinks (aliases to folders show as folders); any other entry already has its details from the
+            // directory read on Windows, where asking for each path again opens every file (#1278)
+            let is_link = e.file_type().is_ok_and(|t| t.is_symlink());
+            let md = if is_link { std::fs::metadata(e.path()) } else { e.metadata() }.ok();
             let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
             DirEntry {
                 name: e.file_name().to_string_lossy().to_string(),
