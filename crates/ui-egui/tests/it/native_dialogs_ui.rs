@@ -4,12 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::channel};
 
 use crate::support::{Drive, builder, demo_session, driver, start};
-use craft::host::{PickKind, Picked, ScriptedFiles};
+use craft::dialogs::Answer;
+use craft::host::{Host, PickKind, PickRequest, Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
 use egui_kittest::kittest::{NodeT, Queryable};
+use filmcraft_engine::Session;
 use filmcraft_ui_egui::{
     FilmcraftApp,
     framework::{HostServices, install_headless_with},
+    native_dialogs::saved_folders,
 };
 use serde_json::{Value, json};
 
@@ -222,6 +225,19 @@ fn media(d: &mut Driver) {
     assert!(d.app().session.project.items.values().any(|item| item.name == "picked.png"));
     d.frames(3);
     assert_eq!(d.items(), before + 1);
+}
+
+#[test]
+fn settings_keep_the_folder_a_dialog_remembered_while_they_were_open() {
+    let mut d = Driver::new();
+    d.app().session.prefs.dialog_folders.insert("import".into(), "/before".into());
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.mediaCache"}));
+    d.frames(3);
+    d.app().session.prefs.dialog_folders.insert("import".into(), "/after".into());
+    d.harness.get_by_label("OK").click();
+    d.frames(3);
+    assert!(d.app().ui.settings.is_none(), "OK closed the window");
+    assert_eq!(d.app().session.prefs.dialog_folders["import"], "/after");
 }
 
 #[test]
@@ -598,21 +614,69 @@ driver! {
     const CLICK_SETTLE: usize = 3;
 }
 
+impl PanelsDriver {
+    /// The app over the desktop's file service, with panels that give `answers` instead of opening.
+    fn answering(session: Session, answers: Vec<Answer>) -> Self {
+        let (tx, rx) = channel();
+        let harness = builder().build_eframe(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let (service, panels) = craft::dialogs::service::FileService::scripted(craft::host::Wake::new(move || ctx.request_repaint()), answers);
+            let service = Arc::new(service);
+            install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: service.clone(), ..HostServices::headless() });
+            FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx).with_file_panels(service, panels)
+        });
+        start(PanelsDriver { harness, tx })
+    }
+}
+
+/// #7117: each kind of dialog, also one a craft-ui row opens by itself, keeps its folder in the preferences for the
+/// next start.
+#[test]
+fn the_folder_of_each_kind_of_dialog_is_kept_for_the_next_start() {
+    let (data, exports) = (fresh_dir("dialog-data"), fresh_dir("dialog-exports"));
+    let mut session = demo_session();
+    session.prefs_path = Some(data.path().join("preferences.json"));
+    session.prefs.dialog_folders.insert("project".into(), "/projects".into());
+    let answers = vec![Answer::Paths(vec![wav()]), Answer::Paths(vec![exports.path().into()]), Answer::Cancelled];
+    let mut d = PanelsDriver::answering(session, answers);
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(3);
+    let host = Host::try_of_ctx(&d.harness.ctx).unwrap();
+    host.files().pick(PickRequest::folder("exportLocation"));
+    d.frames(3);
+    d.ok("ui.menu.invoke", json!({"id": "file.open"}));
+    d.frames(3);
+
+    let folders = [("import", wav().parent().unwrap().into()), ("exportLocation", exports.path().into()), ("project", PathBuf::from("/projects"))];
+    assert_eq!(saved_folders(data.path()), folders.map(|(purpose, folder)| (purpose.to_owned(), folder)).into());
+}
+
+/// A reset of all preferences forgets the folders: only a dialog used after it is remembered again.
+#[test]
+fn resetting_the_preferences_forgets_the_folders() {
+    let (data, exports) = (fresh_dir("dialog-reset-data"), fresh_dir("dialog-reset-exports"));
+    let mut session = demo_session();
+    session.prefs_path = Some(data.path().join("preferences.json"));
+    let mut d = PanelsDriver::answering(session, vec![Answer::Paths(vec![wav()]), Answer::Paths(vec![exports.path().into()])]);
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(3);
+    assert!(saved_folders(data.path()).contains_key("import"));
+
+    d.exec("prefs.reset", json!({}));
+    d.frames(3);
+    assert_eq!(saved_folders(data.path()), Default::default());
+    let host = Host::try_of_ctx(&d.harness.ctx).unwrap();
+    host.files().pick(PickRequest::folder("exportLocation"));
+    d.frames(3);
+    assert_eq!(saved_folders(data.path()), [("exportLocation".to_owned(), exports.path().into())].into());
+}
+
 /// The desktop app's file service is craft-dialogs' `FileService`, whose requests only the `FilePanels` read: the
 /// app's frame pumps them, so a pick is answered. Here the panels answer from a script instead of a native panel,
 /// through the same pump (`FileService::scripted`); without the pump File ▸ Import waits for ever.
 #[test]
 fn a_pick_through_the_native_file_service_is_answered() {
-    let session = demo_session();
-    let (tx, rx) = channel();
-    let harness = builder().build_eframe(move |cc| {
-        let ctx = cc.egui_ctx.clone();
-        let (service, panels) =
-            craft::dialogs::service::FileService::scripted(craft::host::Wake::new(move || ctx.request_repaint()), [craft::dialogs::Answer::Paths(vec![wav()])]);
-        install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: Arc::new(service), ..HostServices::headless() });
-        FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx).with_file_panels(panels)
-    });
-    let mut d: PanelsDriver = start(PanelsDriver { harness, tx });
+    let mut d = PanelsDriver::answering(demo_session(), vec![Answer::Paths(vec![wav()])]);
     let before = d.app().session.project.items.len();
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
     d.frames(10);

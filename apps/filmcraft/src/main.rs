@@ -597,8 +597,11 @@ fn app_creator(
         let wake = cc.egui_ctx.clone();
         let (files_service, panels): (craft::dialogs::service::FileService, craft::dialogs::service::FilePanels) =
             craft::dialogs::service::FileService::new(craft::host::Wake::new(move || wake.request_repaint()));
+        let profile = data_dir.clone().or_else(default_data_dir);
+        let folders = profile.as_deref().map(filmcraft_ui_egui::native_dialogs::saved_folders).unwrap_or_default();
+        let files_service = Arc::new(files_service.with_last_folders(folders));
         let services = filmcraft_ui_egui::framework::HostServices {
-            files: Arc::new(files_service),
+            files: files_service.clone(),
             clipboard: craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new()),
         };
         filmcraft_ui_egui::framework::install(&cc.egui_ctx, filmcraft_ui_egui::os_window::app_id(), services, frame_decision())
@@ -635,7 +638,7 @@ fn app_creator(
             }),
         );
         let mut session = if project_folders { Session::local_folder_editor() } else { Session::default() };
-        if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
+        if let Some(dir) = profile {
             let mut cfg = AutosaveConfig::new(dir);
             cfg.local_offset = local_offset;
             if let Err(e) = session.start_autosave(cfg) {
@@ -689,7 +692,7 @@ fn app_creator(
             }
         }
         session.memory_probe = Some(filmcraft_platform::memory::available_physical_memory);
-        let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels).with_os_requests(os_requests.intake);
+        let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(files_service, panels).with_os_requests(os_requests.intake);
         // a launch from Finder has no terminal to read it in
         if let Some(e) = open_error {
             app.status(e);
