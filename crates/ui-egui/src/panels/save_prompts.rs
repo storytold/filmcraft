@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use craft::host::{PickRequest, Picked};
 use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
-use craft::ui::dialog::{DialogId, HostedUnsavedChangesDialog, UnsavedChangesDialog};
+use craft::ui::dialog::{DialogId, HostedUnsavedChangesDialog, PromptChoice, StandardPrompt, UnsavedChangesDialog};
 use serde_json::{Value, json};
 
 use crate::panels::new_project;
@@ -37,12 +37,45 @@ pub(crate) enum After {
 /// The decision and its pending operation.
 pub(crate) struct SavePrompt {
     guard: CloseGuard<u64>,
+    question: Question,
     /// The hosted dialog's identity.
     pub(crate) id: DialogId,
     /// The operation awaiting the answer.
     pub(crate) after: After,
     /// The project was just saved to a new file; the next pass goes on with `after`.
     saved: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Question {
+    Save,
+    SaveAndExport,
+    ExportOnly,
+}
+
+impl Question {
+    fn for_operation(app: &FilmcraftApp, after: &After) -> Self {
+        if *after != After::Quit || !super::export_mode::is_export_busy(app) {
+            Self::Save
+        } else if app.session.is_dirty() {
+            Self::SaveAndExport
+        } else {
+            Self::ExportOnly
+        }
+    }
+}
+
+impl SavePrompt {
+    fn dismiss(&self, ctx: &egui::Context) {
+        super::dialogs::host(ctx).with(|h| {
+            h.cancel_by_id(ctx, self.id);
+            if self.question == Question::ExportOnly {
+                h.take_by_id::<StandardPrompt>(self.id);
+            } else {
+                h.take_by_id::<HostedUnsavedChangesDialog>(self.id);
+            }
+        });
+    }
 }
 
 fn scope_of(after: &After) -> CloseScope {
@@ -62,6 +95,25 @@ fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, after: After) {
 /// Opens the prompt for `after` with `guard`, replacing any open prompt. The prompt gets a fresh identity, so an
 /// answer to an earlier prompt is rejected; the guard's epoch carries over.
 fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseGuard<u64>, reason: Option<String>) {
+    if let Some(old) = app.save_prompt.take() {
+        old.dismiss(ctx);
+    }
+    let host = super::dialogs::host(ctx);
+    let question = Question::for_operation(app, &after);
+    let warning = tl!("Quitting now will interrupt the export.");
+    if question == Question::ExportOnly {
+        let dialog = StandardPrompt::custom(warning)
+            .title(tl!("Quit FilmCraft"))
+            .button(PromptChoice::Proceed, tl!("Quit FilmCraft"))
+            .button(PromptChoice::Cancel, tl!("Cancel"))
+            .default_choice(PromptChoice::Cancel)
+            .automation_key("quit")
+            .answer_key(PromptChoice::Proceed, "confirm")
+            .instance("quit");
+        let id = host.with(|h| h.open(dialog));
+        app.save_prompt = Some(SavePrompt { guard, after, id, question, saved: false });
+        return;
+    }
     let scope = scope_of(&after);
     let name = app.session.project.name.clone();
     let key = match &after {
@@ -75,23 +127,19 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
     let mut dialog = UnsavedChangesDialog::new(scope, &name).automation_key(key);
     if scope != CloseScope::Revert {
         // Production's Save Project stood 360 points across, less its margins.
-        dialog = dialog
-            .title(tl!("Save Project"))
-            .message(tlf!("Save changes to “{name}” before closing?", name))
-            .box_width(craft::ui::contract::LeastWidth::Points(344));
+        let save = tlf!("Save changes to “{name}” before closing?", name);
+        dialog = if question == Question::SaveAndExport {
+            dialog.title(tl!("Quit FilmCraft")).message(format!("{warning}\n\n{save}"))
+        } else {
+            dialog.title(tl!("Save Project")).message(save)
+        };
+        dialog = dialog.box_width(craft::ui::contract::LeastWidth::Points(344));
     }
     if let Some(reason) = reason {
         dialog = dialog.reason(reason);
     }
-    let host = super::dialogs::host(ctx);
-    if let Some(old) = app.save_prompt.take() {
-        host.with(|h| {
-            h.cancel_by_id(ctx, old.id);
-            h.take_by_id::<HostedUnsavedChangesDialog>(old.id);
-        });
-    }
     let id = host.with(|h| h.open(HostedUnsavedChangesDialog::new(dialog)));
-    app.save_prompt = Some(SavePrompt { guard, after, id, saved: false });
+    app.save_prompt = Some(SavePrompt { guard, after, id, question, saved: false });
 }
 
 /// Routes commands that require a save decision. `menu`: the command comes from the interface, not `engine.execute`.
@@ -149,9 +197,9 @@ pub(crate) fn waiting_to_create(app: &FilmcraftApp, request: &Arc<new_project::R
     app.save_prompt.as_ref().is_some_and(|prompt| matches!(&prompt.after, After::Create(held) if Arc::ptr_eq(held, request)))
 }
 
-/// Holds a window close until the save decision is answered.
+/// Hold a window close that would discard edits or interrupt a running export.
 pub(crate) fn intercept_quit(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
-    if app.quit_confirmed || !app.session.is_dirty() {
+    if app.quit_confirmed || (!app.session.is_dirty() && !super::export_mode::is_export_busy(app)) {
         return false;
     }
     if !app.save_prompt.as_ref().is_some_and(|p| p.after == After::Quit) {
@@ -224,19 +272,37 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if let Some(epoch) = prompt.guard.current().copied() {
             prompt.guard.forget(&epoch);
         }
-        host.with(|h| {
-            h.cancel_by_id(ctx, prompt.id);
-            h.take_by_id::<HostedUnsavedChangesDialog>(prompt.id);
-        });
+        prompt.dismiss(ctx);
         return;
     }
     if prompt.saved {
         // Something changed it again since.
         if app.session.is_dirty() {
             retry(app, ctx, prompt, None);
+        } else if prompt.after == After::Quit && prompt.question == Question::Save && super::export_mode::is_export_busy(app) {
+            // Save As succeeded, but the export started after the user chose Save.
+            ask(app, ctx, After::Quit);
         } else {
             prompt.guard.saved();
             finish(app, ctx, prompt.after, false);
+        }
+        return;
+    }
+    if prompt.question == Question::ExportOnly {
+        let proceed = host.with(|h| h.take_by_id::<StandardPrompt>(prompt.id)).map(|result| result.ok().is_some_and(|a| a.choice == PromptChoice::Proceed));
+        if proceed == Some(false) {
+            return;
+        }
+        if app.session.is_dirty() {
+            // An edit arrived while the export confirmation was open. It needs a save decision.
+            prompt.dismiss(ctx);
+            ask(app, ctx, After::Quit);
+        } else if proceed == Some(true) {
+            finish(app, ctx, After::Quit, false);
+        } else if !super::export_mode::is_export_busy(app) {
+            prompt.dismiss(ctx); // the export finished before the user answered
+        } else {
+            app.save_prompt = Some(prompt);
         }
         return;
     }
@@ -249,17 +315,29 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
     } else {
         None
     };
-    let answer = host.with(|h| {
-        if let Some(dialog) = h.get_mut_by_id::<HostedUnsavedChangesDialog>(prompt.id) {
+    let (open, answer) = host.with(|h| {
+        let dialog = h.get_mut_by_id::<HostedUnsavedChangesDialog>(prompt.id);
+        let open = dialog.is_some();
+        if let Some(dialog) = dialog {
             dialog.set_save_blocked(blocked.map(Into::into));
         }
-        h.take_by_id::<HostedUnsavedChangesDialog>(prompt.id)
+        (open, h.take_by_id::<HostedUnsavedChangesDialog>(prompt.id))
     });
+    // A Save As picker can outlive its dialog. Refresh only a question still on screen.
+    if open && prompt.question != Question::for_operation(app, &prompt.after) {
+        prompt.dismiss(ctx);
+        ask(app, ctx, prompt.after);
+        return;
+    }
     let Some(answer) = answer else {
         app.save_prompt = Some(prompt);
         return;
     };
     let answer = answer.ok().map_or(CloseAnswer::Cancel, |a| a.answer);
+    if answer != CloseAnswer::Cancel && prompt.question == Question::Save && prompt.after == After::Quit && super::export_mode::is_export_busy(app) {
+        ask(app, ctx, After::Quit);
+        return;
+    }
     match prompt.guard.answer(answer) {
         GuardStep::Save(epoch) if app.session.path.is_none() => {
             if app.pending_pick() {
@@ -268,6 +346,7 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
             let request = PickRequest::save("project").file_name(format!("{}.fcproj", app.session.project.name)).filter(tl!("FilmCraft Project"), &["fcproj"]);
             let context = ctx.clone();
+            let answered = prompt.question;
             app.save_prompt = Some(prompt);
             // In a browser, which picks no save path, this saves at once, as File ▸ Save As does.
             let asked = app.pick_save(ctx, request, "/projects", move |app, picked| {
@@ -276,6 +355,10 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     return;
                 }
                 let Some(mut prompt) = app.save_prompt.take() else { return };
+                // Drain a superseding dialog's answer before either retrying or completing its operation.
+                prompt.dismiss(&context);
+                // A replacement guard must own the pending save too, or retry_after_failure cancels it.
+                prompt.guard.answer(CloseAnswer::Save);
                 let result = if picked.records_file() {
                     picked.first_path().map(|path| app.session.execute("file.saveAs", json!({"path": path.to_string_lossy()})).map_err(|e| e.to_string()))
                 } else {
@@ -285,6 +368,8 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     // A web page hosting the app hears between passes of the file the project now saves to, so the
                     // project stays open until the next one.
                     Some(Ok(_)) if !app.session.is_dirty() => {
+                        // Only the warning on the prompt that launched the picker was acknowledged.
+                        prompt.question = answered;
                         prompt.saved = true;
                         app.save_prompt = Some(prompt);
                         context.request_repaint();
@@ -329,6 +414,22 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_confirmation_survives_the_export_finishing_before_the_next_pass() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let job = filmcraft_engine::Job::new(1, "Export demo.mp4".into(), filmcraft_engine::JobKind::Export);
+        app.session.jobs.push(job.clone());
+        assert!(intercept_quit(&mut app, &ctx));
+        super::super::dialogs::host(&ctx).with(|host| {
+            craft::automation::dialogs::dialog_method(host, &ctx, "ui.dialog.confirm", &json!({"dialog": "top", "choice": "proceed"})).unwrap().unwrap();
+        });
+        job.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        advance(&mut app, &ctx);
+        assert!(app.quit_confirmed);
+    }
 
     /// A clean demo project whose auto-saves cannot be written, with a finished mask-tracking job whose key the next
     /// command applies.
