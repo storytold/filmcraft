@@ -217,6 +217,19 @@ fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() { Err("clipboard is empty".into()) } else { Ok(()) }
 }
+/// Clips or a transition on the clipboard (Paste takes either).
+fn has_clipboard_or_transition(s: &Session) -> std::result::Result<(), String> {
+    if s.state.transition_clipboard.is_some() { has_seq(s) } else { has_clipboard(s) }
+}
+/// Clips, captions or a transition selected (Copy).
+fn has_copyable_selection(s: &Session) -> std::result::Result<(), String> {
+    has_seq(s)?;
+    if s.state.selection.is_empty() && s.state.caption_selection.is_empty() && s.state.transition_selection.is_empty() {
+        Err("no clips, captions or transitions selected".into())
+    } else {
+        Ok(())
+    }
+}
 
 /// The ids a caller named under `many` (a list) or `one` (a single id), when the command documents
 /// that key as ids (`"clips":[id]`, `"item":id`); `None` when it named none.
@@ -2457,14 +2470,23 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{}", has_clips_or_captions, |s, _| {
+        cmd!("edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{}", has_copyable_selection, |s, _| {
             if s.state.selection.is_empty() {
-                return Ok(json!({"copied": crate::captions::copy(s)}));
+                if !s.state.caption_selection.is_empty() {
+                    return Ok(json!({"copied": crate::captions::copy(s)}));
+                }
+                // a selected transition (clicked in the Timeline) is copied when no clip or caption is (#2350)
+                return copy_transition(s);
             }
             copy_selection(s);
             Ok(json!({"copied": s.state.clipboard.len()}))
         }),
-        cmd!("edit.paste", "Paste", ["Edit"], Some("Cmd+V"), "{}", has_clipboard, |s, _| paste(s, false)),
+        cmd!("edit.paste", "Paste", ["Edit"], Some("Cmd+V"), "{}", has_clipboard_or_transition, |s, _| {
+            match s.state.transition_clipboard.clone() {
+                Some((kind, transition)) => paste_transition(s, kind, &transition),
+                None => paste(s, false),
+            }
+        }),
         cmd!("edit.pasteInsert", "Paste Insert", ["Edit"], Some("Cmd+Shift+V"), "{}", has_clipboard, |s, _| paste(s, true)),
         cmd!(
             "edit.clear",
@@ -5264,6 +5286,7 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.clipboard = clips;
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
+    st.transition_clipboard = None;
     st.caption_clipboard.clear();
     st.clipboard_copies += 1;
     st.attribute_choice = None;
@@ -5321,6 +5344,62 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
         Vec::new()
     };
     Some((clips, markers))
+}
+
+/// Copy the first selected transition: its effect with its settings, its duration and direction,
+/// and where it sits on its cut.
+fn copy_transition(s: &mut Session) -> Result<Value> {
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let copied = s.state.transition_selection.iter().find_map(|id| {
+        q.all_tracks().find_map(|t| {
+            let x = t.transitions.iter().find(|x| x.id == *id)?;
+            let (_, cut, _) = edit::transitions::bounds(t, x)?;
+            Some((t.kind, Transition { start: x.start - cut, ..x.clone() }))
+        })
+    });
+    let copied = copied.ok_or_else(|| EngineError::Other("the selected transition is not in this sequence".into()))?;
+    set_clipboard(&mut s.state, (Vec::new(), Vec::new()));
+    s.state.transition_clipboard = Some(copied);
+    Ok(json!({"copied": 1}))
+}
+
+/// Paste a transition copied with [`copy_transition`] where Apply Video / Audio Transition puts one:
+/// at the selected clips' edges, else at the selected edit points, of its track kind. One undo step.
+fn paste_transition(s: &mut Session, kind: TrackKind, copied: &Transition) -> Result<Value> {
+    let rate = s.sequence_rate();
+    let frame = rate.frame_duration();
+    let settings = json!({"effect": copied.effect.effect, "frames": rate.frame_at(copied.duration).max(1), "reverse": copied.reverse});
+    // How far a transition that is not centred on its cut reaches to either side of it. A fade from
+    // or to nothing has no alignment to keep.
+    let two_sided = |x: &Transition| x.from.is_some() && x.to.is_some();
+    let off_centre = (two_sided(copied) && edit::transitions::alignment(copied, Tick::ZERO, frame) != edit::transitions::Alignment::Center)
+        .then(|| (rate.snap_nearest(-copied.start).max(Tick::ZERO), rate.snap_nearest(copied.end()).max(Tick::ZERO)));
+    s.edit_group("Paste", |s| {
+        let applied = crate::sequence_extras::apply_to_selection(s, &settings, kind, off_centre)?.ok_or_else(|| {
+            let kind = if kind == TrackKind::Video { "video" } else { "audio" };
+            EngineError::Other(format!("select {kind} clips or edit points to paste the transition at"))
+        })?;
+        let ids: Vec<TransitionId> = applied["transitions"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(TransitionId).collect();
+        s.edit_sequence("Paste", |q, _, _| {
+            for id in ids {
+                let placed =
+                    q.all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id && two_sided(x)).and_then(|x| edit::transitions::bounds(t, x)));
+                if let (Some((before, after)), Some((lo, cut, hi))) = (off_centre, placed) {
+                    let (start, end) = ((cut - before).max(lo), (cut + after).min(hi));
+                    // a clip with less than a frame on that side keeps it centred
+                    if end - start >= frame {
+                        edit::transitions::set_span(q, id, start, end - start, frame, frame)?;
+                    }
+                }
+                // every copied setting, keyframes included
+                if let Some(x) = q.all_tracks_mut().find_map(|t| t.transitions.iter_mut().find(|x| x.id == id)) {
+                    x.effect = copied.effect.clone();
+                }
+            }
+            Ok(())
+        })?;
+        Ok(applied)
+    })
 }
 
 /// Paste the clipboard at the playhead (`insert` ripples later clips right instead of
@@ -5910,7 +5989,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value> {
     if p.get("clip").is_none()
-        && let Some(r) = crate::sequence_extras::apply_to_selection(s, p, kind)?
+        && let Some(r) = crate::sequence_extras::apply_to_selection(s, p, kind, None)?
     {
         return Ok(r);
     }
@@ -5924,6 +6003,12 @@ fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value
 /// Uses the same `effect`, `clip`, `edge`, `align`, `frames` and settings as transition
 /// application, so a drag preview shows the exact range that release will commit.
 pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(TrackId, Transition)> {
+    plan_transition(s, p, kind, None)
+}
+
+/// [`preview_transition`] for a transition the caller then moves to cover `reach` (before, after)
+/// of a cut between two clips: its room is what `reach` has there, not what a centred one has.
+pub(crate) fn plan_transition(s: &Session, p: &Value, kind: TrackKind, reach: Option<(Tick, Tick)>) -> Result<(TrackId, Transition)> {
     let eff_id = str_p(p, "effect")
         .map(str::to_string)
         .unwrap_or_else(|| if kind == TrackKind::Video { s.state.default_video_transition.clone() } else { s.state.default_audio_transition.clone() });
@@ -5994,7 +6079,8 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         }
     };
     let room = if from.is_some() && to.is_some() {
-        (cut - lo).min(hi - cut).mul_ratio(2, 1)
+        let centred = (cut - lo).min(hi - cut).mul_ratio(2, 1);
+        reach.map(|(before, after)| before.min(cut - lo) + after.min(hi - cut)).filter(|room| *room >= rate.tick_of(1)).unwrap_or(centred)
     } else if to.is_some() {
         hi - cut
     } else {

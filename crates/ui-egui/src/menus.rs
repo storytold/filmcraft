@@ -1450,7 +1450,7 @@ fn route_command(
         _ => false,
     };
     if filled_clipboard {
-        put_clip_names_on_system_clipboard(app, ctx);
+        put_copied_names_on_system_clipboard(app, ctx);
     }
     r
 }
@@ -1508,15 +1508,20 @@ enum Media {
 
 /// Copied clips live in the session, but on Windows and Linux Ctrl+V only reaches the app when the
 /// system clipboard holds text (an empty clipboard sends no paste at all, #199). Put the copied
-/// clip names there, like other editors put their own data on the clipboard, so Ctrl+V pastes the
-/// clips right after a copy.
-fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
-    let names: Vec<&str> = app.session.state.clipboard.iter().map(|(_, _, c)| c.name.as_str()).collect();
-    if names.is_empty() {
-        return;
-    }
-    let text = names.join("\n");
-    let text = if text.trim().is_empty() { format!("{} clips", names.len()) } else { text };
+/// clip names there, or the name of a copied transition, like other editors put their own data on
+/// the clipboard, so Ctrl+V pastes them right after a copy.
+fn put_copied_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
+    let state = &app.session.state;
+    let text = if let Some((_, transition)) = &state.transition_clipboard {
+        crate::i18n::t(transition.effect.def().map_or("Transition", |d| d.name)).to_string()
+    } else {
+        let names: Vec<&str> = state.clipboard.iter().map(|(_, _, c)| c.name.as_str()).collect();
+        if names.is_empty() {
+            return;
+        }
+        let text = names.join("\n");
+        if text.trim().is_empty() { format!("{} clips", names.len()) } else { text }
+    };
     craft::ui::runtime::commands::ClipboardHandle::of(ctx).put(&[craft::ui::runtime::commands::ClipItem::Text(text.into())]);
 }
 

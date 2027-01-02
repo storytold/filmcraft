@@ -450,3 +450,121 @@ fn cmd_d_on_an_adjustment_layer_fades_its_effects_in_and_out() {
         assert!((0.25..0.75).contains(&k), "halfway through the dissolve the grade is about half on: {k:.3}");
     }
 }
+
+#[test]
+fn copy_and_paste_a_transition() {
+    // #2350: a selected transition is copied and pasted at the selected clip's free edges, settings included
+    let mut s = demo();
+    let q = s.active_sequence().unwrap();
+    let a = q.video_tracks[0].items[2].clone();
+    s.execute("timeline.select", json!({"clips": [a.id.0]})).unwrap();
+    let r = s
+        .execute("sequence.applyVideoTransition", json!({"effect": "dip_to_color", "frames": 7, "edge": "in", "params": {"hold": 30.0}, "reverse": true}))
+        .unwrap();
+    let id = filmcraft_project::TransitionId(r["transitions"][0].as_u64().unwrap());
+    // another clip with an edge free of transitions
+    let tr = s.active_sequence().unwrap().video_tracks[0].clone();
+    let free = |c: &filmcraft_project::TrackItem| tr.transitions.iter().filter(|t| t.from == Some(c.id) || t.to == Some(c.id)).count() < 2;
+    let b = tr.items.iter().find(|c| c.id != a.id && free(c)).expect("a clip with a free edge").clone();
+    s.execute("timeline.select", json!({"transitions": [id.0]})).unwrap();
+    assert!(s.is_enabled("edit.copy"), "a selected transition can be copied");
+    s.execute("edit.copy", json!({})).unwrap();
+    assert!(s.state.clipboard.is_empty() && s.state.transition_clipboard.is_some());
+    // paste at the edges of another clip
+    s.execute("timeline.select", json!({"clips": [b.id.0]})).unwrap();
+    let before = s.active_sequence().unwrap().video_tracks[0].transitions.clone();
+    let n_undo = s.history.undo.len();
+    let r = s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(s.history.undo.len(), n_undo + 1, "one undo step");
+    let q = s.active_sequence().unwrap();
+    let copied = q.video_tracks[0].transitions.iter().find(|t| t.id == id).unwrap().clone();
+    let pasted: Vec<_> = q.video_tracks[0].transitions.iter().filter(|t| !before.iter().any(|x| x.id == t.id)).cloned().collect();
+    assert!(!pasted.is_empty(), "{r}");
+    for t in &pasted {
+        assert!(t.from == Some(b.id) || t.to == Some(b.id), "at the selected clip's edges");
+        assert_eq!((&t.effect, t.duration, t.reverse), (&copied.effect, copied.duration, true));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].transitions, before);
+    // still one undo step with a one-entry history
+    let limit = std::mem::replace(&mut s.history.limit, 1);
+    s.execute("edit.paste", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].transitions, before, "undo with a one-entry history");
+    s.history.limit = limit;
+    // nothing to paste at: an error, not a clip paste
+    s.state.selection.clear();
+    s.state.edit_points.clear();
+    assert!(s.execute("edit.paste", json!({})).is_err());
+    // copying clips replaces the copied transition
+    s.execute("timeline.select", json!({"clips": [b.id.0]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert!(s.state.transition_clipboard.is_none() && !s.state.clipboard.is_empty());
+}
+
+/// A pasted transition sits on its new cut as the copied one sat on its own: from the cut on, up to
+/// it, or dragged off-centre over it.
+#[test]
+fn a_pasted_transition_keeps_its_place_on_the_cut() {
+    let mut s = demo();
+    s.edit_sequence("free every cut", |q, _, _| {
+        q.video_tracks[0].transitions.clear();
+        Ok(())
+    })
+    .unwrap();
+    let clips = s.active_sequence().unwrap().video_tracks[0].items.clone();
+    let cuts: Vec<_> = clips.windows(2).filter(|w| w[0].end() == w[1].start).map(|w| w[1].clone()).collect();
+    let [a, b, ..] = &cuts[..] else { panic!("the demo has two cuts on V1") };
+    let rate = s.sequence_rate();
+    for offset in [0, -8, -2] {
+        let r = s.execute("sequence.applyVideoTransition", json!({"clip": a.id.0, "edge": "in", "frames": 8})).unwrap();
+        let id = r["transition"].as_u64().unwrap();
+        s.execute("sequence.setTransition", json!({"transition": id, "start": (a.start + rate.tick_of(offset)).0})).unwrap();
+        s.execute("timeline.select", json!({"transitions": [id]})).unwrap();
+        s.execute("edit.copy", json!({})).unwrap();
+        s.execute("trim.selectEditPoint", json!({"clip": b.id.0, "edge": "in"})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let pasted = q.video_tracks[0].transitions.iter().find(|t| t.to == Some(b.id)).expect("pasted at the edit point");
+        assert_eq!((pasted.start - b.start, pasted.duration), (rate.tick_of(offset), rate.tick_of(8)), "{offset} frames from the cut");
+        for _ in 0..3 {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+/// #2350: a transition that starts at its cut needs no room before it, so it pastes after a clip
+/// that is too short for a centred one, as a cut between frames leaves it.
+#[test]
+fn a_transition_that_starts_at_its_cut_pastes_after_a_clip_shorter_than_half_a_frame() {
+    let mut s = demo();
+    s.edit_sequence("free every cut", |q, _, _| {
+        q.video_tracks[0].transitions.clear();
+        Ok(())
+    })
+    .unwrap();
+    let clips = s.active_sequence().unwrap().video_tracks[0].items.clone();
+    let cuts: Vec<usize> = (1..clips.len()).filter(|i| clips[i - 1].end() == clips[*i].start).collect();
+    let [a, b, ..] = cuts[..] else { panic!("the demo has two cuts on V1") };
+    let eight = s.sequence_rate().tick_of(8);
+    let r = s.execute("sequence.applyVideoTransition", json!({"clip": clips[a].id.0, "edge": "in", "align": "start", "frames": 8})).unwrap();
+    s.execute("timeline.select", json!({"transitions": [r["transition"]]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let quarter = s.sequence_rate().tick_of(1).mul_ratio(1, 4);
+    s.edit_sequence("leave a quarter of a frame before the other cut", |q, _, _| {
+        let track = &mut q.video_tracks[0];
+        track.transitions.clear();
+        let short = &mut track.items[b - 1];
+        let gone = short.duration - quarter;
+        short.start += gone;
+        short.source_in += gone;
+        short.duration = quarter;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("trim.selectEditPoint", json!({"clip": clips[b].id.0, "edge": "in"})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let pasted = q.video_tracks[0].transitions.iter().find(|t| t.to == Some(clips[b].id)).expect("pasted at the edit point");
+    assert_eq!((pasted.start, pasted.duration), (clips[b].start, eight), "it starts at the cut and keeps its length");
+}

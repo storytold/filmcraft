@@ -886,3 +886,34 @@ fn radial_style_preserves_corner_and_resets_center_and_roundness_independently()
     assert_eq!(params["roundness"], json!({"Float":17.0}));
     assert_eq!(params["angle"], json!({"Float":47.0}));
 }
+
+/// Ctrl+C on a selected transition and Ctrl+V with a clip selected (#2350). Copy also puts the
+/// transition's name on the system clipboard, as copying clips puts theirs: on Windows and Linux
+/// Ctrl+V reaches the app only when that clipboard holds text (#199).
+#[test]
+fn ctrl_c_and_ctrl_v_copy_and_paste_a_transition() {
+    let mut d = Driver::demo();
+    let c = d.crossing();
+    let q = d.app().session.active_sequence().unwrap().clone();
+    let track = &q.video_tracks[0];
+    let copied = track.transitions.iter().find(|t| t.id.0 == c.id).unwrap().clone();
+    let joined = |id| track.transitions.iter().any(|t| t.to == Some(id));
+    let target = track.items.iter().find(|i| !joined(i.id)).expect("a clip whose in edge has no transition").id;
+    let press = |d: &mut Driver, event: egui::Event| {
+        d.harness.input_mut().events.extend([egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), event]);
+        d.frames(1);
+        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        d.frames(2);
+    };
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.exec("timeline.select", json!({"transitions": [c.id]}));
+    press(&mut d, egui::Event::Copy);
+    let text = craft::ui::runtime::commands::ClipboardHandle::of(&d.harness.ctx).read_text().unwrap();
+    assert_eq!(text.as_deref(), copied.effect.def().map(|def| def.name));
+
+    d.exec("timeline.select", json!({"clips": [target.0]}));
+    press(&mut d, egui::Event::Paste(text.unwrap()));
+    let track = d.app().session.active_sequence().unwrap().video_tracks[0].clone();
+    let pasted = track.transitions.iter().find(|t| t.to == Some(target)).expect("pasted at the clip's in edge");
+    assert_eq!((&pasted.effect, pasted.reverse), (&copied.effect, copied.reverse));
+}

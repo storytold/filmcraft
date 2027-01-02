@@ -630,6 +630,11 @@ pub struct EditorState {
     /// still the copied clips' original ids).
     #[serde(skip)]
     pub clipboard_transitions: Vec<(TrackKind, usize, filmcraft_project::Transition)>,
+    /// The transition copied on its own from the Timeline (#2350), with its track kind; `start` is
+    /// relative to its cut. Copying clips or captions empties it and copying a transition empties
+    /// theirs, so Paste places whichever was copied last.
+    #[serde(skip)]
+    pub transition_clipboard: Option<(TrackKind, filmcraft_project::Transition)>,
     /// Captions copied from the Timeline, with their caption track's index (starts relative to the
     /// copied range). Copying clips empties it and copying captions empties `clipboard`, so Paste
     /// places whichever was copied last.
