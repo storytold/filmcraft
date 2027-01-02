@@ -556,6 +556,12 @@ struct ClipRows {
 fn track_events(x: &mut Exp<'_>, context: &TrackExport<'_>, report: &mut Report) -> Vec<OutEvent> {
     let mut events = Vec::new();
     for item in &context.track.items {
+        // a clip under a transition is written as part of the dissolve, whatever its length
+        let in_transition = context.track.transitions.iter().any(|transition| transition.from == Some(item.id) || transition.to == Some(item.id));
+        if let Some(left_out) = crate::common::frameless_clip(context.rate, item).filter(|_| !in_transition) {
+            report.warn(format!("{left_out} of the EDL"));
+            continue;
+        }
         let reel = x.reel(item.item, report);
         events.push(clip_event(x, context, item, &reel, report));
         if let Some(fade) = fade_out_event(x, context, item, &reel, report) {

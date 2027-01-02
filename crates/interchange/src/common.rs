@@ -405,6 +405,15 @@ pub(crate) fn uncarried_clip(p: &Project, c: &TrackItem, rate: FrameRate) -> Opt
     Some(format!("{what} \"{}\" at frame {}", c.name, rate.frame_at(c.start)))
 }
 
+/// How an export report names a clip whose two edges round to the same frame at `rate` (an audio
+/// clip edited between frames can be that short): `clip "Tone" at frame 150 is shorter than a frame
+/// and was left out`. A format that counts in frames would write it with no length, so the writer
+/// leaves it out. `None` for every other clip.
+pub(crate) fn frameless_clip(rate: FrameRate, c: &TrackItem) -> Option<String> {
+    let start = frames_round(rate, c.start);
+    (start == frames_round(rate, c.end())).then(|| format!("clip \"{}\" at frame {start} is shorter than a frame and was left out", c.name))
+}
+
 pub(crate) fn generator_of(p: &Project, id: ItemId) -> Option<&Generator> {
     match &item_media(p, id)?.media {
         MediaRef::Generator(g) => Some(g),
