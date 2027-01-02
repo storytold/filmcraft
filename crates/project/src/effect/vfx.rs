@@ -1186,6 +1186,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "luma_key"
                 | "track_matte"
                 | "noise"
+                | "screen_moire"
                 | "long_shadow"
                 | "mosaic"
                 | "rotate_3d"
@@ -1202,7 +1203,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
-            _ => !matches!(id, "clone" | "stroke" | "fill"),
+            _ => !matches!(id, "clone" | "stroke" | "fill" | "screen_moire"),
         };
         e.accelerated = accel;
         e.float32 = a32;
@@ -1313,17 +1314,20 @@ mod tests {
         }
         assert_eq!(n, 93);
         assert_eq!(CATALOGUE.len(), 16);
-        // Keep the 26 baseline above intact and check the additional Generate effect separately.
-        let fill = find_effect_by_name("Fill").unwrap();
-        assert_eq!(fill.kind, EffectKind::Video);
-        assert_eq!(fill.category, &["Video Effects", "Generate"]);
-        assert_eq!((fill.accelerated, fill.float32, fill.yuv), (false, true, false));
+        // Keep the 26 baseline above intact and check additional CPU effects separately.
+        let additional = [("Fill", "Generate"), ("Reduce Screen Moiré", "Noise & Grain")];
+        for (name, folder) in additional {
+            let d = find_effect_by_name(name).unwrap();
+            assert_eq!(d.kind, EffectKind::Video);
+            assert_eq!(d.category, &["Video Effects", folder]);
+            assert_eq!((d.accelerated, d.float32, d.yuv), (false, true, false));
+        }
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {
             let f = d.category[1];
             if f == "Obsolete" {
                 continue;
             }
-            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = additional.contains(&(d.name, f)) || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {

@@ -51,6 +51,16 @@ The Timeline deletion keys follow the [Resolve 21.1 Reference Manual, chapter 43
 as agreed in [#6107](https://github.com/storytold/filmcraft/issues/6107#resolve-edit-page-decision).
 The [keyboard guide](keyboard.md) explains compatibility and differences.
 
+## Reduce Screen Moiré
+
+On 2026-12-20 we chose **Reduce Screen Moiré** (`screen_moire`) to describe the
+pattern and the action. [Nikon](https://www.nikonusa.com/learn-and-explore/c/products-and-innovation/moire-false-color),
+[Capture One](https://support.captureone.com/hc/en-us/articles/360002615798-Reducing-Moir%C3%A9)
+and [Lightroom](https://helpx.adobe.com/lightroom/web/edit-photos/apply-masks/apply-local-adjustments.html)
+use moiré descriptively for image interference. The controls describe color smoothing,
+brightness reduction, spacing and direction. The Effects panel also accepts `Moire`
+without the accent. This terminology check did not include a full trade mark register search.
+
 ## Remaining validation gates
 
 1. Run `cargo xtask ci` on the integrated head, including project lookup/serialization, panel aliases, shortcut import, folder-state and i18n regressions. Focused harnesses do not replace the aggregate gate.

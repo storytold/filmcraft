@@ -81,6 +81,111 @@ fn half_resolution_matches_full_downsampled() {
     }
 }
 
+#[test]
+fn wide_gamut_sequence_preserves_luminance_through_moire_effects() {
+    use filmcraft_color::ColorPipeline;
+
+    assert_moire_render_paths(ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 }, 255);
+}
+
+#[test]
+fn hdr_moire_keeps_chroma_correction_premultiplied() {
+    use filmcraft_color::{ColorPipeline, WorkingSpace};
+
+    let color = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
+    let opaque = assert_moire_render_paths(color, 255);
+    let translucent = assert_moire_render_paths(color, 128);
+    let coverage = 128.0 / 255.0;
+    for (opaque, translucent) in opaque.iter().zip(&translucent) {
+        // Uniform coverage scales every premultiplied channel, including the colour correction.
+        assert!(
+            opaque.px.iter().zip(&translucent.px).all(|(full, partial)| (full * coverage - partial).abs() < 1e-5),
+            "the chroma correction must scale with source coverage"
+        );
+    }
+}
+
+fn assert_moire_render_paths(color: filmcraft_color::ColorPipeline, alpha: u8) -> [Image; 2] {
+    use filmcraft_color::{Gamut, linear_to_srgb_u8};
+    use filmcraft_media::still::StillSource;
+    use filmcraft_project::Keyframe;
+
+    let (width, height) = (12_u32, 6_u32);
+    let rate = FrameRate::FPS_24;
+    let [r, g, _] = Gamut::Bt709.luma().map(|weight| weight as f32);
+    // Original alternating colours with nearly equal luminance after sRGB quantization.
+    let rgba = (0..width * height)
+        .flat_map(|i| {
+            let d = if (i % width).is_multiple_of(2) { 0.25 } else { -0.25 };
+            [linear_to_srgb_u8(0.4 + d), linear_to_srgb_u8(0.4 - d * r / g), linear_to_srgb_u8(0.4), alpha]
+        })
+        .collect();
+    let source = StillSource::from_rgba("Stripes", width, height, rgba, alpha < 255, 0);
+    let info = source.info().clone();
+    let mut p = Project::new("Wide gamut moiré");
+    let item = p.add_item(
+        "Stripes",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::File { path: "stripes.png".into() },
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    let mut map = SourceMap::default();
+    map.0.insert(item, Arc::new(source));
+    let seq = p.new_sequence("Wide gamut", SequenceSettings { width, height, frame_rate: rate, color, ..Default::default() }, 2, 0, None);
+    let clip = place(&mut p, seq, 0, item, 0, 48);
+    let adjustment = p.add_item("Adjustment", Label::Lavender, ItemKind::AdjustmentLayer { width, height, rate, duration: rate.tick_of(48) }, None);
+    let adjustment = place(&mut p, seq, 1, adjustment, 0, 48);
+    let later = rate.tick_of(18);
+    let earlier = rate.tick_of(12);
+    let opts = RenderOptions { working_output: true, ..Default::default() };
+    let render = |project: &Project, t| render_sequence(project, seq, t, opts, &map);
+    let original = render(&p, later);
+    let [r, g, b] = Gamut::Bt2020.luma().map(|weight| weight as f32);
+    let luminance = |p: &[f32; 4]| r * p[0] + g * p[1] + b * p[2];
+    let contrast = |img: &Image| (img.get(4, 2)[0] - img.get(5, 2)[0]).abs();
+    let mut moire = filmcraft_project::find_effect("screen_moire").unwrap().instance();
+    moire.params.get_mut("luma").unwrap().value = ParamValue::Float(0.0);
+    moire.params.get_mut("chroma").unwrap().value = ParamValue::Float(100.0);
+
+    let smoothed = [clip, adjustment].map(|target| {
+        let mut variant = p.clone();
+        variant.sequence_mut(seq).unwrap().find_item_mut(target).unwrap().1.effects.push(moire.clone());
+        let smoothed = render(&variant, later);
+        assert!(contrast(&smoothed) < contrast(&original) * 0.5, "effect on {target:?} must soften the stripes");
+        for (a, b) in smoothed.px.as_chunks::<4>().0.iter().zip(original.px.as_chunks::<4>().0) {
+            assert_eq!(a[3], b[3]);
+            assert!((luminance(a) - luminance(b)).abs() < 1e-5, "effect on {target:?} changed luminance");
+        }
+        smoothed
+    });
+
+    // Posterize Time must really replay the preceding effect, with its earlier setting.
+    moire.params.get_mut("chroma").unwrap().keyframes = vec![Keyframe::new(earlier, ParamValue::Float(40.0)), Keyframe::new(later, ParamValue::Float(100.0))];
+    p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(moire);
+    let expected = render(&p, earlier);
+    let contrast_margin = contrast(&original) * 0.15;
+    assert!(contrast(&expected) > contrast(&render(&p, later)) + contrast_margin);
+    assert!(contrast(&expected) < contrast(&original) - contrast_margin);
+    let mut hold = filmcraft_project::find_effect("posterize_time").unwrap().instance();
+    hold.params.get_mut("rate").unwrap().value = ParamValue::Float(2.0);
+    p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(hold);
+    let replayed = render(&p, later);
+    assert!(replayed.px.iter().zip(&expected.px).all(|(a, b)| (a - b).abs() < 1e-5), "the sampled effect uses the sequence gamut");
+    smoothed
+}
+
 /// The monitor conversion with alpha has the color of the opaque one and the image's alpha.
 #[test]
 fn over_black_with_alpha_keeps_the_color_and_the_alpha() {
