@@ -472,11 +472,33 @@ pub enum BinEntry {
     Bin(Bin),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bin {
     pub id: BinId,
     pub name: String,
     pub children: Vec<BinEntry>,
+    /// Runtime-only identity of this bin instance, so delayed import work can tell it from a new
+    /// bin that reused the id after undo. Never saved in the project.
+    #[serde(skip, default = "crate::fresh_instance")]
+    pub instance: u64,
+}
+
+impl PartialEq for Bin {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name && self.children == other.children
+    }
+}
+
+impl Default for Bin {
+    fn default() -> Self {
+        Self::new(BinId::default(), String::new(), Vec::new())
+    }
+}
+
+impl Bin {
+    pub fn new(id: BinId, name: impl Into<String>, children: Vec<BinEntry>) -> Self {
+        Self { id, name: name.into(), children, instance: crate::fresh_instance() }
+    }
 }
 
 impl Bin {

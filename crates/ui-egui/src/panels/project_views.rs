@@ -53,6 +53,23 @@ impl<'a> FilmBins<'a> {
     }
 }
 
+/// An exact ordering key for a `u64` that the bin's `f64` sort can compare without losing precision.
+/// Non-negative finite doubles are ordered by their bit patterns; the range below `2^62` maps to
+/// distinct negative finite patterns and the range from `2^62` to `2^63 - 1` to distinct positive
+/// ones, so values that differ only in the low bits (such as creation stamps near `2^62`) stay apart.
+/// Values at or above `2^63` have no exact `f64` key and fall back to the cell's text.
+fn uint_sort_value(value: u64) -> Option<f64> {
+    const HALF: u64 = 1 << 62;
+    const MOST_NEGATIVE_FINITE: u64 = 0xffef_ffff_ffff_ffff;
+    if value < HALF {
+        Some(f64::from_bits(MOST_NEGATIVE_FINITE - value))
+    } else if value < 1 << 63 {
+        Some(f64::from_bits(value - HALF))
+    } else {
+        None
+    }
+}
+
 impl BinModel<ProjectKey> for FilmBins<'_> {
     fn children(&self, parent: Option<&ProjectKey>, out: &mut Vec<ModelEntry<ProjectKey>>) {
         let project = &self.app.session.project;
@@ -176,6 +193,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
         }
         match pp::cell(&self.app.session.project, item, name).1 {
             pp::SortKey::Num(value) => Some(value),
+            pp::SortKey::Uint(value) => uint_sort_value(value),
             pp::SortKey::Text(_) => None,
         }
     }
@@ -386,17 +404,25 @@ impl FilmThumbs<'_> {
 impl ThumbSource<ProjectKey> for FilmThumbs<'_> {
     fn revision(&self, key: &ProjectKey, request: &ThumbRequest) -> Revision {
         match self.frame(key, request.side) {
-            Some((frame, ..)) => Revision::of(&(frame, self.app.frames.get(&frame).is_some())),
+            Some((frame, ..)) => {
+                let state = self.app.frames.get_with_presentation_settled(&frame).map(|(_, id, settled)| (id, settled));
+                Revision::of(&(frame, state))
+            }
             None => Revision::of(&()),
         }
     }
 
     fn render(&self, key: &ProjectKey, request: &ThumbRequest) -> ThumbRender {
         let Some((frame, time, scale)) = self.frame(key, request.side) else { return ThumbRender::Blank };
-        match self.app.frames.get(&frame) {
-            Some(image) => ThumbRender::Ready(image.color_image(false)),
+        match self.app.frames.get_with_presentation_settled(&frame) {
+            Some((image, _, settled)) => {
+                if !settled {
+                    self.app.frames.request_thumbnail(frame, time, scale, &self.app.session.project);
+                }
+                ThumbRender::Ready(image.color_image(false))
+            }
             None => {
-                self.app.frames.request(frame, time, scale, &self.app.session.project, 50);
+                self.app.frames.request_thumbnail(frame, time, scale, &self.app.session.project);
                 ThumbRender::Blank
             }
         }
@@ -674,7 +700,7 @@ mod search_bin_tests {
         let b = project.new_sequence("Beach B", SequenceSettings::default(), 1, 1, None);
         let id = BinId(project.alloc_id());
         let query = FindQuery::simple("Name", FindOp::Contains, "beach");
-        project.search_bins.push(SearchBin { id, name: "Beach".into(), query: query.clone() });
+        project.search_bins.push(SearchBin { id, name: "Beach".into(), query: query.clone(), ..Default::default() });
         let app = FilmcraftApp::new(session, &egui::Context::default());
         let top = app.session.project.root.id;
         let model = FilmBins::new(&app, top, true, true);

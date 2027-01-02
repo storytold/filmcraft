@@ -328,6 +328,8 @@ pub fn all_columns(p: &Project) -> Vec<String> {
 pub enum SortKey {
     Num(f64),
     Text(String),
+    /// An exact unsigned integer, for values beyond `f64`'s exact integer range.
+    Uint(u64),
 }
 
 /// The media an item shows: a media item its own, a subclip the media its chain of subclips ends
@@ -468,7 +470,7 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
             Some(b) => (format_bytes(b), SortKey::Num(b as f64)),
             None => (String::new(), SortKey::Num(-1.0)),
         },
-        "Date Created" => (it.created.to_string(), SortKey::Num(it.created as f64)),
+        "Date Created" => (it.created.to_string(), SortKey::Uint(it.created)),
         _ => text(it.metadata.get(column).cloned().unwrap_or_default()),
     }
 }

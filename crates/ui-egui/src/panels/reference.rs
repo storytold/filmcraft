@@ -107,8 +107,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         let key = FrameKey { target: Target::Sequence(seq_id), frame, size: (scale * 1000.0) as u32, revision, draft: false };
                         let project = app.session.project.clone();
                         app.frames.request_shown(key, tick, scale, &project, 3);
-                        match app.frames.get(&key) {
-                            Some(img) => Some((app.texture_for(&ctx, "reference-monitor", key, &img), vec2(w, h))),
+                        match app.frames.get_with_presentation(&key) {
+                            Some((img, presentation)) => {
+                                Some((app.texture_for_with_presentation(&ctx, "reference-monitor", key, &img, presentation), vec2(w, h)))
+                            }
                             None => app.texture_existing("reference-monitor"),
                         }
                     })

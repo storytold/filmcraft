@@ -8,6 +8,8 @@
 //! Caption text is kept as written (lines separated by `\n`, inline `<i>`/`<b>`/`<u>` tags and
 //! WebVTT cue settings preserved) so files round-trip; renderers strip markup for display.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use filmcraft_time::{Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 
@@ -172,7 +174,16 @@ pub struct CaptionTrack {
     /// WebVTT header blocks (STYLE / REGION / NOTE) kept for round trips.
     #[serde(default)]
     pub vtt_blocks: Vec<String>,
+    /// Creation identity that survives ordinary edits and is not reused after undo.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub created: u64,
 }
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+static NEXT_CREATED: AtomicU64 = AtomicU64::new(1);
 
 fn yes() -> bool {
     true
@@ -191,6 +202,7 @@ impl CaptionTrack {
             sync_lock: true,
             captions: Vec::new(),
             vtt_blocks: Vec::new(),
+            created: NEXT_CREATED.fetch_add(1, Ordering::Relaxed),
         }
     }
     pub fn end(&self) -> Tick {

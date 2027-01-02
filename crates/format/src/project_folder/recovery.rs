@@ -178,6 +178,21 @@ fn same<T: DeserializeOwned + PartialEq>(past: Option<&Value>, present: Option<&
     Ok(read::<T>(past)? == read::<T>(present)?)
 }
 
+/// Whether a historical dependency still matches the live record. The loader can normalize a
+/// creation stamp when it opens a project and a folder save persists the normalized stamp, so
+/// `created` may differ; every source field must still match.
+fn same_dependency(past: Option<&Value>, present: Option<&Value>) -> io::Result<bool> {
+    let (mut a, mut b) = (read::<ProjectItem>(past)?, read::<ProjectItem>(present)?);
+    match (&mut a, &mut b) {
+        (Some(a), Some(b)) => {
+            a.created = b.created;
+            Ok(*a == *b)
+        }
+        (None, None) => Ok(true),
+        _ => Ok(false),
+    }
+}
+
 fn same_sidecars(past: &Value, present: &Value, key: &str) -> io::Result<bool> {
     let entry = |field: &str| (past[field].get(key), present[field].get(key));
     let (transcripts, graphics, narrations) = (entry("transcripts"), entry("source_graphics"), entry("narrations"));
@@ -197,7 +212,17 @@ pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u
     // One reading of the records just loaded gives the destination bin and the id counter the
     // standard reader repairs. The writer checks its locked base again before publishing.
     let copy = ProjectRecords { envelope: live.envelope.clone(), bins: live.bins.clone(), items: live.items.clone() };
-    let project = decode_at(folder, copy, &root)?.1.project;
+    let (_, loaded) = decode_at(folder, copy, &root)?;
+    // Apply the loader's normalized stamps to the records that will be saved, changing only
+    // `created` so unknown fields and stored paths stay intact, before allocating the copy.
+    for id in loaded.normalized_created.keys() {
+        if let (Some(created), Some(record)) = (loaded.project.item(*id).map(|item| item.created), live.items.get_mut(&id.0))
+            && let Some(object) = record.as_object_mut()
+        {
+            object.insert("created".into(), json!(created));
+        }
+    }
+    let project = loaded.project;
     let (mut recovered, deleted) = extract(folder, &at(folder, historical)?, sequence)?;
     validate_sources(&recovered, &deleted, sequence, &live)?;
     let past = &recovered.envelope["project"];
@@ -207,7 +232,8 @@ pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u
     // tracks, clips, markers and the rest get fresh ids too, so it shares none with the live
     // cut: commands find clips by id, and a shared id would act on both cuts.
     let first = project.next_id.max(past["next_id"].as_u64().ok_or_else(|| invalid("missing historical id counter"))?);
-    let (item, next) = recovered_item(item, first)?;
+    let created = project.next_created();
+    let (item, next) = recovered_item(item, first, created)?;
     let id = item.id.0;
     live.items.insert(id, serde_json::to_value(&item)?);
     present["items"].as_array_mut().ok_or_else(|| invalid("missing inventory"))?.push(json!(id));
@@ -279,7 +305,7 @@ fn validate_sources(recovered: &ProjectRecords, deleted: &BTreeSet<u64>, sequenc
         if id == sequence {
             continue;
         }
-        if !same::<ProjectItem>(Some(value), live.items.get(&id))? || !same_sidecars(past, present, &id.to_string())? {
+        if !same_dependency(Some(value), live.items.get(&id))? || !same_sidecars(past, present, &id.to_string())? {
             return Err(invalid(format!("dependency item {id} changed or is missing; use rescue to export the historical sequence")));
         }
     }
@@ -314,7 +340,7 @@ pub fn editor_cut(folder: &Path, expected: &str, historical: &str, sequence: u64
 }
 
 /// Allocate fresh identities throughout the recovered sequence for both editor and CLI.
-pub fn recovered_item(mut item: ProjectItem, first: u64) -> io::Result<(ProjectItem, u64)> {
+pub fn recovered_item(mut item: ProjectItem, first: u64, created: u64) -> io::Result<(ProjectItem, u64)> {
     if first >= Project::MAX_NEXT_ID {
         return Err(invalid("project id limit reached"));
     }
@@ -329,7 +355,7 @@ pub fn recovered_item(mut item: ProjectItem, first: u64) -> io::Result<(ProjectI
         return Err(invalid("project id limit reached"));
     }
     item.id = ItemId(id);
-    item.created = id;
+    item.created = created;
     item.name = format!("{} (Recovered)", item.name);
     Ok((item, next))
 }

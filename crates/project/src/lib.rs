@@ -30,6 +30,7 @@ pub mod transcript;
 pub mod vtransition;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::{Generator, MediaInfo};
@@ -153,11 +154,53 @@ impl Default for Project {
     }
 }
 
+/// A runtime identity for a bin or search bin, so delayed import work can tell the original
+/// from a new one that reused its id after undo. It is never saved and is never reused.
+static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn fresh_instance() -> u64 {
+    NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A creation identity that is not reused after undo, higher than every existing item's.
+static NEXT_CREATED: AtomicU64 = AtomicU64::new(1);
+
+fn next_created(max_existing: u64) -> u64 {
+    let floor = max_existing.saturating_add(1);
+    let mut current = NEXT_CREATED.load(Ordering::Relaxed);
+    loop {
+        let next = current.max(floor).saturating_add(1);
+        match NEXT_CREATED.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+/// A block of `count` creation identities, above every existing item's, `first`, `first + 1`, ...
+/// never reused after undo.
+fn next_created_block(max_existing: u64, count: usize) -> u64 {
+    let floor = max_existing.saturating_add(1);
+    let count = u64::try_from(count).unwrap_or(u64::MAX).max(1);
+    let mut current = NEXT_CREATED.load(Ordering::Relaxed);
+    loop {
+        let first = current.max(floor).saturating_add(1);
+        let next = first.saturating_add(count - 1);
+        match NEXT_CREATED.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return first,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 impl Project {
     /// The highest `next_id` a loaded project may carry. Ids are handed out one at a time, so no
     /// amount of editing gets near it; a file past it is damaged, and refusing it keeps
     /// `alloc_id` from overflowing.
     pub const MAX_NEXT_ID: u64 = u64::MAX / 2;
+    /// The highest creation stamp a loaded project may carry, so the process-wide counter
+    /// cannot be exhausted by a saved value.
+    pub const MAX_CREATED: u64 = u64::MAX / 2;
 
     pub fn new(name: &str) -> Self {
         Self {
@@ -165,7 +208,7 @@ impl Project {
             custom_colors: Vec::new(),
             custom_color_names: BTreeMap::new(),
             settings: ProjectSettings::default(),
-            root: Bin { id: BinId(0), name: name.into(), children: Vec::new() },
+            root: Bin::new(BinId(0), name, Vec::new()),
             items: BTreeMap::new(),
             next_id: 1,
             luts: Vec::new(),
@@ -252,14 +295,14 @@ impl Project {
 
     /// Add an item to a bin (root when None / not found).
     pub fn add_item(&mut self, name: &str, label: Label, kind: ItemKind, bin: Option<BinId>) -> ItemId {
-        self.insert_new_item(bin, |id| ProjectItem {
+        self.insert_new_item(bin, |id, created| ProjectItem {
             id,
             name: name.into(),
             label,
             custom_label_color: None,
             kind,
             metadata: BTreeMap::new(),
-            created: id.0,
+            created,
             split: SplitMarks::default(),
         })
     }
@@ -272,15 +315,27 @@ impl Project {
         let mut copy = self.items.get(&id)?.clone();
         copy.kind.reassign_ids(&mut || self.alloc_id());
         let bin = self.root.parent_of(id);
-        let copy_id = self.insert_new_item(bin, |id| ProjectItem { id, created: id.0, ..copy });
+        let copy_id = self.insert_new_item(bin, |id, created| ProjectItem { id, created, ..copy });
         self.items.get_mut(&copy_id)
+    }
+
+    /// The next creation value, above every item in this project and never reused after undo.
+    pub fn next_created(&self) -> u64 {
+        next_created(self.items.values().map(|item| item.created).max().unwrap_or(0))
+    }
+
+    /// A block of `count` creation values, above every item in this project and never reused
+    /// after undo, starting at the returned value.
+    pub fn next_created_batch(&self, count: usize) -> u64 {
+        next_created_block(self.items.values().map(|item| item.created).max().unwrap_or(0), count)
     }
 
     /// Give a new item the next id, build it with `make` and file it in `bin` (the root when None
     /// or not found).
-    fn insert_new_item(&mut self, bin: Option<BinId>, make: impl FnOnce(ItemId) -> ProjectItem) -> ItemId {
+    fn insert_new_item(&mut self, bin: Option<BinId>, make: impl FnOnce(ItemId, u64) -> ProjectItem) -> ItemId {
         let id = ItemId(self.alloc_id());
-        self.items.insert(id, make(id));
+        let created = self.next_created();
+        self.items.insert(id, make(id, created));
         if let Some(b) = bin.and_then(|b| self.root.find_bin_mut(b)) {
             b.children.push(BinEntry::Item(id));
         } else {
@@ -291,7 +346,7 @@ impl Project {
 
     pub fn add_bin(&mut self, name: &str, parent: Option<BinId>) -> BinId {
         let id = BinId(self.alloc_id());
-        let bin = Bin { id, name: name.into(), children: Vec::new() };
+        let bin = Bin::new(id, name, Vec::new());
         match parent.and_then(|p| self.root.find_bin_mut(p)) {
             Some(p) => p.children.push(BinEntry::Bin(bin)),
             None => self.root.children.push(BinEntry::Bin(bin)),

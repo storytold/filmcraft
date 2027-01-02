@@ -233,6 +233,16 @@ impl Param {
         }
     }
 
+    /// Toggle animation like [`Self::toggle_animation`], but keep the current static value when
+    /// removing the last keys (for a parameter the renderer reads statically).
+    pub fn toggle_animation_keep_static(&mut self, t: Tick) {
+        if self.keyframes.is_empty() {
+            self.keyframes.push(Keyframe::new(t, self.value.clone()));
+        } else {
+            self.keyframes.clear();
+        }
+    }
+
     pub fn add_keyframe(&mut self, t: Tick) {
         let v = self.value_at(t);
         if self.keyframes.is_empty() {
@@ -259,6 +269,17 @@ impl Param {
             if self.keyframes.is_empty() {
                 self.value = removed.value;
             }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remove the key at `t` without replacing the static value when the last key goes (for a
+    /// parameter the renderer reads statically).
+    pub fn remove_keyframe_at_keep_static(&mut self, t: Tick) -> bool {
+        if let Ok(i) = self.keyframes.binary_search_by_key(&t, |k| k.time) {
+            self.keyframes.remove(i);
             true
         } else {
             false

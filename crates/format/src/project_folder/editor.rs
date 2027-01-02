@@ -37,6 +37,9 @@ pub struct FolderSnapshot {
     /// The fallback media paths stored in the folder ([`Project::saved_media_paths`]), which
     /// an editor takes out of the project it opens.
     saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+    /// The item creation stamps the loader normalized: original stamp by item id, so their stored
+    /// records are rewritten on the first save.
+    normalized_created: BTreeMap<ItemId, u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,7 +184,8 @@ impl FolderSnapshot {
             return Ok(FolderRead::Incomplete { revision, root: loaded.project.root, available: loaded.project.items, unavailable });
         }
         let saved_media_paths = loaded.project.saved_media_paths.clone();
-        let snapshot = Self { revision, files, schema: loaded.schema_version, saved_media_paths, manifest: path };
+        let normalized_created = loaded.normalized_created.clone();
+        let snapshot = Self { revision, files, schema: loaded.schema_version, saved_media_paths, normalized_created, manifest: path };
         Ok(FolderRead::Complete(Box::new((snapshot, loaded))))
     }
 
@@ -247,6 +251,7 @@ impl FolderSnapshot {
         let no_new_sources = pending_sources.is_subset(&stored_sources);
         // Upgrading writes records, so look for nothing to save first.
         if self.schema < SCHEMA_VERSION
+            && self.normalized_created.is_empty()
             && transfers.copies.is_empty()
             && transfers.departures.is_empty()
             && no_new_sources
@@ -264,7 +269,7 @@ impl FolderSnapshot {
         let backups = transfers.departures.iter().map(|d| writer.backup(&base, self, before, d, &mut cuts)).collect::<io::Result<Vec<_>>>()?;
         let mut next = base.clone();
         writer.save_bins(&base, &mut next, before, after, &transfers.copies)?;
-        writer.save_items(&base, &mut next, before, after)?;
+        writer.save_items(&base, &mut next, before, after, &self.normalized_created)?;
         let old = (metadata(before, self.saved_media_paths.clone()), before_view, before);
         let new = (metadata(after, saved_media_paths.clone()), after_view, after);
         next.envelope = writer.save_metadata(&base.envelope, old, new)?;
@@ -286,6 +291,7 @@ impl FolderSnapshot {
         });
         self.files = writer.files;
         self.schema = SCHEMA_VERSION;
+        self.normalized_created.clear();
         self.saved_media_paths = saved_media_paths;
         self.revision.clone_from(&revision);
         Ok(SaveResult { revision, bytes, move_backups: backups })
@@ -437,18 +443,34 @@ impl RecordWriter {
         Ok(())
     }
 
-    fn save_items(&mut self, base: &Manifest, next: &mut Manifest, before: &Project, after: &Project) -> io::Result<()> {
+    fn save_items(
+        &mut self,
+        base: &Manifest,
+        next: &mut Manifest,
+        before: &Project,
+        after: &Project,
+        normalized_created: &BTreeMap<ItemId, u64>,
+    ) -> io::Result<()> {
         let stored = stored_items(base);
         next.items = Vec::with_capacity(after.items.len());
         for (&id, item) in &after.items {
-            next.items.push((id.0, self.save_item(stored.get(&id.0).copied(), before.item(id), id, item)?));
+            let original_created = normalized_created.get(&id).copied();
+            next.items.push((id.0, self.save_item(stored.get(&id.0).copied(), before.item(id), id, item, original_created)?));
         }
         Ok(())
     }
 
-    fn save_item(&mut self, stored: Option<&str>, old: Option<&ProjectItem>, id: ItemId, item: &ProjectItem) -> io::Result<String> {
+    fn save_item(
+        &mut self,
+        stored: Option<&str>,
+        old: Option<&ProjectItem>,
+        id: ItemId,
+        item: &ProjectItem,
+        original_created: Option<u64>,
+    ) -> io::Result<String> {
         let edited = stored.zip(old);
-        if let Some((stored, old)) = edited
+        if original_created.is_none()
+            && let Some((stored, old)) = edited
             && same_item(old, item)
         {
             return Ok(stored.to_owned());
@@ -458,9 +480,17 @@ impl RecordWriter {
         }
         crate::check_item(item).map_err(invalid)?; // or it wouldn't open again
         let new = serde_json::to_value(item)?;
-        match edited {
-            Some((stored, old)) => self.put_edit(stored, (&serde_json::to_value(old)?, &new), (old, item), |v| ProjectItem::deserialize(v).ok()),
-            None => self.put(&new),
+        match (edited, original_created) {
+            (Some((stored, old)), Some(original)) => {
+                // The record holds the pre-normalization stamp: edit from that stamp so unknown
+                // stored fields and relative media paths are preserved.
+                let mut before = old.clone();
+                before.created = original;
+                let old_value = serde_json::to_value(&before)?;
+                self.put_edit(stored, (&old_value, &new), (&before, item), |v| ProjectItem::deserialize(v).ok())
+            }
+            (Some((stored, old)), None) => self.put_edit(stored, (&serde_json::to_value(old)?, &new), (old, item), |v| ProjectItem::deserialize(v).ok()),
+            (None, _) => self.put(&new),
         }
     }
 
@@ -502,7 +532,7 @@ impl RecordWriter {
                     None => revision.to_owned(),
                     Some(sources) => {
                         let media_paths = live.media_paths_after(before, project, sources.iter().copied());
-                        self.archive_cut(base, before, project, media_paths, &sources)?
+                        self.archive_cut(base, before, project, media_paths, &sources, &live.normalized_created)?
                     }
                 }
             }
@@ -540,6 +570,7 @@ impl RecordWriter {
         project: &Project,
         media_paths: BTreeMap<ItemId, SavedMediaPaths>,
         ids: &BTreeSet<ItemId>,
+        normalized_created: &BTreeMap<ItemId, u64>,
     ) -> io::Result<String> {
         fn only<T: Clone>(map: &BTreeMap<ItemId, T>, ids: &BTreeSet<ItemId>) -> BTreeMap<ItemId, T> {
             ids.iter().filter_map(|id| Some((*id, map.get(id)?.clone()))).collect()
@@ -569,7 +600,8 @@ impl RecordWriter {
         }
         let stored = stored_items(base);
         for (&id, item) in &cut.items {
-            let hash = self.save_item(stored.get(&id.0).copied(), before.item(id), id, item)?;
+            let original_created = normalized_created.get(&id).copied();
+            let hash = self.save_item(stored.get(&id.0).copied(), before.item(id), id, item, original_created)?;
             manifest.items.push((id.0, hash));
         }
         assemble(&self.folder, &manifest, &self.folder.join(ROOT))?;
@@ -689,7 +721,7 @@ fn bin_records(project: &Project) -> io::Result<BTreeMap<u64, Value>> {
         if depth > MAX_BIN_DEPTH {
             return Err(invalid("bin nesting exceeds the supported depth"));
         }
-        let Bin { id, name, children } = bin;
+        let Bin { id, name, children, .. } = bin;
         let mut entries = Vec::with_capacity(children.len());
         for child in children {
             entries.push(match child {
@@ -709,7 +741,7 @@ fn bin_records(project: &Project) -> io::Result<BTreeMap<u64, Value>> {
 }
 
 fn root_of(project: &Project) -> Bin {
-    Bin { id: project.root.id, name: String::new(), children: Vec::new() }
+    Bin::new(project.root.id, String::new(), Vec::new())
 }
 
 /// `project` without its items and bins, but for the root's id.

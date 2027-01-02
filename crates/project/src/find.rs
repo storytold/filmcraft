@@ -87,11 +87,27 @@ pub struct FindQuery {
 
 /// A saved query shown as a bin in the Project panel (File ▸ New ▸ Search Bin). Its contents are
 /// the items matching the query, computed when shown, so they follow every change.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchBin {
     pub id: BinId,
     pub name: String,
     pub query: FindQuery,
+    /// Runtime-only identity of this search bin instance, so delayed import work can tell it from
+    /// a new one that reused the id after undo. Never saved in the project.
+    #[serde(skip, default = "crate::fresh_instance")]
+    pub instance: u64,
+}
+
+impl PartialEq for SearchBin {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name && self.query == other.query
+    }
+}
+
+impl Default for SearchBin {
+    fn default() -> Self {
+        Self { id: BinId::default(), name: String::new(), query: FindQuery::default(), instance: crate::fresh_instance() }
+    }
 }
 
 /// The columns offered by the Find dialog, in its order (metadata fields after the built-ins).

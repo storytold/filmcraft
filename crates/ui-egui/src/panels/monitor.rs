@@ -141,14 +141,14 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let (shown, on_screen) = if use_gpu {
         let found = app
             .frames
-            .get_plan(&key)
-            .map(|p| (key, p))
-            .or_else(|| app.frames.nearest_plan(key, back))
-            .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
-            .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
+            .get_plan_with_presentation(&key)
+            .map(|(p, presentation)| (key, p, presentation))
+            .or_else(|| app.frames.nearest_plan_with_presentation(key, back))
+            .or_else(|| asked.iter().find_map(|k| app.frames.get_plan_with_presentation(k).map(|(p, presentation)| (*k, p, presentation))))
+            .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan_with_presentation(&k).map(|(p, presentation)| (k, p, presentation))));
         match found {
             // a frame the GPU couldn't show (over its texture limit) is not on screen
-            Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
+            Some((k, plan, presentation)) => app.gpu_present(k, &plan, presentation).map_or((None, None), |(id, _)| (Some(id), Some(k))),
             // The decoder may still be catching up, but a stand-in must belong to this document.
             None => app.gpu.as_ref().filter(|g| g.presented_epoch == app.session.document_epoch).map_or((None, None), |g| (g.texture, g.last_key)),
         }
@@ -819,19 +819,23 @@ fn cpu_texture_as(
 ) -> (Option<egui::TextureId>, Option<FrameKey>) {
     let found = app
         .frames
-        .get(&key)
-        .map(|img| (key, img))
-        .or_else(|| back.frames_before(key.frame).map(|frame| FrameKey { frame, ..key }).find_map(|k| app.frames.get(&k).map(|img| (k, img))))
-        .or_else(|| asked.iter().find_map(|k| app.frames.get(k).map(|img| (*k, img))))
-        .or_else(|| recent.and_then(|k| app.frames.get(&k).map(|img| (k, img))));
+        .get_with_presentation(&key)
+        .map(|(img, presentation)| (key, img, presentation))
+        .or_else(|| {
+            back.frames_before(key.frame)
+                .map(|frame| FrameKey { frame, ..key })
+                .find_map(|k| app.frames.get_with_presentation(&k).map(|(img, presentation)| (k, img, presentation)))
+        })
+        .or_else(|| asked.iter().find_map(|k| app.frames.get_with_presentation(k).map(|(img, presentation)| (*k, img, presentation))))
+        .or_else(|| recent.and_then(|k| app.frames.get_with_presentation(&k).map(|(img, presentation)| (k, img, presentation))));
     match found {
-        Some((k, img)) => {
+        Some((k, img, presentation)) => {
             let tex = if mode.is_channel() {
-                app.texture_for_mapped(ctx, name, k, &img, |i| monitor_view::channel_view(i, mode))
+                app.texture_for_mapped_with_presentation(ctx, name, k, &img, presentation, |i| monitor_view::channel_view(i, mode))
             } else if alpha {
-                app.texture_with_alpha(ctx, name, k, &img)
+                app.texture_with_alpha_with_presentation(ctx, name, k, &img, presentation)
             } else {
-                app.texture_for(ctx, name, k, &img)
+                app.texture_for_with_presentation(ctx, name, k, &img, presentation)
             };
             (Some(tex), Some(k))
         }

@@ -88,6 +88,22 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
     })
 }
 
+/// Drop a registered blob that no import attempt has read yet, with its cached bytes and read
+/// marks: a cancelled import before its first dispatch leaves nothing behind.
+pub fn release_blob(path: &str) {
+    FS.with(|fs| {
+        let mut fs = fs.borrow_mut();
+        let Some(Entry::Blob { id, .. }) = fs.entries.get(path) else { return };
+        let id = *id;
+        fs.entries.remove(path);
+        fs.blobs.remove(&id);
+        fs.chunks.retain(|(i, _), _| *i != id);
+        fs.inflight.retain(|(i, _)| *i != id);
+        fs.failed.retain(|(i, _), _| *i != id);
+        fs.recount();
+    });
+}
+
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));
@@ -436,6 +452,14 @@ impl Services for WebServices {
 
     fn file_size(&self, path: &str) -> io::Result<u64> {
         Self::entry_reader(path).map(|r| r.len())
+    }
+
+    fn file_token(&self, path: &str) -> io::Result<Option<String>> {
+        FS.with(|fs| match fs.borrow().entries.get(path) {
+            Some(Entry::Blob { id, .. }) => Ok(Some(id.to_string())),
+            Some(Entry::Mem(_)) => Ok(None),
+            None => Err(not_found(path)),
+        })
     }
 
     fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {

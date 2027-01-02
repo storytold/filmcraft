@@ -37,6 +37,34 @@ pub fn take() -> bool {
     PENDING.with(|p| p.replace(false))
 }
 
+/// This thread's deferral state, as [`save`] took it.
+pub struct Saved {
+    pending: bool,
+    available: Option<u64>,
+    chunk: Option<u64>,
+}
+
+impl Saved {
+    /// Combines an earlier state with a later one: a deferral the later read set is the latest,
+    /// otherwise the earlier state stays as it was.
+    pub fn combined(self, later: Saved) -> Saved {
+        if later.pending { later } else { self }
+    }
+}
+
+/// Takes this thread's deferral state (flag, available bytes, requested chunk), leaving none: what
+/// runs next tells its own deferrals from the ones before it, and [`restore`] puts them back.
+pub fn save() -> Saved {
+    Saved { pending: PENDING.with(|p| p.replace(false)), available: AVAILABLE.with(|a| a.replace(None)), chunk: REQUESTED_CHUNK.with(|c| c.replace(None)) }
+}
+
+/// Puts back a state [`save`] took, replacing whatever is set now.
+pub fn restore(s: Saved) {
+    PENDING.with(|p| p.set(s.pending));
+    AVAILABLE.with(|a| a.set(s.available));
+    REQUESTED_CHUNK.with(|c| c.set(s.chunk));
+}
+
 /// Bytes the last deferral on this thread reported available, when its reader counts them: a
 /// caller retrying a deferred read can tell a source that keeps reaching new bytes (loading)
 /// from one that never progresses (stalled).
@@ -91,5 +119,19 @@ mod tests {
         assert!(take());
         let _ = would_block();
         assert_eq!(available_bytes(), None, "a reader without a count clears the previous one");
+    }
+
+    #[test]
+    fn restore_puts_back_what_save_took() {
+        let _ = take();
+        let _ = would_block_with_request(5, 7);
+        let saved = save();
+        assert!(!is_set(), "save leaves none");
+        assert_eq!((available_bytes(), requested_chunk()), (None, None));
+        let _ = would_block_with(9);
+        restore(saved);
+        assert!(is_set());
+        assert_eq!((available_bytes(), requested_chunk()), (Some(5), Some(7)));
+        assert!(take());
     }
 }

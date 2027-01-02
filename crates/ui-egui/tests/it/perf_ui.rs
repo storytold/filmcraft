@@ -309,6 +309,53 @@ fn effect_controls_hint_that_clip_effects_are_not_remapped() {
     let label = "Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time";
     let _ = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, label);
 }
+/// A Deinterlace note is cut in the name column at a narrow Effect Controls: its whole text is the name and the
+/// tooltip of an info button in the value column.
+#[test]
+fn deinterlace_notes_show_their_whole_text_on_hover() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
+    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "deinterlace"}));
+    d.frames(4);
+    let expected: Vec<String> = {
+        let s = &d.harness.state().session;
+        let it = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        let index = it.effects.iter().position(|e| e.effect == filmcraft_render::deinterlace::EFFECT_ID).expect("deinterlace applied");
+        filmcraft_engine::clip_ops::deinterlace_instance_notes_cached(s, &it, index).iter().map(|note| note.text()).collect()
+    };
+    assert!(!expected.is_empty(), "the deinterlace effect reports notes");
+    // the panel fills the window, and the window is narrow
+    d.ok("ui.set", json!({"focused": "Effect Controls"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
+    d.ok("ui.resize", json!({"width": 900, "height": 700}));
+    d.frames(3);
+    let notes = d.ok("ui.elements", json!({"prefix": "effectControls.deinterlace.noteInfo"}));
+    let notes = notes.as_array().expect("elements");
+    assert_eq!(notes.len(), expected.len(), "each note has an info button: {notes:?}");
+    for text in &expected {
+        let note =
+            notes.iter().find(|note| note["label"].as_str() == Some(text.as_str())).unwrap_or_else(|| panic!("missing info button for the whole note: {text}"));
+        let label = note["label"].as_str().expect("label");
+        assert_eq!(label, text.as_str(), "the whole note is the button's name: {label}");
+        assert!(!label.ends_with('…') && !label.ends_with("..."), "not truncated: {label}");
+        let id = note["id"].as_str().expect("id");
+        // the tooltip is a node of its own and carries the whole note
+        let shown = |d: &Driver| d.harness.query_all_by_label(text).count();
+        let before = shown(&d);
+        d.ok("ui.move", json!({"id": id, "fx": 0.5, "fy": 0.5}));
+        for _ in 0..60 {
+            if shown(&d) > before {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            d.frames(1);
+        }
+        assert!(shown(&d) > before, "hovering the info button shows the whole note: {text}");
+    }
+}
+
 /// #1673: a value dragged in Effect Controls while playing makes a revision per UI pass, so the
 /// frame due is never ready at the project's revision. The Program monitor shows the frames the
 /// workers finish for the last few revisions and keeps playing; it used to hold the picture from

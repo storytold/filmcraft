@@ -985,3 +985,176 @@ fn effect_source_integer_decimation_preserves_cpu_box_oracle() {
         }
     }
 }
+
+/// A 4:2:0 source whose even rows show a bright bar at one place and the odd rows at another.
+struct InterlacedSource(filmcraft_media::MediaInfo);
+
+impl filmcraft_media::MediaSource for InterlacedSource {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        let (w, h) = (320usize, 180usize);
+        let y = (0..w * h)
+            .map(|i| {
+                let at = if (i / w).is_multiple_of(2) { 100 } else { 140 };
+                if (at..at + 8).contains(&(i % w)) { 220 } else { 40 }
+            })
+            .collect();
+        Ok(Arc::new(VideoFrame {
+            width: w as u32,
+            height: h as u32,
+            data: filmcraft_frame::PixelData::Yuv8 {
+                planes: [Arc::new(y), Arc::new(vec![128; w * h / 4]), Arc::new(vec![128; w * h / 4])],
+                chroma: filmcraft_frame::Chroma::C420,
+                alpha: None,
+            },
+            color: filmcraft_color::ColorInfo::REC709,
+            par: (1, 1),
+            pts: Tick::ZERO,
+        }))
+    }
+    fn audio(&self, _start: i64, _frames: usize, _rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Err(filmcraft_media::MediaError::NoStream("audio"))
+    }
+}
+
+/// A one-clip project of the interlaced source with Field Options ▸ Always Deinterlace (which
+/// rebuilds the lower field's rows where they move) and a ProcAmp, the clip's media saying the upper
+/// field is first.
+fn interlaced_project() -> (filmcraft_project::Project, filmcraft_project::ItemId, filmcraft_render::SourceMap) {
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, TICKS_PER_SECOND, TimeRange};
+    let mut p = filmcraft_project::Project::new("d");
+    let g =
+        GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, 320, 180, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    let mut info = filmcraft_media::MediaSource::info(&g).clone();
+    if let Some(v) = info.video.as_mut() {
+        v.field_order = Some(filmcraft_media::FieldOrder::UpperFirst);
+    }
+    let media = p.add_item(
+        "interlaced",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(g.generator.clone()),
+            info: info.clone(),
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    let mut map = filmcraft_render::SourceMap::default();
+    map.0.insert(media, Arc::new(InterlacedSource(info)) as filmcraft_media::SharedSource);
+    let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
+    let r = FrameRate::FPS_24;
+    let mut ti = p.make_track_item(media, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(48)), r).unwrap();
+    ti.scale_to_frame = true;
+    ti.field_options =
+        Some(filmcraft_project::FieldOptions { reverse_field_dominance: false, processing: filmcraft_project::FieldProcessing::AlwaysDeinterlace });
+    ti.effects.push(effect("proc_amp", &[("contrast", fl(120.0))]));
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+    (p, seq, map)
+}
+
+/// Always Deinterlace is a source stage: a clip with it and a GPU effect stays on the GPU path, with the
+/// frame already deinterlaced (the odd field's bar is gone from the planes handed over).
+#[test]
+fn deinterlace_does_not_push_the_clip_off_the_gpu() {
+    use filmcraft_render::plan::{DeviceCaps, plan_frame};
+    let (p, seq, map) = interlaced_project();
+    let plan = plan_frame(&p, seq, Tick(1000), filmcraft_render::RenderOptions::default(), DeviceCaps::ALL, &map);
+    let FramePlan::Layers { layers, .. } = &plan else { panic!("the clip is planned for the GPU, not rendered on the CPU") };
+    assert!(layers[0].fx.as_ref().is_some_and(|fx| fx.ops.len() == 1), "ProcAmp runs on the GPU; deinterlacing adds no op");
+    let filmcraft_frame::PixelData::Yuv8 { planes, .. } = &layers[0].frame.data else { panic!("planes as decoded") };
+    // row 91 is an odd row: the upper field is the dominant one, so the bar of the lower one is gone
+    assert!(planes[0][91 * 320 + 144] < 100, "the other field's bar is not in the frame");
+    assert!(planes[0][90 * 320 + 104] > 200, "the kept field's bar is");
+}
+
+/// The GPU draws the deinterlaced clip as the CPU plan executor does.
+#[test]
+fn gpu_deinterlaced_layers_match_cpu_plan() {
+    use filmcraft_render::plan::{DeviceCaps, plan_frame};
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (p, seq, map) = interlaced_project();
+    let plan = plan_frame(&p, seq, Tick(1000), filmcraft_render::RenderOptions::default(), DeviceCaps::ALL, &map);
+    let cpu = execute_cpu(&plan).over_black_rgba8();
+    c.composite(&plan);
+    let (_, _, gpu) = c.read_output().expect("readback");
+    let keep = interior(&plan);
+    let (p99, mean, max) = stats8(&cpu, &gpu, &keep);
+    eprintln!("deinterlaced layer: p99 {p99} mean {mean:.3} max {max}");
+    assert!(p99 <= 6 && mean < 1.5, "p99 {p99}, mean {mean}");
+}
+
+/// The same project, but of the interlaced source with a Deinterlace effect (Line Doubling, so the
+/// other field's bar must go) and a ProcAmp, the clip's media saying the upper field is first.
+fn interlaced_effect_project() -> (filmcraft_project::Project, filmcraft_project::ItemId, filmcraft_render::SourceMap) {
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, TICKS_PER_SECOND, TimeRange};
+    let mut p = filmcraft_project::Project::new("d");
+    let g =
+        GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, 320, 180, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    let mut info = filmcraft_media::MediaSource::info(&g).clone();
+    if let Some(v) = info.video.as_mut() {
+        v.field_order = Some(filmcraft_media::FieldOrder::UpperFirst);
+    }
+    let media = p.add_item(
+        "interlaced",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(g.generator.clone()),
+            info: info.clone(),
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    let mut map = filmcraft_render::SourceMap::default();
+    map.0.insert(media, Arc::new(InterlacedSource(info)) as filmcraft_media::SharedSource);
+    let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
+    let r = FrameRate::FPS_24;
+    let mut ti = p.make_track_item(media, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(48)), r).unwrap();
+    ti.scale_to_frame = true;
+    let mut deinterlace = effect("deinterlace", &[("mode", ch(0))]);
+    deinterlace.enabled = true;
+    ti.effects.push(deinterlace);
+    ti.effects.push(effect("proc_amp", &[("contrast", fl(120.0))]));
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+    (p, seq, map)
+}
+
+/// Deinterlace is a source stage: a clip with it and a GPU effect stays on the GPU path, with the
+/// frame already deinterlaced (the odd field's bar is gone from the planes handed over).
+#[test]
+fn deinterlace_effect_does_not_push_the_clip_off_the_gpu() {
+    use filmcraft_render::plan::{DeviceCaps, plan_frame};
+    let (p, seq, map) = interlaced_effect_project();
+    let plan = plan_frame(&p, seq, Tick(1000), filmcraft_render::RenderOptions::default(), DeviceCaps::ALL, &map);
+    let FramePlan::Layers { layers, .. } = &plan else { panic!("the clip is planned for the GPU, not rendered on the CPU") };
+    assert!(layers[0].fx.as_ref().is_some_and(|fx| fx.ops.len() == 1), "ProcAmp runs on the GPU; Deinterlace adds no op");
+    let filmcraft_frame::PixelData::Yuv8 { planes, .. } = &layers[0].frame.data else { panic!("planes as decoded") };
+    // row 91 is an odd row: Line Doubling keeps the upper field, so the bar of the lower one is gone
+    assert!(planes[0][91 * 320 + 144] < 100, "the other field's bar is not in the frame");
+    assert!(planes[0][90 * 320 + 104] > 200, "the kept field's bar is");
+}

@@ -153,8 +153,12 @@ pub(crate) fn delete_many(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit_sequence("Delete Keyframes", |sequence, _, _| {
         for key in &keys {
             let lane = (key.clip, key.effect, key.mask, key.param.clone());
+            let effect = sequence.find_item(ClipId(lane.0)).and_then(|(_, it)| it.effects.get(lane.1));
+            let animatable = lane.2.is_some() || effect.and_then(|e| e.def()).and_then(|d| d.param(&lane.3)).is_none_or(|p| p.animatable);
+            let layer = effect.is_some_and(filmcraft_project::graphic::is_layer);
             let param = param_mut(sequence, &lane, DELETE)?;
-            if !param.remove_keyframe_at(key.time) {
+            let removed = if animatable || layer { param.remove_keyframe_at(key.time) } else { param.remove_keyframe_at_keep_static(key.time) };
+            if !removed {
                 return Err(bad(DELETE, "keyframe does not exist"));
             }
         }

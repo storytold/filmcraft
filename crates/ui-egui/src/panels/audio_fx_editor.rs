@@ -132,12 +132,20 @@ fn slider_row<'a>(ui: &mut egui::Ui, label: &str, field: impl Fn() -> craft::ui:
     Field::new(label.to_owned()).show(ui, |ui, _| field().layout(SliderFieldLayout::Inline).show(ui).edit).inner
 }
 
+fn fx_value(view: &FxView, pid: &str) -> f64 {
+    filmcraft_render::audio_fx::effective_value(&view.inst, pid, view.mt).unwrap_or(0.0)
+}
+
+fn fx_animatable(view: &FxView, pid: &str) -> bool {
+    view.inst.def().and_then(|def| def.param(pid)).is_none_or(|param| param.animatable)
+}
+
 fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: &str, label: &str, log: bool) {
     use craft::ui::contract::{Bind, Props as _};
     use craft::ui::form::{FieldDecimals, SliderField};
     use craft::ui::value_drag::SliderScale;
     let Some(ParamKind::Float { min, max, unit, decimals, .. }) = view.inst.def().and_then(|def| def.param(pid)).map(|def| &def.kind) else { return };
-    let value = view.inst.f64_at(pid, view.mt);
+    let value = fx_value(view, pid);
     let field = || {
         let field = SliderField::new(label.to_owned(), Bind::given(value), *min..=*max)
             .unit((*unit).to_owned())
@@ -149,7 +157,7 @@ fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: 
     edits.extend(slider_row(ui, label, field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
         pid: pid.to_owned(),
         event,
-        lane: true,
+        lane: fx_animatable(view, pid),
         boolean: false,
         choice: false,
         node: None,
@@ -159,7 +167,7 @@ fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: 
 fn hosted_toggle(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: &str, label: &str) {
     use craft::ui::buttons::ToggleButton;
     use craft::ui::contract::{Bind, Props as _, Show as _};
-    let value = view.inst.f64_at(pid, view.mt) >= 0.5;
+    let value = fx_value(view, pid) >= 0.5;
     let key = format!("fxEditor.{}.toggle.{pid}", view.inst.effect);
     let events = ToggleButton::new(label.to_owned(), Bind::given(value)).automation_key(key).show(ui).edit.events;
     edits.extend(events.into_iter().map(|event| FxEdit {
@@ -280,7 +288,7 @@ fn hosted_crossovers(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
     use craft::ui::contract::{Bind, Props as _, Show as _};
     use craft::ui::value_drag::{Order, SliderScale, SpanEnd, SpanFace, SpanInk, Thumb, ThumbRow, ThumbSpan};
 
-    let values = std::array::from_fn(|i| view.inst.f64_at(&format!("xo{}", i + 1), view.mt));
+    let values = std::array::from_fn(|i| fx_value(view, &format!("xo{}", i + 1)));
     let thumbs = [
         Thumb::new(tl!("Crossover 1")).order(Order::between(None, Some(1), 0.0)),
         Thumb::new(tl!("Crossover 2")).order(Order::between(Some(0), Some(2), 0.0)),
@@ -309,7 +317,7 @@ fn hosted_crossovers(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
         let pid = format!("xo{}", index + 1);
         let Some(ParamKind::Float { min, max, .. }) = view.inst.def().and_then(|def| def.param(&pid)).map(|def| &def.kind) else { continue };
         let event = event.map(|value| value.round().clamp(*min, *max));
-        edits.push(FxEdit { pid, event, lane: true, boolean: false, choice: false, node: None });
+        edits.push(FxEdit { pid: pid.clone(), event, lane: fx_animatable(view, &pid), boolean: false, choice: false, node: None });
     }
 }
 
@@ -343,7 +351,7 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
         Row::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
             for (i, label) in labels.iter().enumerate() {
                 let pid = format!("b{}", i + 1);
-                let value = view.inst.f64_at(&pid, view.mt);
+                let value = fx_value(view, &pid);
                 Stack::new().fill_width().show(ui, |ui, _| {
                     let centred = || Row::new().fill_width().align(RowAlign::Center);
                     centred().show(ui, |ui, _| {
@@ -357,7 +365,7 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                         edits.extend(out.events.into_iter().map(|event| FxEdit {
                             pid: pid.clone(),
                             event,
-                            lane: true,
+                            lane: fx_animatable(view, &pid),
                             boolean: false,
                             choice: false,
                             node: None,
@@ -377,12 +385,13 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
             if Button::new(tl!("Reset")).automation_key(format!("{prefix}.reset")).show(ui).clicked() {
                 for i in 0..labels.len() {
                     let pid = format!("b{}", i + 1);
-                    let before = view.inst.f64_at(&pid, view.mt);
+                    let before = fx_value(view, &pid);
                     if before != 0.0 {
+                        let animatable = fx_animatable(view, &pid);
                         edits.push(FxEdit {
                             pid,
                             event: EditEvent::set(Mixed::Same(before), 0.0, tl!("Reset").into(), None),
-                            lane: true,
+                            lane: animatable,
                             boolean: false,
                             choice: false,
                             node: None,
@@ -402,7 +411,7 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
     use craft::ui::form::{FieldDecimals, SliderField};
     use craft::ui::layout_components::{Row, Stack};
 
-    let value = |pid: &str| view.inst.f64_at(pid, view.mt);
+    let value = |pid: &str| fx_value(view, pid);
     let prefix = format!("fxEditor.{}", view.inst.effect);
     let dsp = filmcraft_render::audio_fx::configured(&view.inst, view.mt, 48000);
     // the response fills the editor's width, as production's
@@ -448,7 +457,7 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
                     edits.push(FxEdit {
                         pid: freq_pid.clone(),
                         event,
-                        lane: true,
+                        lane: fx_animatable(view, &freq_pid),
                         boolean: false,
                         choice: false,
                         node: Some(NodeEdit { prefix: band.to_owned(), gain }),
@@ -473,9 +482,9 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
                 let (min, max) = range(&pid);
                 let after = ((before * 1.1_f64.powi(node.wheel) * 100.0).round() / 100.0).clamp(min, max);
                 edits.push(FxEdit {
-                    pid,
+                    pid: pid.clone(),
                     event: EditEvent::set(Mixed::Same(before), after, label.into(), None),
-                    lane: true,
+                    lane: fx_animatable(view, &pid),
                     boolean: false,
                     choice: false,
                     node: None,
@@ -508,7 +517,7 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
             edits.extend(slider_row(ui, tl!("Master Gain"), field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
                 pid: "master_gain".to_owned(),
                 event,
-                lane: true,
+                lane: fx_animatable(view, "master_gain"),
                 boolean: false,
                 choice: false,
                 node: None,
@@ -527,7 +536,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
 
     Stack::new().show(ui, |ui, _| {
         for param in generic_params(&view.inst.effect) {
-            let value = view.inst.f64_at(param.id, view.mt);
+            let value = fx_value(view, param.id);
             let label = crate::i18n::t(param.label).to_owned();
             let prefix = format!("fxEditor.{}", view.inst.effect);
             match &param.kind {
@@ -543,7 +552,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                     edits.extend(slider_row(ui, &label, field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
                         pid: param.id.to_owned(),
                         event,
-                        lane: true,
+                        lane: param.animatable,
                         boolean: false,
                         choice: false,
                         node: None,
@@ -690,12 +699,15 @@ fn apply(app: &mut FilmcraftApp, target: &FxTarget, edit: FxEdit) {
                 crate::value_edit::track(app, &event);
             }
         }
-        FxTarget::Insert { .. } => {
-            if let EditEvent::Set { after, .. } = event {
-                let (command, params) = set_cmd(target, &pid, encoded(after), lane);
-                if let Err(error) = app.session.execute(&command, params) {
-                    app.ui.status = error.to_string();
-                }
+        FxTarget::Insert { strip, slot } => {
+            let Some(value) = value.map(encoded) else {
+                crate::value_edit::track(app, &event);
+                return;
+            };
+            let (command, params) = set_cmd(target, &pid, value, lane);
+            let key = format!("insert:{strip}:{slot}:{pid}");
+            if let Err(error) = crate::value_edit::run(app, &event, &command, params, &key) {
+                app.ui.status = error;
             }
         }
     }

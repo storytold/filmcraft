@@ -129,6 +129,28 @@ impl LiveMix {
         self.active.store(false, Ordering::Release);
         self.changed();
     }
+    /// Clear the held controls of `strip` whose lane starts with `prefix`.
+    pub fn clear_prefix(&self, strip: TrackId, prefix: &str) {
+        let mut g = lock(&self.overrides);
+        g.retain(|(s, lane), _| !(*s == strip && lane.starts_with(prefix)));
+        self.active.store(!g.is_empty(), Ordering::Release);
+        self.changed();
+    }
+    /// Clear the held controls of `strip` whose lane starts with `prefix` and names a slot at or
+    /// above `first_slot` (lane form `prefix<slot>.<parameter>`), preserving earlier slots.
+    pub fn clear_prefix_from_slot(&self, strip: TrackId, prefix: &str, first_slot: usize) {
+        let mut g = lock(&self.overrides);
+        g.retain(|(s, lane), _| {
+            if *s != strip {
+                return true;
+            }
+            let Some(rest) = lane.strip_prefix(prefix) else { return true };
+            let Some(slot) = rest.split('.').next().and_then(|n| n.parse::<usize>().ok()) else { return true };
+            slot < first_slot
+        });
+        self.active.store(!g.is_empty(), Ordering::Release);
+        self.changed();
+    }
     /// A number that moves whenever a control is held, released or cleared: what a view caches its reading of the
     /// overrides against.
     pub fn revision(&self) -> u64 {
