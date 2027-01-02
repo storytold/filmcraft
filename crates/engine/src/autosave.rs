@@ -700,6 +700,16 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
+/// Like `create_private_dir`, and on Unix also tightens a folder that already exists (one made by an earlier
+/// build keeps its old mode otherwise). A failure is returned: the copies must not be written to a folder that
+/// could not be made owner-only.
+pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    create_private_dir(dir)?;
+    #[cfg(unix)]
+    fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
 /// Is the session directory's lock free (owner gone)?
 fn lock_is_stale(dir: &Path) -> bool {
     let Ok(f) = File::options().read(true).write(true).open(dir.join(LOCK)) else { return true };
@@ -1330,6 +1340,7 @@ impl Worker {
     fn auto_save(&mut self) -> Result<PathBuf, String> {
         let Some(s) = &self.latest else { return Err("nothing to save".into()) };
         let scratch = crate::project_tools::trusted_scratch(s.project.settings.scratch.auto_save.as_deref(), s.path.as_deref(), &self.prefs.scratch_folders);
+        let mut private = Ok(());
         let (dir, name) = match (&s.path, scratch) {
             // Project Settings ▸ Scratch Disks ▸ Project Auto Save
             (Some(p), Some(scratch)) => {
@@ -1340,7 +1351,13 @@ impl Worker {
                 let p = Path::new(p);
                 (names::auto_save_dir(p), p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone()))
             }
-            (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
+            (None, _) => {
+                // A never-saved project's copies live in the data dir, not beside a project file:
+                // keep the folder owner-only on Unix, also when an earlier build left it wider. A failure stops the write below.
+                let dir = self.data_dir.join(names::AUTO_SAVE_DIR);
+                private = ensure_private_dir(&dir);
+                (dir, s.project.name.clone())
+            }
         };
         let unix = unix_now();
         let t0 = Instant::now();
@@ -1351,7 +1368,7 @@ impl Worker {
         let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
+        let r = private.and_then(|()| names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize));
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
         match r {
             Ok(path) => {
@@ -1540,6 +1557,34 @@ mod worker_failure_tests {
     #[test]
     fn worker_disconnect_request_reports_once() {
         disconnected_handoff("request");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsaved_project_auto_save_folder_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut s, dir) = session("private-dir", |_| 0);
+        let saved = s.execute("file.autoSaveNow", json!({})).unwrap();
+        assert!(Path::new(saved["path"].as_str().unwrap()).is_file());
+        let mode = fs::metadata(dir.join(names::AUTO_SAVE_DIR)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsaved_project_auto_save_folder_left_wider_by_an_earlier_build_is_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut s, dir) = session("private-dir-upgrade", |_| 0);
+        let folder = dir.join(names::AUTO_SAVE_DIR);
+        fs::create_dir_all(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        let saved = s.execute("file.autoSaveNow", json!({})).unwrap();
+        assert!(Path::new(saved["path"].as_str().unwrap()).is_file());
+        assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
