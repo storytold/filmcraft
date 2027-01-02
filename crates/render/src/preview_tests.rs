@@ -2,7 +2,10 @@
 
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator, MediaSource};
-use filmcraft_project::{ClipId, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect};
+use filmcraft_project::mixer::TrackSend;
+use filmcraft_project::{
+    ClipId, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, Sequence, SequenceSettings, Track, TrackId, TrackItem, TrackKind, find_effect,
+};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::preview::{Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
@@ -266,6 +269,48 @@ fn place_kind(p: &mut Project, seq: ItemId, kind: TrackKind, item: ItemId, start
 
 fn audio_hashes(p: &Project, seq: ItemId) -> Vec<String> {
     audio_segments(p, seq).into_iter().map(|g| g.hash).collect()
+}
+
+/// The hash covers the clips of every track the mix plays: with a track soloed also a Solo Safe one and those that
+/// feed a Solo Safe submix, and a muted track with a pre-fader send. A track left out changes nothing.
+#[test]
+fn audio_hashes_cover_the_tracks_the_mix_plays() {
+    let (mut p, _, ocean, seq) = setup();
+    let clip = place_kind(&mut p, seq, TrackKind::Audio, ocean, 0, 48);
+    let q = p.sequence_mut(seq).unwrap();
+    let mut other = Track::new(TrackId(9001), TrackKind::Audio, "Audio 2".into());
+    other.items = vec![TrackItem { id: ClipId(9003), ..q.audio_tracks[0].items[0].clone() }];
+    q.audio_tracks.push(other);
+    q.submix_tracks.push(Track::new(TrackId(9002), TrackKind::Audio, "Submix 1".into()));
+
+    type Setup = fn(&mut Sequence);
+    let cases: [(&str, bool, Setup); 4] = [
+        ("soloed away", false, |q| q.audio_tracks[1].solo = true),
+        ("solo safe", true, |q| {
+            q.audio_tracks[1].solo = true;
+            q.audio_tracks[0].mixer.solo_safe = true;
+        }),
+        ("feeding a solo safe submix", true, |q| {
+            q.audio_tracks[1].solo = true;
+            q.submix_tracks[0].mixer.solo_safe = true;
+            q.audio_tracks[0].mixer.output = Some(TrackId(9002));
+        }),
+        ("muted, with a pre-fader send", true, |q| {
+            q.audio_tracks[0].muted = true;
+            q.audio_tracks[0].mixer.sends.push(TrackSend { pre_fader: true, ..TrackSend::new(TrackId(9002)) });
+        }),
+    ];
+    let mut sources = crate::SourceMap::default();
+    sources.0.insert(ocean, std::sync::Arc::new(GeneratorSource::demo(DemoScene::OceanSunset)));
+    let mix = |p: &Project| crate::audio::mix_sequence(p, p.sequence(seq).unwrap(), 0, 4800, &sources).channels;
+    for (track, plays, set) in cases {
+        let mut p = p.clone();
+        set(p.sequence_mut(seq).unwrap());
+        let (sound, hashes) = (mix(&p), audio_hashes(&p, seq));
+        p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.gain_db = -12.0;
+        assert_eq!(mix(&p) != sound, plays, "{track}: the mix");
+        assert_eq!(audio_hashes(&p, seq) != hashes, plays, "{track}: the hash");
+    }
 }
 
 #[test]

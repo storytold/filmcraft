@@ -355,6 +355,12 @@ fn strip_keyframes(e: &EffectInstance) -> EffectInstance {
     c
 }
 
+/// For each of `seq`'s audio tracks, whether the mix leaves it out: muted or soloed away, with nothing that still
+/// carries it. The segments of Render Audio follow the same tracks ([`crate::preview::audio_segments`]).
+pub(crate) fn silent_tracks(seq: &Sequence) -> Vec<bool> {
+    Plan::build(seq, &HashMap::new()).strips.iter().take(seq.audio_tracks.len()).map(|s| s.silent).collect()
+}
+
 impl<'a> Plan<'a> {
     fn build(seq: &'a Sequence, ovs: &HashMap<(TrackId, String), Override>) -> Plan<'a> {
         let mut strips: Vec<Strip<'a>> = Vec::new();
