@@ -166,7 +166,7 @@ fn recording_lands_sample_accurately_after_the_preroll() {
     assert_eq!(r["recordStart"], sec(2.0));
     assert_eq!(r["captureStart"], sec(1.0));
     assert_eq!(r["track"], rt.as_str());
-    assert_eq!(r["cues"], json!([sec(1.0), sec(2.0)]));
+    assert_eq!(r["cues"], json!([sec(1.0)]), "countdown cues precede the record point (#6036)");
     assert!(!s.is_enabled("audio.voiceover.start"), "already recording");
     let n_undo = s.history.undo.len();
     let v = s.execute("audio.voiceover.stop", json!({"time": sec(3.5), "dir": dir})).unwrap();
@@ -235,7 +235,7 @@ fn record_track_choice_sync_and_discard() {
     s.execute("mixer.setStrip", json!({"strip": rt, "recordArm": true})).unwrap();
     let r = s.execute("audio.voiceover.start", json!({"time": sec(1.0), "preroll": 0.0})).unwrap();
     assert_eq!(r["track"], rt.as_str());
-    assert_eq!(r["cues"], json!([sec(1.0)]));
+    assert_eq!(r["cues"], json!([]), "no pre-roll, no cues: none at the record point (#6036)");
     // the host's playback started late: the capture restarts there
     let y = s.execute("audio.voiceover.sync", json!({"time": sec(1.0)})).unwrap();
     assert_eq!(y["captureStart"], sec(1.0));
@@ -258,9 +258,13 @@ fn record_track_choice_sync_and_discard() {
 #[test]
 fn cue_times_count_down_whole_seconds() {
     let t = |x: f64| Tick(sec(x));
-    assert_eq!(cue_times(t(0.5), t(3.5)), vec![t(0.5), t(1.5), t(2.5), t(3.5)]);
-    assert_eq!(cue_times(t(1.2), t(3.0)), vec![t(2.0), t(3.0)]);
-    assert_eq!(cue_times(t(3.0), t(3.0)), vec![t(3.0)]);
+    assert_eq!(cue_times(t(0.5), t(3.5)), vec![t(0.5), t(1.5), t(2.5)]);
+    assert_eq!(cue_times(t(1.2), t(3.0)), vec![t(2.0)]);
+    assert_eq!(cue_times(t(3.0), t(3.0)), Vec::<Tick>::new());
+    // No cue ever lands at or after the record point, whatever the pre-roll (#6036).
+    for (c, r) in [(0.0, 0.0), (0.0, 2.0), (1.5, 2.0), (0.5, 3.5)] {
+        assert!(cue_times(t(c), t(r)).iter().all(|&x| x < t(r)), "cues for C={c} R={r} must precede R");
+    }
     let tone = crate::voiceover::cue_tone(48_000);
     assert_eq!(tone.len(), 4_800);
     assert!(tone.iter().all(|x| x.abs() <= 0.25) && tone[0] == 0.0);

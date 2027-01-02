@@ -147,7 +147,7 @@ pub struct VoiceOverPrefs {
     pub input_channel: u32,
     /// Base name of the recorded files and clips (`<name> <n>`).
     pub name: String,
-    /// Beep once a second during the pre-roll and at the record point.
+    /// Beep once a second during the pre-roll (never at the record point).
     pub countdown_sound_cues: bool,
     /// Playback starts this long before the record point (seconds).
     pub preroll_seconds: f64,
@@ -229,7 +229,9 @@ pub fn cue_tone(sr: u32) -> Vec<f32> {
 }
 
 /// Countdown cue times: one per whole second of pre-roll before the record point, and the record
-/// point itself.
+/// point. There is deliberately no cue at the record point itself: the kept audio starts
+/// there, so a beep beginning at R lands in the take (picked up through speakers, and
+/// output/input clock skew can only push it later). With no pre-roll there are no cues.
 pub fn cue_times(capture_start: Tick, record_start: Tick) -> Vec<Tick> {
     let sec = Tick::from_seconds_f64(1.0);
     let mut v = Vec::new();
@@ -241,7 +243,6 @@ pub fn cue_times(capture_start: Tick, record_start: Tick) -> Vec<Tick> {
         }
     }
     v.reverse();
-    v.push(record_start);
     v
 }
 
