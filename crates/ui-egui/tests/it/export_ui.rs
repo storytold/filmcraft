@@ -190,6 +190,10 @@ fn export_mode_settings_and_summary() {
     // the default preset and the file name from the sequence
     let st = d.ok("ui.inspect", json!({}))["ui"]["export"].clone();
     assert_eq!(st["preset"], filmcraft_engine::export::presets::DEFAULT_PRESET);
+    // the sidebar names the sequence being exported
+    let seq = d.app().session.state.active_sequence.unwrap();
+    let name = d.app().session.project.item(seq).unwrap().name.clone();
+    assert_eq!(d.ok("ui.elements", json!({"prefix": "export.source"}))[0]["label"], name.as_str());
     assert!(!st["fileName"].as_str().unwrap().is_empty());
     // a 4K preset shows in the summary
     d.ok("ui.set", json!({"export": {"preset": "YouTube 2160p 4K Ultra HD"}}));
