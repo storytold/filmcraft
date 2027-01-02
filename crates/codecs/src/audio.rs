@@ -713,9 +713,11 @@ fn id3v2_len(bytes: &[u8]) -> usize {
 
 /// Decoded-packet caches (AVI, MP4, Matroska) keep at most this many packets and this many bytes:
 /// one packet can decode to far more than it holds (a PCM chunk, or overlapping references that
-/// each decode in full), so the count alone does not bound memory.
+/// each decode in full), so the count alone does not bound memory. 16 MiB per file is about 40 s of
+/// 48 kHz stereo f32; the waveform scan reads every open file end to end, so a larger budget adds
+/// up to gigabytes across a project with many proxies.
 pub(crate) const MAX_PACKET_CACHE_ENTRIES: usize = 4096;
-pub(crate) const MAX_PACKET_CACHE_BYTES: usize = 256 << 20;
+pub(crate) const MAX_PACKET_CACHE_BYTES: usize = 16 << 20;
 
 /// A cached decoded packet: how many bytes it holds.
 pub(crate) trait PacketBytes {
@@ -1373,6 +1375,17 @@ mod packet_cache_tests {
         cache_packet(&mut packets, &mut order, &mut bytes, 9, &Arc::new(Claim(MAX_PACKET_CACHE_BYTES * 2)));
         assert_eq!(order, [9]);
         assert!(packets.contains_key(&9) && packets.len() == 1);
+    }
+
+    #[test]
+    fn a_full_scan_of_pcm_packets_stays_within_16_mib() {
+        let (mut packets, mut order, mut bytes) = (HashMap::new(), Vec::new(), 0usize);
+        // 200 PCM chunks of 1 MiB each, as a waveform scan reads a long file
+        for i in 0..200 {
+            cache_packet(&mut packets, &mut order, &mut bytes, i, &Arc::new(Claim(1 << 20)));
+            assert!(bytes <= 16 << 20, "cache holds {bytes} bytes after packet {i}");
+        }
+        assert_eq!(order.len(), 16);
     }
 
     #[test]
