@@ -55,8 +55,11 @@ impl FilmcraftApp {
         // The Text panel toolbar's Extract and Lift clear the transcript
         // selection once they ran, as production's toolbar did; a shortcut, the palette and automation leave it.
         let from_toolbar = matches!(fired.source, FireSource::Pointer | FireSource::Access);
+        // The Captions toolbar's + is the one that names a track: the new caption's text is ready for typing.
+        let add_caption = from_toolbar && id == "captions.add" && params.get("track").is_some();
         match menus::invoke_with_paste(self, ctx, &id, params, pasted) {
             Ok(_) if from_toolbar && matches!(id.as_str(), "transcript.extract" | "transcript.lift") => self.ui.transcript_sel = None,
+            Ok(reply) if add_caption => self.ui.caption_to_edit = reply["caption"].as_u64().map(filmcraft_project::ClipId),
             Ok(_) => {}
             Err(e) => self.ui.status = e,
         }

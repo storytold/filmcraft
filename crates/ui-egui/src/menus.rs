@@ -1459,12 +1459,7 @@ fn route_command(
 // effect in the UI. An unrelated status message is not necessarily about this write.
 fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, filmcraft_engine::EngineError> {
     let writes_language = id == "prefs.set" && (params["key"] == "general.interfaceLanguage" || params["values"].get("general.interfaceLanguage").is_some());
-    // Only the + tool targets a particular track. A scripted insert must not take focus.
-    let add_from_toolbar = !app.engine_call && id == "captions.add" && params.get("track").is_some();
     let executed = app.session.execute(id, params);
-    if add_from_toolbar && let Ok(reply) = &executed {
-        app.ui.caption_to_edit = reply["caption"].as_u64().map(filmcraft_project::ClipId);
-    }
     if writes_language {
         match &executed {
             Ok(_) => app.hindi_pref_save_error = None,
