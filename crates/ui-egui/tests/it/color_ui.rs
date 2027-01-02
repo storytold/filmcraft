@@ -551,6 +551,67 @@ fn lumetri_presets_drag_onto_a_timeline_clip() {
     assert_eq!(lumetri(&mut d, target), Value::Null);
 }
 
+/// An effect dropped on one of several selected clips applies to all of them in one undo step and
+/// keeps the selection; the drop above, on a clip outside the selection, still applies to it alone.
+#[test]
+fn an_effect_dropped_on_a_selected_clip_applies_to_the_whole_selection() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.ok("ui.set", json!({"effectsSearch": "Gaussian Blur"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = |i: usize| seq["video"][0]["items"][i]["clip"].as_u64().unwrap_or_else(|| panic!("no clip {i}: {seq}"));
+    let (a, b, c) = (clip(0), clip(1), clip(2));
+    // a selected clip on a locked track keeps its effects
+    let locked = seq["video"][1]["items"][0]["clip"].as_u64().unwrap_or_else(|| panic!("no V2 clip: {seq}"));
+    d.exec("timeline.setTrack", json!({"track": "V2", "locked": true}));
+    d.exec("timeline.select", json!({"clips": [a, b, locked]}));
+    d.frames(2);
+    let blurred = |d: &mut Driver, id: u64| -> bool {
+        let seq = d.exec("sequence.inspect", json!({}));
+        let items: Vec<Value> = seq["video"].as_array().unwrap().iter().flat_map(|t| t["items"].as_array().unwrap().clone()).collect();
+        let it = items.into_iter().find(|i| i["clip"] == id).unwrap();
+        it["effects"].as_array().unwrap().iter().any(|e| e["effect"] == "gaussian_blur")
+    };
+    assert!(d.element(&format!("timeline.clip.{b}")).is_some(), "target clip not on screen");
+    let undo_len = |d: &Driver| d.harness.state().session.history.undo.len();
+    let undo = undo_len(&d);
+    d.ok("ui.drag", json!({"from": {"id": "effects.item.gaussian_blur"}, "to": {"id": format!("timeline.clip.{b}")}, "steps": 8}));
+    d.frames(3);
+    assert!(blurred(&mut d, a) && blurred(&mut d, b), "both selected clips have the effect");
+    assert!(!blurred(&mut d, c), "an unselected clip is untouched");
+    assert!(!blurred(&mut d, locked), "a selected clip on a locked track is untouched");
+    assert_eq!(undo_len(&d), undo + 1, "one undo step");
+    let sel = d.harness.state().session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>();
+    assert!(sel.contains(&a) && sel.contains(&b), "the selection stays: {sel:?}");
+    d.exec("edit.undo", json!({}));
+    assert!(!blurred(&mut d, a) && !blurred(&mut d, b), "undo removes it from both");
+}
+
+/// An audio effect dropped on one of several selected video clips goes to their linked audio, but not
+/// to linked audio on a locked track.
+#[test]
+fn an_audio_effect_dropped_on_selected_clips_skips_linked_audio_on_a_locked_track() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.ok("ui.set", json!({"effectsSearch": "Parametric Equalizer"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = |i: usize| seq["video"][0]["items"][i]["clip"].as_u64().unwrap_or_else(|| panic!("no clip {i}: {seq}"));
+    let (a, b) = (clip(0), clip(1));
+    d.exec("timeline.setTrack", json!({"track": "A1", "locked": true}));
+    d.exec("timeline.select", json!({"clips": [a, b]}));
+    d.frames(2);
+    let equalized = |d: &mut Driver| -> usize {
+        let seq = d.exec("sequence.inspect", json!({}));
+        seq["audio"][0]["items"].as_array().unwrap().iter().filter(|i| i["effects"].as_array().unwrap().iter().any(|e| e["effect"] == "parametric_eq")).count()
+    };
+    assert!(d.element(&format!("timeline.clip.{a}")).is_some(), "target clip not on screen");
+    d.ok("ui.drag", json!({"from": {"id": "effects.item.parametric_eq"}, "to": {"id": format!("timeline.clip.{a}")}, "steps": 8}));
+    d.frames(3);
+    assert_eq!(equalized(&mut d), 0, "no clip on the locked audio track changed");
+}
+
 /// #1910: Project panel ▸ right-click one of several selected clips ▸ Interpret Footage… sets the
 /// colour space of every selected clip in one undo step; a clip right-clicked outside the
 /// selection is interpreted alone.
