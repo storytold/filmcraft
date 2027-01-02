@@ -5,7 +5,7 @@
 - UI.6: Compact Source and Program monitors separate timecodes from view settings and retain Source drag choices. Transport controls use the shared toolbar sizing helper, with overflow actions in an operable More menu and a scrolling fallback at tiny widths.
 - UI.3: Panel tabs, edge splits, tab reordering and floating groups use the shared docking model and drop resolver. Floating geometry is saved with named workspaces while legacy layout JSON remains readable. Dock dividers use bounded shared geometry and keyboard-accessible resize handles. Tools and dock tabs expose actual widget focus, paint focus outlines, and support keyboard traversal/activation. Control input reaches focused widgets in background windows; optional input isolation supports unattended validation. Existing workspace trees and saved layout formats are retained.
 
-**Stage: alpha** · next: beta, ~19 points of ready-for-real-work and ~400–700 h away, plus opening Premiere's `.prproj` ([why](docs/target-app-parity.md#stage); passes the [core-workflow gate](docs/roadmap.md#alpha-gate))
+**Stage: alpha** · next: beta, ~18 points of ready-for-real-work and ~400–700 h away, plus opening Premiere's `.prproj` ([why](docs/target-app-parity.md#stage); passes the [core-workflow gate](docs/roadmap.md#alpha-gate))
 
 > **Last reviewed:** 2026-11-15 · **Last updated:** 2026-11-29 · **Change:** minor (FilmCraft v0.20.0 and v0.20.1 (Flatpak updater fix); ProRes decode and encode, MP3 decode and encode, VP8 and MJPEG decode, Ogg audio, containers, exact time formats and EDL reading and writing now come from craft-libs; export names the encoder that ran and when hardware encoding fell back to software (#3952); NVENC H.265 export on 64-bit Linux, APV 4:4:4 exports carry full-resolution chroma (#4656) and resampled audio no longer depends on where a read starts (#4710); narration ships natural voices in official packages (#2318, #3773); the scrub playhead no longer waits for the audio device (#2633); graphics start tries each mode in a child process and falls back to the integrated GPU when the chosen adapter cannot draw to the window (#2553, #2581, #2634); Project panel Reveal in Project scrolls to the source clip and restores a sideways-scrolled list (#4760); update prompts open release notes through the desktop host and the updater reports installing, ready, installed and failed; project files are capped at 256 MiB on every read; interchange, still and animated decode, audio buffers, mixer graphs, AV1/HEVC/MPEG-2 decoding, pin chains and CFB storages take bounded work; screenshots, session logs and voice-over takes use private temp folders; CI runs a nightly release dry run, clippy and tests for Windows-only crates, and Harden-Runner on every job; readiness estimates unchanged) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
@@ -25,7 +25,7 @@ Progress toward parity with Adobe Premiere Pro. This page is the summary; the de
 | | Value | How |
 |---|---|---|
 | **Feature breadth** | **~86%** | Does each Premiere feature exist? Menus 92% (measured: label diff against Premiere 26.5.2's menu dump), effects / transitions / audio effects 100% (measured by tests), other areas estimated |
-| **Ready for real work** | **~56%** (51–61%) | How close FilmCraft is to replacing Premiere for an editor on real projects: depth, correctness, file compatibility, speed, stability, ecosystem. Estimated depth per area, combined by a [written formula](docs/target-app-parity.md#three-readiness-numbers) |
+| **Ready for real work** | **~57%** (52–62%) | How close FilmCraft is to replacing Premiere for an editor on real projects: depth, correctness, file compatibility, speed, stability, ecosystem. Estimated depth per area, combined by a [written formula](docs/target-app-parity.md#three-readiness-numbers) |
 | **Mainstream practitioner** | **~55%** | A typical professional editor's weekly work only, discounted ×0.90 interaction, ×0.92 stability, ×0.88 file exchange with Premiere users ([method](docs/target-app-parity.md#mainstream-practitioner)) |
 | **Essentials user** | **~60%** | Import, cut, title, music, export at default settings, discounted ×0.88 launch / stability, ×0.90 discoverability, ×0.95 opening files people send ([method](docs/target-app-parity.md#essentials-user)) |
 | **To beta** | **~400–700 Opus 5.5 agent-hours** | Estimated, calibrated from this repo's PR history |
@@ -39,7 +39,7 @@ matters most now: breadth is nearly done, depth is not.
 
 | Audience | Ready % | Opus 5.5 agent wall-clock hours to ~95% | Work that dominates |
 |---|---|---|---|
-| Full target (ready for real work) | ~56% | ~1,450–2,600 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
+| Full target (ready for real work) | ~57% | ~1,450–2,600 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
 | Mainstream practitioner | ~55% | ~500–850 (~65% parallelizes) | `.prproj` import (60–120), UI fidelity (120–200), stability and PR CI (40–80), interlaced and 4:4:4 camera decode (not estimated yet), playback / hardware (60–100), import and export gaps (60–100) |
 | Essentials user | ~60% | ~180–350 (~60% parallelizes) | Launch crashes on Windows / Intel graphics and pull-request CI (40–80), discoverability and timeline friction (60–110), playback lag (30–60), common import gaps (20–40), audio devices (15–30) |
 
@@ -58,7 +58,7 @@ Method and calibration: [docs/target-app-parity.md](docs/target-app-parity.md#th
 | Performance | ~55% | 60–120 | [performance.md](docs/performance.md) |
 | Stability | ~45% | 60–120 | [gaps.md G4](docs/gaps.md#g4-crashes-at-start-up-and-no-macos-test-ci-on-pull-requests) |
 | Platforms (macOS, Windows, Linux, FreeBSD, web) | ~60% | 50–90 | [gaps.md G9](docs/gaps.md#g9-windows-and-linux-at-run-time) |
-| Plugins and ecosystem | ~5% | 200–400 | [gaps.md G11](docs/gaps.md#g11-no-plugin-hosting) |
+| Plugins and ecosystem | ~15% | 170–360 | [gaps.md G11](docs/gaps.md#g11-plugin-hosting-is-audio-effects-only) |
 | AI features | ~25% | 150–300 | [gaps.md G12](docs/gaps.md#g12-ai-features) |
 
 ## Features
@@ -114,7 +114,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 5. **Real-world media corpus and workflow acceptance tests.** 40–70 h.
 6. **Hardware acceleration, continued** (#30): zero-copy upload, more effects on the GPU, Quick Sync / AMD encoders, VideoToolbox Main 10. 120–200 h.
 7. **UI fidelity:** Program monitor transform handles, Effect Controls, docking. 120–200 h.
-8. **Plugin hosting** (VST3 / AU, then OpenFX). Owner decision needed. 200–400 h.
+8. **Plugin hosting**: VST3, CLAP and LV2 audio effects on clips are in, and Audio Units compile for macOS (pending the owner's decision on [ADR 0003](docs/adr/0003-audio-plugin-ffi.md)); next running the Audio Units and the Windows / macOS hosts with real plug-ins, plug-in editors and state, out-of-process scanning, mixer inserts in the UI, then OpenFX. 170–360 h.
 
 ## Progress log
 
@@ -190,6 +190,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | Ready for real work ~56% -> ~57% (range 52–62%): the formula re-computed with plugins at ~15% (audio effect hosting, #7198); beta distance ~19 -> ~18 points (hours not re-measured) |
 | 2026-12-09 | minor | Item 3 (G3): H.264 High 10 / 4:2:2 decodes in software (storytold/craft-libs#7041, #5761); the item is now interlaced and 4:4:4 camera media, not estimated yet (the ~500–850 h total is not re-summed) |
 | 2026-12-09 | minor | Language table: Hindi catalog (#5745), whole interface, native review welcome |
 | 2026-12-07 | minor | Item 3 (G3): HEVC Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); only H.264 High 10 / 4:2:2 is left, 15–25 h (the ~500–850 h total is not re-summed) |

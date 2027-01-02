@@ -32,6 +32,7 @@ filmcraft-time = { workspace = true }
 filmcraft-gpu = { workspace = true }
 filmcraft-ui-egui = { workspace = true }
 filmcraft-platform = { workspace = true }
+filmcraft-plugin-host = { workspace = true }
 # process_identity.rs's identity error; the workspace's own thiserror.
 thiserror = { workspace = true }
 egui = { workspace = true }

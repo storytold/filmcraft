@@ -29,6 +29,7 @@ pub mod mixer;
 pub mod multicam;
 pub mod offline;
 pub mod plan;
+pub mod plugins;
 pub mod preview;
 pub mod remix;
 pub mod scene;
@@ -46,12 +47,21 @@ use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackIt
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 pub use blend::Blend;
-pub use exact::ExactSources;
+pub use exact::{ExactSources, OfflineSources};
 pub use image::Image;
 
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+    /// Told by the render it serves, for every block of audio a plug-in effect passed through
+    /// unprocessed (missing, or not started), with why: what this render did, whichever chain
+    /// (cached by another render or not) it ran. Called from render workers: keep it cheap.
+    fn plugin_passed_through(&self, _effect: &str, _why: &str) {}
+    /// Whether this render is written out rather than heard while it runs (an export, Render
+    /// Audio): plug-ins are then started in their offline mode ([`OfflineSources`]).
+    fn renders_offline(&self) -> bool {
+        false
+    }
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
