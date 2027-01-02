@@ -9,7 +9,8 @@
 //! the Project panel's `BinSettings` are read from them each pass and its edits written back as
 //! those commands. Freeform positions are item metadata (`project.freeform.*`). This module keeps
 //! only what is on screen ([`ProjectPanelUi`], never saved): each panel's shown bin, search and open
-//! bins, the bin panels, the rename to start, the hover-scrubbed item and the open context menu.
+//! bins and the folders it showed, the bin panels, the rename to start, the hover-scrubbed item and the
+//! open context menu.
 //!
 //! The menus' rows are built by `project_views`; the dialogs (Metadata Display…, view presets,
 //! Freeform View Options…, Save Arrangement…) open through `project_dialogs` and `project_forms`.
@@ -46,6 +47,7 @@ use crate::FilmcraftApp;
 use crate::dock::{LayoutExt as _, PanelKind};
 use crate::drag::DragPayload;
 use crate::i18n::{I18N, lang};
+use crate::panels::folder_walk::{self, History};
 use crate::panels::project_views::{FilmBins, FilmThumbs};
 
 pub use crate::panels::project_views::{item_icon, media_badge};
@@ -78,6 +80,8 @@ pub struct BinPanel {
     pub state: BinState<ProjectKey>,
     /// The project the bin belongs to: another project (one opened over it) may number a bin of its own the same.
     pub project: std::sync::Arc<()>,
+    /// The folders this panel showed, for the mouse's Back and Forward.
+    history: History,
 }
 
 /// Which Project panel a body draws: the main one, or a bin panel by its number.
@@ -137,6 +141,8 @@ pub struct ProjectPanelUi {
     /// selection and `selected_bin`.
     selection: Selection<ProjectKey>,
     menu: Option<HeldMenu>,
+    /// The folders the Project panel itself showed, for the mouse's Back and Forward.
+    history: History,
     /// The project all this is of.
     project: Option<std::sync::Arc<()>>,
 }
@@ -343,6 +349,27 @@ pub(crate) fn navigate(app: &mut FilmcraftApp, panel: Panel, bin: Option<u64>) {
     app.ui.project_panel.selected_bin = None;
 }
 
+/// Keeps `panel`'s history of folders and, on the mouse's Back or Forward over it, shows the one before or after.
+fn walk_folders(app: &mut FilmcraftApp, ui: &egui::Ui, panel: Panel) {
+    let shown = shown_bin_of(app, panel).0;
+    let top = top_of(app, panel);
+    let history = match panel {
+        Panel::Main => &mut app.ui.project_panel.history,
+        Panel::Bin(n) => {
+            let Some(bin_panel) = app.ui.project_panel.bins.get_mut(&n) else { return };
+            &mut bin_panel.history
+        }
+    };
+    history.see(shown);
+    let Some(walk) = folder_walk::pressed(ui) else { return };
+    // only what lies in the panel's own top: a bin deleted or moved out of it since is passed over
+    let Some(top) = app.session.project.root.find_bin(top) else { return };
+    if let Some(bin) = history.walk(walk, |bin| top.find_bin(BinId(bin)).is_some()) {
+        navigate(app, panel, Some(bin));
+        ui.ctx().request_repaint();
+    }
+}
+
 /// How a Settings ▸ General ▸ Bins choice opens a bin.
 fn how_of(setting: &str) -> OpenHow {
     match setting {
@@ -446,7 +473,7 @@ fn new_bin_panel(app: &mut FilmcraftApp, from: Panel, bin: u64) -> u32 {
     let pp = &mut app.ui.project_panel;
     let n = pp.next_bin;
     pp.next_bin += 1;
-    pp.bins.insert(n, BinPanel { bin, state, project });
+    pp.bins.insert(n, BinPanel { bin, state, project, history: History::default() });
     n
 }
 
@@ -790,6 +817,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     {
         return;
     }
+    walk_folders(app, ui, panel);
     let top = top_of(app, panel);
     let prefix = prefix_of(panel);
     // A bin panel's path starts at the project file as the Project panel's does, as production's header reads

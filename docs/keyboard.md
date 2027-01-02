@@ -122,3 +122,18 @@ This is because egui reports numpad digits as the main-row digit keys (it does n
 - `0` is bound to **Multi-Camera Record On/Off Toggle** in the Premiere-compatible preset; rebind it if you rely on numpad `0` for something else (Edit ▸ Keyboard Shortcuts…).
 
 See [#2645](https://github.com/storytold/filmcraft/issues/2645) for upstream egui tracking.
+
+## Mouse Back and Forward buttons
+
+The side buttons of a mouse (usually buttons 4 and 5) walk the folders of the panel under the
+pointer, whether or not it has the focus:
+
+- **Project panel and bin panels:** Back shows the folder shown before, Forward returns. Each panel
+  keeps its own list of up to 64 folders each way, in memory only. The Project panel keeps its list
+  while it is closed. Another project starts with empty lists, and so does a new bin tab or bin
+  window, also for a bin whose tab or window you closed before. Deleted bins are passed over.
+- **Media Browser:** the same as its Go Back and Go Forward buttons.
+
+Over other panels, under a menu or a dialog, and with nowhere to go, the buttons do nothing. They
+cannot be assigned to commands. From the keyboard, a panel's breadcrumb goes to a folder above, and
+the Media Browser's Go Back, Go Forward and Up One Level buttons work as usual.
