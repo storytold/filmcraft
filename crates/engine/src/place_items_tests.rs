@@ -2,6 +2,7 @@
 //! back, as one undo step.
 
 use filmcraft_project::ItemId;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
 use crate::Session;
@@ -83,6 +84,76 @@ fn new_sequence_from_items_is_one_undo_step() {
     s.undo();
     assert_eq!(s.project.sequences().count(), sequences);
     assert!(s.execute("file.newSequence", json!({"fromItems": 3})).is_err());
+}
+
+/// #7135: the clip a new sequence is made from goes in from its In mark to its Out mark, as the
+/// clips after it do; without marks it goes in whole. A nested sequence keeps to its own marks.
+#[test]
+fn a_new_sequence_takes_the_marked_part_of_every_clip() {
+    let (mut s, items) = three();
+    let placed = |s: &Session| -> Vec<(Tick, Tick, Tick)> {
+        let q = s.active_sequence().unwrap();
+        let tracks = [&q.video_tracks[0].items, &q.audio_tracks[0].items];
+        let [v, a] = tracks.map(|t| t.iter().map(|c| (c.start, c.source_in, c.duration)).collect::<Vec<_>>());
+        assert_eq!(v, a, "picture and sound cover the same time");
+        v
+    };
+    s.execute("file.newSequence", json!({"fromItem": items[0].0})).unwrap();
+    let whole = s.sequence_rate().snap_nearest(s.project.item(items[0]).unwrap().duration());
+    assert_eq!(placed(&s), [(Tick::ZERO, Tick::ZERO, whole)]);
+
+    let mut marked = Vec::new();
+    for item in &items[..2] {
+        let rate = s.project.item_rate(*item);
+        let (first, last) = (rate.tick_of(24), rate.tick_of(47));
+        s.execute("project.setMarks", json!({"item": item.0, "in": first.0, "out": last.0})).unwrap();
+        // the Out mark's own frame belongs to the range
+        marked.push((first, last + rate.frame_duration() - first));
+    }
+    for params in [json!({"fromItem": items[0].0}), json!({"fromItems": [items[0].0, items[1].0]})] {
+        s.execute("file.newSequence", params.clone()).unwrap();
+        let rate = s.sequence_rate();
+        let clips = placed(&s);
+        assert_eq!(clips.len(), if params.get("fromItems").is_some() { 2 } else { 1 }, "{params}");
+        let mut at = Tick::ZERO;
+        for ((start, source_in, duration), (first, length)) in clips.into_iter().zip(&marked) {
+            assert_eq!((start, source_in), (at, *first), "{params}");
+            assert_eq!(duration, rate.snap_nearest(*length), "{params}");
+            assert!(duration < whole, "{params}");
+            at = start + duration;
+        }
+    }
+
+    // a nested sequence goes in from its own In mark to its Out mark
+    let nested = s.state.active_sequence.unwrap();
+    let rate = s.sequence_rate();
+    let (first, last) = (rate.tick_of(6), rate.tick_of(17));
+    s.execute("project.setMarks", json!({"item": nested.0, "in": first.0, "out": last.0})).unwrap();
+    s.execute("file.newSequence", json!({"fromItem": nested.0})).unwrap();
+    assert_ne!(s.state.active_sequence, Some(nested));
+    let length = s.sequence_rate().snap_nearest(last + rate.frame_duration() - first);
+    assert_eq!(placed(&s), [(Tick::ZERO, first, length)]);
+}
+
+/// A still lasts Still Image Default Duration in a new sequence, whether it is the first clip or a later one, also
+/// where that is shorter than a frame at the still's own rate.
+#[test]
+fn a_still_is_as_long_first_in_a_new_sequence_as_after_another_clip() {
+    let (mut s, items) = three();
+    let (movie, still) = (items[0], items[1]);
+    let media = std::sync::Arc::make_mut(&mut s.project).item_mut(still).unwrap().as_media_mut().unwrap();
+    media.info.kind = filmcraft_media::MediaKind::Still;
+    media.info.audio_streams.clear();
+    media.info.video.as_mut().unwrap().frame_rate = FrameRate::new(25, 1);
+    s.prefs.timeline.still_image_unit = "frames".into();
+    s.prefs.timeline.still_image_duration = 1.0;
+    for list in [vec![still.0], vec![movie.0, still.0]] {
+        s.execute("file.newSequence", json!({"fromItems": list, "fps": 50})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let clip = q.video_tracks[0].items.last().unwrap();
+        assert_eq!(clip.item, still);
+        assert_eq!(clip.duration, FrameRate::new(50, 1).frame_duration(), "{list:?}: one frame of the sequence");
+    }
 }
 
 /// New Sequence From Clip on a subclip makes the sequence its movie makes: a subclip has no picture
