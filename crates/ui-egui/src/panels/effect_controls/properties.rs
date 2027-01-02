@@ -4,6 +4,7 @@ use craft::behavior::{EditEvent, IconId};
 use craft::timeline::ui::KeyframeNavigator;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, InspectorLabelColumn, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::panels::Inspector;
@@ -28,6 +29,68 @@ fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> boo
     }
 }
 
+enum TransformAction<'a> {
+    Reset,
+    Keyframe { param: &'a str, remove: bool },
+}
+
+/// Resolve each clip's own effect slot and key state before issuing the command. The diamond
+/// toggles, so only clips that need the action shown on the primary should receive it.
+fn edit_transform(app: &mut FilmcraftApp, clip: ClipId, with: &[u64], effect: &str, action: TransformAction<'_>) {
+    let Some(def) = filmcraft_project::find_effect(effect) else { return };
+    if !def.intrinsic || def.kind != filmcraft_project::EffectKind::Video {
+        return;
+    }
+    if let TransformAction::Keyframe { param, .. } = action
+        && !def.param(param).is_some_and(|p| p.animatable)
+    {
+        return;
+    }
+    let label = match action {
+        TransformAction::Reset => "Reset Effect",
+        TransformAction::Keyframe { remove: true, .. } => "Delete Keyframe",
+        TransformAction::Keyframe { remove: false, .. } => "Add Keyframe",
+    };
+    let ph = app.session.playhead();
+    let rate = app.session.sequence_rate();
+    let result = app.session.edit_batch(label, |session| {
+        for id in std::iter::once(clip).chain(with.iter().copied().map(ClipId)) {
+            let Some(seq) = session.active_sequence() else { continue };
+            let Some((track, item)) = seq.find_item(id) else { continue };
+            if seq.track(track).is_none_or(|t| t.locked || t.kind != TrackKind::Video) {
+                continue;
+            }
+            match action {
+                TransformAction::Reset => {
+                    if let Some(index) = item.effects.iter().position(|e| e.effect == effect) {
+                        session.execute("effects.reset", json!({"clip": id.0, "index": index}))?;
+                    }
+                }
+                TransformAction::Keyframe { param, remove } => {
+                    if let Some(instance) = item.effect(effect) {
+                        let Some(p) = instance.param(param) else { continue };
+                        let time = effect_time_now(item, ph, rate);
+                        if p.keyframes.iter().any(|k| k.time == time) != remove {
+                            continue;
+                        }
+                    } else if remove {
+                        continue;
+                    } else {
+                        // Like the single-clip diamond, Add restores a missing intrinsic. Resolve
+                        // the slot by name on this clip after applying it, in the same undo step.
+                        session.execute("effects.apply", json!({"clips": [id.0], "effect": effect}))?;
+                    }
+                    session.execute("effects.addKeyframe", json!({"clip": id.0, "effect": effect, "param": param}))?;
+                }
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        app.ui.status = error.to_string();
+    }
+}
+
 fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, prop: Prop<'_>) {
     let Prop { effect, param, label, .. } = prop;
     let p = it.effect(effect).and_then(|e| e.param(param));
@@ -48,7 +111,9 @@ fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     {
         command(app, "playhead.set", json!({"time": timeline_time_of(it, key).0}));
     }
-    if out.toggle {
+    if out.toggle && !prop.with.is_empty() {
+        edit_transform(app, clip, prop.with, effect, TransformAction::Keyframe { param, remove: at_key });
+    } else if out.toggle {
         if it.effect(effect).is_none() && !command(app, "effects.apply", json!({"clips": [clip.0], "effect": effect})) {
             return;
         }
@@ -198,9 +263,9 @@ fn section(
     app: &mut FilmcraftApp,
     ui: &mut egui::Ui,
     name: &str,
-    clip: ClipId,
-    it: &TrackItem,
+    (clip, it): (ClipId, &TrackItem),
     reset_effect: &str,
+    with: &[u64],
     mut body: impl FnMut(&mut FilmcraftApp, &mut egui::Ui),
 ) {
     let key = format!("props:{name}");
@@ -213,7 +278,8 @@ fn section(
         .open(Bind::bound(&mut open))
         .controls(|ui, _| {
             if index.is_some() {
-                reset = clicked(&IconButton::new(IconId::new("reset")).label(tl!("Reset")).show(ui));
+                let button = IconButton::new(IconId::new("reset")).label(tl!("Reset")).automation_key(format!("properties.{reset_effect}.reset"));
+                reset = clicked(&button.show(ui));
             }
         })
         // The rows stand under the title, past the disclosure, as production indented a section's content, and well
@@ -226,7 +292,9 @@ fn section(
     } else if !app.ui.collapsed_fx.contains(&key) {
         app.ui.collapsed_fx.push(key);
     }
-    if reset && let Some(index) = index {
+    if reset && !with.is_empty() {
+        edit_transform(app, clip, with, reset_effect, TransformAction::Reset);
+    } else if reset && let Some(index) = index {
         command(app, "effects.reset", json!({"clip": clip.0, "index": index}));
     }
 }
@@ -264,7 +332,13 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                     |ui| {
                         FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| {
                             if kind == TrackKind::Video {
-                                section(app, ui, "Transform", clip, &it, "motion", |app, ui| {
+                                section(app, ui, "Transform", (clip, &it), "motion", &with, |app, ui| {
+                                    if !with.is_empty() {
+                                        Text::new(tl!(
+                                            "Reset, value edits, and keyframe diamonds use the video selection. Previous and Next use the displayed clip."
+                                        ))
+                                        .show(ui);
+                                    }
                                     for (label, param, unit, step, range, decimals) in [
                                         (tl!("Position"), "position", "", 1.0, (-100_000.0, 100_000.0), 0),
                                         (tl!("Anchor point"), "anchor", "", 1.0, (-100_000.0, 100_000.0), 0),
@@ -285,7 +359,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                     };
                                     row(app, ui, clip, &it, mt, opacity, true);
                                 });
-                                section(app, ui, "Crop", clip, &it, "crop", |app, ui| {
+                                section(app, ui, "Crop", (clip, &it), "crop", &[], |app, ui| {
                                     for (label, param) in [(tl!("Left"), "left"), (tl!("Top"), "top"), (tl!("Right"), "right"), (tl!("Bottom"), "bottom")] {
                                         row(
                                             app,
@@ -301,7 +375,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                             }
                             if let Some((ac, audio, _)) = clips.iter().find(|c| c.2 == TrackKind::Audio) {
                                 let amt = effect_time_now(audio, ph, rate);
-                                section(app, ui, "Audio", *ac, audio, "volume", |app, ui| {
+                                section(app, ui, "Audio", (*ac, audio), "volume", &[], |app, ui| {
                                     let level = Prop {
                                         effect: "volume",
                                         param: "level",

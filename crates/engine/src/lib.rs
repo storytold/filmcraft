@@ -695,6 +695,8 @@ pub struct Session {
     pub prefs_path: Option<std::path::PathBuf>,
     /// Auto-save ring + crash-recovery journal (native frontends start it; None = off).
     pub persistence: Option<autosave::Persistence>,
+    /// An atomic edit batch must finish before the worker can see its project.
+    defer_persistence: bool,
     /// Folders the snapshots taken before a project was replaced went to, newest last: the only places
     /// besides the current project's own where `file.listAutoSaves` lists another project's versions.
     pub(crate) snapshot_dirs: Vec<std::path::PathBuf>,
@@ -898,6 +900,7 @@ impl Session {
             prefs: Default::default(),
             prefs_path: None,
             persistence: None,
+            defer_persistence: false,
             snapshot_dirs: Vec::new(),
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
             previews: Arc::new(previews::PreviewStore::temp()),
@@ -1001,6 +1004,9 @@ impl Session {
     /// Tell the worker about the current project state if it changed (cheap: an `Arc` clone and a
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
+        if self.defer_persistence {
+            return;
+        }
         let dirty = self.is_dirty();
         let Some(p) = self.persistence.as_mut() else { return };
         let cur = autosave::Sent { revision: self.revision, saved_revision: self.saved_revision, path: self.path.clone() };
@@ -1439,6 +1445,21 @@ impl Session {
         }
     }
 
+    /// Run a batch of undoable edits as one step, retaining only the first undo snapshot.
+    /// An error or panic rolls the batch back as in [`Session::edit_group`]. Automatic recovery
+    /// sees the result after the outer batch finishes. Keep explicit saves, undo and revert
+    /// outside the callback.
+    pub fn edit_batch<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+        // The first merged edit must record its own snapshot even if it continues a drag.
+        self.history.merge_key = None;
+        let outer = std::mem::replace(&mut self.defer_persistence, true);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.edit_group(label, |s| s.one_undo_step(label, f))));
+        self.defer_persistence = outer;
+        // A worker may already be due to write. Send only the finished or restored project.
+        self.sync_persistence();
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
     /// Run any number of undoable edits as one undo step labelled `label`, for work that can make
     /// thousands of them (an import). Unlike [`Session::edit_group`] it keeps one copy of the
     /// project, not one per edit, and takes nothing back when part of `f` fails. `f` must not undo
@@ -1490,6 +1511,7 @@ impl Session {
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
+        self.previews.live.publish_project(self.project.clone());
         self.bump();
     }
 
@@ -1888,6 +1910,51 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
 
 /// Subclips of subclips followed before giving up (real projects nest one or two deep).
 const MAX_SUBCLIP_CHAIN: usize = 16;
+
+#[test]
+fn edit_batch_keeps_one_snapshot_even_before_the_batch_finishes() {
+    let mut session = Session::default();
+    let original = session.project.name.clone();
+    let undo = session.history.undo.len();
+    let rename = |s: &mut Session| -> Result<()> {
+        for i in 0..8 {
+            s.edit("Rename", |project, _| {
+                project.name = format!("Edit {i}");
+                Ok(())
+            })?;
+            assert_eq!(s.history.undo.len(), undo + 1);
+        }
+        Ok(())
+    };
+    session.edit_batch("Batch", rename).expect("batch");
+    assert_eq!(session.project.name, "Edit 7");
+    assert_eq!(session.undo().as_deref(), Some("Batch"));
+    assert_eq!(session.project.name, original);
+
+    let failed: Result<()> = session.edit_batch("Failed", |s| {
+        rename(s)?;
+        Err(EngineError::Other("failed edit".into()))
+    });
+    assert!(failed.is_err());
+    assert_eq!(session.project.name, original);
+    assert_eq!(session.history.undo.len(), undo);
+    assert!(session.history.can_redo());
+
+    let limit = session.history.limit;
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.edit_batch("Interrupted", |s| -> Result<()> {
+            rename(s)?;
+            panic!("interrupted edit");
+        })
+    }));
+    assert!(panic.is_err());
+    assert_eq!(session.history.limit, limit);
+    assert_eq!(session.history.one_step_from, None);
+    assert_eq!(session.history.undo.len(), undo);
+    assert_eq!(session.project.name, original);
+    assert_eq!(session.redo().as_deref(), Some("Batch"));
+    assert_eq!(session.project.name, "Edit 7");
+}
 
 #[cfg(test)]
 mod aaf_omf_tests;

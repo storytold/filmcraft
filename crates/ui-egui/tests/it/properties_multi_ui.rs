@@ -5,6 +5,7 @@
 use std::sync::mpsc::{Sender, channel};
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::Session;
 use filmcraft_project::{ClipId, ParamValue};
 use filmcraft_ui_egui::FilmcraftApp;
@@ -78,8 +79,7 @@ impl Driver {
     }
 }
 
-#[test]
-fn a_position_drag_in_properties_moves_every_selected_clip() {
+fn selected_demo() -> (Driver, Vec<u64>) {
     let mut session = Session::default();
     session.execute("file.openDemoProject", json!({})).expect("demo project");
     let (tx, rx) = channel();
@@ -101,6 +101,12 @@ fn a_position_drag_in_properties_moves_every_selected_clip() {
     d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": clips}}));
     d.ok("ui.panel.show", json!({"panel": "Properties"}));
     d.frames(4);
+    (d, clips)
+}
+
+#[test]
+fn a_position_drag_in_properties_moves_every_selected_clip() {
+    let (mut d, clips) = selected_demo();
     let before = d.positions(&clips);
     let undo = d.harness.state().session.history.undo.len();
     // Position X: the first value in the Position row
@@ -117,4 +123,100 @@ fn a_position_drag_in_properties_moves_every_selected_clip() {
     assert_eq!(d.harness.state().session.history.undo.len(), undo + 1, "the drag is one undo step");
     d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
     assert_eq!(d.positions(&clips), before, "one undo puts every clip back");
+}
+
+#[test]
+fn transform_diamond_matches_the_shown_action_on_each_clips_own_frame() {
+    let (mut d, clips) = selected_demo();
+    let diamond = "properties.motion.position.addKeyframe";
+    let keyed = |d: &Driver| {
+        let s = &d.harness.state().session;
+        let seq = s.active_sequence().expect("sequence");
+        clips
+            .iter()
+            .map(|id| {
+                let item = seq.find_item(ClipId(*id)).expect("clip").1;
+                let time = item.effect_time_at(item.playhead_edit_time(s.playhead(), s.sequence_rate()));
+                let p = item.effect("motion").unwrap().param("position").unwrap();
+                p.keyframes.iter().any(|k| k.time == time)
+            })
+            .collect::<Vec<_>>()
+    };
+    // Remove must leave the unkeyed companions alone, even after undo restores the primary key.
+    let primary = json!({"clip": clips[0], "effect": "motion", "param": "position"});
+    d.ok("engine.execute", json!({"command": "effects.addKeyframe", "params": primary}));
+    let only_primary = keyed(&d);
+    assert!(only_primary[0] && !only_primary[1..].iter().any(|k| *k));
+    d.ok("ui.click", json!({"id": diamond}));
+    assert!(keyed(&d).iter().all(|k| !*k));
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(keyed(&d), only_primary);
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+
+    // The primary has no key but the second clip already does. Adding must keep that key.
+    let params = json!({"clip": clips[1], "effect": "motion", "param": "position"});
+    d.ok("engine.execute", json!({"command": "effects.addKeyframe", "params": params}));
+    let mixed = keyed(&d);
+    assert!(!mixed[0] && mixed[1]);
+    d.ok("ui.click", json!({"id": diamond}));
+    assert!(keyed(&d).iter().all(|k| *k));
+    d.ok("ui.click", json!({"id": diamond}));
+    assert!(keyed(&d).iter().all(|k| !*k));
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert!(keyed(&d).iter().all(|k| *k));
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(keyed(&d), mixed);
+}
+
+#[test]
+fn adding_motion_keys_restores_missing_effects_and_undo_removes_them_together() {
+    let (mut d, clips) = selected_demo();
+    // Simulate a project missing Motion on the displayed clip and a companion.
+    let session = &mut d.harness.state_mut().session;
+    session
+        .edit_sequence("Missing Motion", |seq, _, _| {
+            for &id in &clips[..2] {
+                let item = seq.find_item_mut(ClipId(id)).expect("clip").1;
+                item.effects.retain(|e| e.effect != "motion");
+            }
+            Ok(())
+        })
+        .expect("fixture");
+    let undo = session.history.undo.len();
+    d.frames(4);
+    d.ok("ui.click", json!({"id": "properties.motion.position.addKeyframe"}));
+    let s = &d.harness.state().session;
+    let seq = s.active_sequence().expect("sequence");
+    for &id in &clips {
+        let item = seq.find_item(ClipId(id)).expect("clip").1;
+        let time = item.effect_time_at(item.playhead_edit_time(s.playhead(), s.sequence_rate()));
+        let p = item.effect("motion").expect("Motion applied").param("position").expect("Position");
+        assert!(p.keyframes.iter().any(|k| k.time == time), "clip {id} has its own Position key");
+    }
+    assert_eq!(s.history.undo.len(), undo + 1);
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    let seq = d.harness.state().session.active_sequence().expect("sequence");
+    for &id in &clips[..2] {
+        assert!(seq.find_item(ClipId(id)).expect("clip").1.effect("motion").is_none());
+    }
+}
+
+#[test]
+fn transform_reset_restores_the_selection_in_one_step() {
+    let (mut d, clips) = selected_demo();
+    let scope = "Reset, value edits, and keyframe diamonds use the video selection. Previous and Next use the displayed clip.";
+    assert!(d.harness.get_by_label(scope).rect().is_positive());
+    let before = d.positions(&clips);
+    for &clip in &clips {
+        let params = json!({"clip": clip, "effect": "motion", "param": "position", "value": [42.0, 73.0]});
+        d.ok("engine.execute", json!({"command": "effects.setParam", "params": params}));
+    }
+    let changed = d.positions(&clips);
+    assert_ne!(changed, before);
+    d.ok("ui.click", json!({"id": "properties.motion.reset"}));
+    assert_eq!(d.positions(&clips), before);
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(d.positions(&clips), changed);
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clips[0]]}}));
+    assert!(d.harness.query_by_label(scope).is_none());
 }
