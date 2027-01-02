@@ -33,6 +33,7 @@ struct U {
 @group(0) @binding(4) var backdrop: texture_2d<f32>;
 // The alpha plane of a Y'CbCr source (ProRes 4444, ...); a dummy texture when `u.p3.y` is 0.
 @group(0) @binding(5) var tex3: texture_2d<f32>;
+@group(0) @binding(6) var lin_sampler: sampler;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -193,6 +194,20 @@ fn managed(rgb: vec3<f32>) -> vec3<f32> {
     return c;
 }
 
+// Convert Y'CbCr code units and straight alpha to linear premultiplied RGBA.
+fn ycbcr_linear(yc: f32, cb: f32, cr: f32, a: f32) -> vec4<f32> {
+    let y = (yc - u.p1.x) / u.p1.y;
+    let b = (cb - u.p1.z) / u.p1.w;
+    let r = (cr - u.p1.z) / u.p1.w;
+    let kr = u.p2.x; let kb = u.p2.y; let kg = 1.0 - kr - kb;
+    let R = y + 2.0 * (1.0 - kr) * r;
+    let B = y + 2.0 * (1.0 - kb) * b;
+    let G = (y - kr * R - kb * B) / kg;
+    var lin = to_linear(vec3(R, G, B));
+    if u.q0.x > 0.5 { lin = managed(vec3(R, G, B)); }
+    return vec4(lin * a, a);
+}
+
 // One linear premultiplied sample at source position p.
 fn sample(p: vec2<f32>) -> vec4<f32> {
     let kind = u32(u.p0.y);
@@ -213,21 +228,38 @@ fn sample(p: vec2<f32>) -> vec4<f32> {
     if kind == 2u {
         cr = load4(tex2, cp).r * cs;
     }
-    let y = (yc - u.p1.x) / u.p1.y;
-    let b = (cb - u.p1.z) / u.p1.w;
-    let r = (cr - u.p1.z) / u.p1.w;
-    let kr = u.p2.x; let kb = u.p2.y; let kg = 1.0 - kr - kb;
-    let R = y + 2.0 * (1.0 - kr) * r;
-    let B = y + 2.0 * (1.0 - kb) * b;
-    let G = (y - kr * R - kb * B) / kg;
     // straight alpha from the alpha plane (full resolution, like luma), premultiplied here
     var a = 1.0;
     if u.p3.y > 0.0 {
         a = clamp(load4(tex3, p).r * u.p3.y, 0.0, 1.0);
     }
-    var lin = to_linear(vec3(R, G, B));
-    if u.q0.x > 0.5 { lin = managed(vec3(R, G, B)); }
-    return vec4(lin * a, a);
+    return ycbcr_linear(yc, cb, cr, a);
+}
+
+// One linear premultiplied sample using hardware bilinear texture filtering.
+fn sample_fast(p: vec2<f32>, inv_src: vec2<f32>) -> vec4<f32> {
+    let uv = p * inv_src;
+    let kind = u32(u.p0.y);
+    if kind == 0u {
+        let c = textureSampleLevel(tex0, lin_sampler, uv, 0.0);
+        return vec4(c.rgb * c.a, c.a);
+    }
+    if kind == 1u {
+        return textureSampleLevel(tex0, lin_sampler, uv, 0.0);
+    }
+    let cs = u.p2.z;
+    let yc = textureSampleLevel(tex0, lin_sampler, uv, 0.0).r * cs;
+    let chroma = textureSampleLevel(tex1, lin_sampler, uv, 0.0);
+    let cb = chroma.r * cs;
+    var cr = chroma.g * cs;
+    if kind == 2u {
+        cr = textureSampleLevel(tex2, lin_sampler, uv, 0.0).r * cs;
+    }
+    var a = 1.0;
+    if u.p3.y > 0.0 {
+        a = clamp(textureSampleLevel(tex3, lin_sampler, uv, 0.0).r * u.p3.y, 0.0, 1.0);
+    }
+    return ycbcr_linear(yc, cb, cr, a);
 }
 
 // The layer's premultiplied linear colour at this pixel, opacity applied.
@@ -279,6 +311,29 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let c = layer_color(in.sp);
     if u32(u.p3.x) == 1u {
         // Dissolve: keep the pixel with probability alpha, then draw it opaque.
+        let sa = c.a;
+        if hash2(u32(in.pos.x), u32(in.pos.y)) >= sa {
+            discard;
+        }
+        return vec4(c.rgb / sa, 1.0);
+    }
+    return c;
+}
+
+@fragment
+fn fs_fast(in: VOut) -> @location(0) vec4<f32> {
+    let n = max(u32(u.p0.z), 1u);
+    let fp = u.p2.w;
+    let inv_src = vec2(1.0) / u.src.xy;
+    var acc = vec4(0.0);
+    for (var j = 0u; j < n; j++) {
+        for (var i = 0u; i < n; i++) {
+            let off = (vec2(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
+            acc += sample_fast(in.sp + off * fp, inv_src);
+        }
+    }
+    let c = acc / f32(n * n) * u.p0.x;
+    if u32(u.p3.x) == 1u {
         let sa = c.a;
         if hash2(u32(in.pos.x), u32(in.pos.y)) >= sa {
             discard;
