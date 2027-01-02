@@ -823,6 +823,12 @@ fn build_effects() -> Vec<EffectDef> {
                 b("sharp", "Sharp Colors", false),
             ],
         ),
+        video(
+            "compression_artifacts",
+            "Compression Artifacts",
+            STYLIZE,
+            vec![fs("block_size", "Block Size", 8.0, (8.0, 32.0), (8.0, 16.0), "px", 0), f("strength", "Strength", 50.0, 0.0, 100.0, "%")],
+        ),
         video("find_edges", "Find Edges", STYLIZE, vec![b("invert", "Invert", false), f("blend", "Blend With Original", 0.0, 0.0, 100.0, "%")]),
         video(
             "emboss",

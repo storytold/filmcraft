@@ -65,10 +65,20 @@ fn effects_list_reports_folders_and_badges() {
     assert_eq!(find("crop")["category"], json!(["Legacy", "Video Effects"]));
     assert_eq!(find("luma_key")["badges"], json!({"accelerated": true, "float32": true, "yuv": true}));
     assert_eq!(find("lens_flare")["folder"], "Lights & Glows");
+    let arr = arr.iter().filter(|e| e["id"] != "compression_artifacts").collect::<Vec<_>>();
     let n =
         arr.iter().filter(|e| e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != Value::Null).count();
     assert_eq!(find("fill")["folder"], "Generate");
     assert_eq!(n, 94, "the 93 existing Video Effects plus Fill");
+}
+
+#[test]
+fn compression_artifacts_is_listed_as_a_stylize_effect() {
+    let mut s = demo();
+    let list = s.execute("effects.list", json!({})).unwrap();
+    let effect = list.as_array().unwrap().iter().find(|e| e["id"] == "compression_artifacts").expect("listed effect");
+    assert_eq!(effect["folder"], "Stylize");
+    assert_eq!(effect["category"], json!(["Video Effects", "Stylize"]));
 }
 
 #[test]
