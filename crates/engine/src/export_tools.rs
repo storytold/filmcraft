@@ -204,7 +204,12 @@ pub fn settings_from_params(s: &Session, p: &Value, cmd: &str) -> Result<(Option
         Some(name) => Some(s.export_presets.find(name).ok_or_else(|| bad(cmd, format!("no export preset named `{name}` (see export.presets.list)")))?),
         None => None,
     };
-    let mut settings = preset.as_ref().map(|x| x.settings.clone()).unwrap_or_default();
+    let settings = settings_for_preset(preset.as_ref(), p, cmd)?;
+    Ok((preset, settings))
+}
+
+fn settings_for_preset(preset: Option<&ExportPreset>, p: &Value, cmd: &str) -> Result<ExportSettings> {
+    let mut settings = preset.map(|x| x.settings.clone()).unwrap_or_default();
     if preset.is_none()
         && let Some(f) = str_p(p, "format")
     {
@@ -213,7 +218,7 @@ pub fn settings_from_params(s: &Session, p: &Value, cmd: &str) -> Result<(Option
     apply_nested_settings(&mut settings, p, cmd)?;
     apply_flat_overrides(&mut settings, p, cmd)?;
     settings.validate().map_err(|e| bad(cmd, e.to_string()))?;
-    Ok((preset, settings))
+    Ok(settings)
 }
 
 fn apply_nested_settings(settings: &mut ExportSettings, params: &Value, cmd: &str) -> Result<()> {
@@ -612,6 +617,33 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
 fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> String {
     let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
     format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0))
+}
+
+/// The caption file an explicit output path identifies for cleanup without access to the export session.
+pub fn requested_sidecar(params: &Value) -> Option<PathBuf> {
+    let path = expand_home(str_p(params, "path")?);
+    if path.is_empty() || is_folder(&path) {
+        return None;
+    }
+    // Without the session the preset is unknown. Only trust a preset request when
+    // the explicit overrides fix the format, container and caption type.
+    if str_p(params, "preset").is_some() {
+        let nested = &params["settings"];
+        if (str_p(params, "format").is_none() && str_p(nested, "format").is_none())
+            || str_p(nested, "multiplexer").is_none()
+            || (str_p(params, "captionSidecar").is_none() && str_p(nested, "captionSidecar").is_none())
+        {
+            return None;
+        }
+    }
+    let settings = settings_for_preset(None, params, "file.exportMedia").ok()?;
+    let kind = settings.caption_sidecar.as_deref()?;
+    // The caption reader accepts more file types than cancellation may remove.
+    if !matches!(kind.to_ascii_lowercase().as_str(), "srt" | "vtt" | "webvtt" | "scc" | "mcc" | "stl" | "ttml" | "dfxp") {
+        return None;
+    }
+    let format = filmcraft_captions::Format::from_name(kind)?;
+    Some(sidecar_path(&with_extension(&path, &settings), kind, format).into())
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id

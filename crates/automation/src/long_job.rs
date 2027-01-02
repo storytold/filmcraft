@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use filmcraft_engine::export_tools::requested_sidecar;
 use rmcp::RoleServer;
 use rmcp::model::{CallToolResult, ContentBlock as Content, ProgressNotificationParam, ProgressToken};
 use rmcp::service::{Peer, RequestContext};
@@ -61,6 +62,8 @@ impl FilmcraftMcp {
             Ok(on) => on,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
         };
+        let from_app = matches!(&on, crate::server::On::App(_));
+        let requested = if from_app { requested_sidecar(&params) } else { None };
         let start = match self.run_on(&on, id, params).await {
             Ok(v) => v,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
@@ -68,7 +71,11 @@ impl FilmcraftMcp {
         let Some(job) = start.get("job").and_then(Value::as_u64) else {
             return CallToolResult::error(vec![Content::text(format!("{id} started no job: {start}"))]);
         };
-        let out = partial_output(&start);
+        let mut out = partial_output(&start);
+        // A bridge reply alone cannot authorize a second local deletion.
+        if from_app && out.sidecar.as_deref().map(Path::new) != requested.as_deref() {
+            out.sidecar = None;
+        }
         let mut rep = Reporter { peer: context.peer.clone(), token: context.meta.get_progress_token(), last: 0.0 };
         loop {
             let state = self.job_state(&on, job).await;
@@ -124,15 +131,19 @@ pub struct Output {
     /// An image sequence's stills, `<stem><index>.<ext>`: the digits the index is padded to and the
     /// last index written (from 0). `None` for a single file, or a sequence that writes no stills.
     pub stills: Option<(usize, u64)>,
+    /// The caption sidecar the export was asked to write, as the start's reply names it. A cancel removes only this
+    /// file: a `.srt` or `.vtt` that merely shares the stem is not the export's.
+    pub sidecar: Option<String>,
 }
 
 /// What a started `file.exportMedia` writes, from its result: for an image sequence the name in
 /// `basePath`, numbered like its last still (`lastPath`), else the file in `path`.
 fn partial_output(start: &Value) -> Output {
     let text = |key: &str| start.get(key).and_then(Value::as_str);
+    let sidecar = start.get("captionSidecar").and_then(|c| c.get("path")).and_then(Value::as_str).map(str::to_string);
     match (text("basePath"), text("lastPath")) {
-        (Some(base), Some(last)) => Output { path: base.to_string(), stills: still_numbering(base, last) },
-        _ => Output { path: text("path").unwrap_or_default().to_string(), stills: None },
+        (Some(base), Some(last)) => Output { path: base.to_string(), stills: still_numbering(base, last), sidecar },
+        _ => Output { path: text("path").unwrap_or_default().to_string(), stills: None, sidecar },
     }
 }
 
@@ -150,13 +161,8 @@ fn still_numbering(base: &str, last: &str) -> Option<(usize, u64)> {
     Some((digits.len(), digits.parse().ok()?))
 }
 
-/// Delete what an interrupted export wrote, and nothing else: the output file itself (a movie or
-/// an audio file; an image sequence numbers every still, so a file under its base name is not
-/// its own), the stills of an image sequence (only the names it numbers them with: the same
-/// digits, from 0 to the last index) and the caption sidecar (`<stem>.srt` / `<stem>.vtt`), each
-/// only if it was written since `since`. Other files that merely share the name's stem
-/// (`<stem>.aep`, `<stem>2.psd`, `<stem>1.mp4` beside a movie, the stills of an export to
-/// `<stem>1.png`, ...) are never touched, even when they were saved during the export.
+/// Remove recent output files after cancellation. For an image sequence, match only its numbered stills.
+/// For captions, match only the reported sidecar path. A shared file stem does not identify a sidecar.
 pub fn remove_partial(out: &Output, since: SystemTime) {
     let Some(dir) = Path::new(&out.path).parent() else { return };
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
@@ -182,9 +188,17 @@ fn is_export_output(name: &str, out: &Output) -> bool {
     if name == file {
         return out.stills.is_none() && !is_sequence_extension(ext);
     }
+    if let Some(sidecar) = out.sidecar.as_deref().map(Path::new)
+        && sidecar.parent() == p.parent()
+        && sidecar.file_stem() == p.file_stem()
+        && sidecar.file_name() == Some(OsStr::new(name))
+    {
+        return true;
+    }
     let Some(rest) = name.strip_prefix(stem) else { return false };
-    if let Some(sidecar) = rest.strip_prefix('.') {
-        return sidecar.eq_ignore_ascii_case("srt") || sidecar.eq_ignore_ascii_case("vtt");
+    if rest.starts_with('.') {
+        // another caption file, or any file that shares the stem: not written by this export
+        return false;
     }
     // a still: an index it wrote, with exactly its digits, then the output's own extension (an
     // export to `a1.jpeg` writes `a1000.jpeg`, which is not a still of a short export to `a.jpeg`)
@@ -204,10 +218,48 @@ fn is_sequence_extension(ext: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// The output of an export to `name` in `dir`.
     fn output(dir: &Path, name: &str, stills: Option<(usize, u64)>) -> Output {
-        Output { path: dir.join(name).to_string_lossy().to_string(), stills }
+        Output { path: dir.join(name).to_string_lossy().to_string(), stills, sidecar: None }
+    }
+
+    #[test]
+    fn caption_paths_follow_the_requested_output() {
+        let request = json!({"path": "renders/clip.mov", "settings": {"multiplexer": "mov", "captionSidecar": "webvtt"}});
+        let sidecar = requested_sidecar(&request).unwrap();
+        assert_eq!(sidecar, Path::new("renders/clip.vtt"));
+        let mut out = partial_output(&json!({"path": "renders/clip.mov", "captionSidecar": {"path": sidecar}}));
+        assert!(is_export_output("clip.vtt", &out));
+        out.path = "previews/clip.mov".into();
+        assert!(!is_export_output("clip.vtt", &out));
+        assert_eq!(requested_sidecar(&json!({"path": "renders/clip.mov"})), None);
+        let home = json!({"path": "~/clip.mp4", "captionSidecar": "srt"});
+        assert_eq!(requested_sidecar(&home), Some(PathBuf::from(filmcraft_engine::export_tools::expand_home("~/clip.srt"))));
+    }
+
+    #[test]
+    fn caption_paths_use_the_export_extension_and_overrides() {
+        let mut request = json!({"path": "renders/clip.final", "settings": {"captionSidecar": "webvtt"}});
+        assert_eq!(requested_sidecar(&request).as_deref(), Some(Path::new("renders/clip.final.vtt")));
+        request["format"] = json!("png");
+        request["captionSidecar"] = json!("srt");
+        assert_eq!(requested_sidecar(&request).as_deref(), Some(Path::new("renders/clip.srt")));
+        request["captionSidecar"] = json!("none");
+        assert_eq!(requested_sidecar(&request), None);
+        assert_eq!(requested_sidecar(&json!({"path": "renders/", "captionSidecar": "srt"})), None);
+        assert_eq!(requested_sidecar(&json!({"path": "clip.mov", "preset": "Review", "captionSidecar": "srt"})), None);
+        let mut preset = json!({"path": "clip.mp4", "preset": "Review", "format": "h264", "settings": {"multiplexer": "mp4"}, "captionSidecar": "srt"});
+        assert_eq!(requested_sidecar(&preset).as_deref(), Some(Path::new("clip.srt")));
+        preset["settings"] = json!({});
+        assert_eq!(requested_sidecar(&preset), None, "a preset may choose another container");
+        preset["settings"] = json!({"multiplexer": "mp4"});
+        preset["format"] = Value::Null;
+        assert_eq!(requested_sidecar(&preset), None, "a preset may choose another format");
+        preset["format"] = json!("h264");
+        preset["captionSidecar"] = Value::Null;
+        assert_eq!(requested_sidecar(&preset), None, "a preset may choose another caption type");
     }
 
     #[test]
@@ -216,15 +268,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let started = SystemTime::now();
-        let ours = ["trailer000.png", "trailer123.png", "trailer.srt", "trailer.vtt"];
+        let ours = ["trailer000.png", "trailer123.png", "trailer.srt"];
         // same stem, written during the export, but not the export's (a PNG sequence never writes
         // its unnumbered base name, nor a still past its last)
-        let theirs =
-            ["trailer.png", "trailer124.png", "trailer.aep", "trailer2.psd", "trailer.docx", "trailer000.jpg", "trailers.png", "trailer.png.bak", "other.png"];
+        let theirs = [
+            "trailer.vtt",
+            "trailer.png",
+            "trailer124.png",
+            "trailer.aep",
+            "trailer2.psd",
+            "trailer.docx",
+            "trailer000.jpg",
+            "trailers.png",
+            "trailer.png.bak",
+            "other.png",
+        ];
         for f in ours.iter().chain(theirs.iter()) {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
-        remove_partial(&output(&dir, "trailer.png", Some((3, 123))), started);
+        let mut out = output(&dir, "trailer.png", Some((3, 123)));
+        out.sidecar = Some(dir.join("trailer.srt").to_string_lossy().to_string());
+        remove_partial(&out, started);
         for f in ours {
             assert!(!dir.join(f).exists(), "{f} should be removed");
         }
@@ -241,8 +305,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let started = SystemTime::now();
         // a movie export writes one file: `clip1.mp4` and `clip002.mp4` are other exports
-        let ours = ["clip.mp4", "clip.srt"];
-        let theirs = ["clip1.mp4", "clip002.mp4", "clip2.mov"];
+        let ours = ["clip.mp4"];
+        // a caption file beside the movie that the export was not asked to write is not the export's
+        let theirs = ["clip1.mp4", "clip002.mp4", "clip2.mov", "clip.srt", "clip.vtt"];
         for f in ours.iter().chain(theirs.iter()) {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
@@ -296,7 +361,7 @@ mod tests {
             ("a121.png", "a.png", Some("a120.png"), false, "a still past the last"),
             ("a0001.png", "a.png", Some("a120.png"), false, "more digits than the sequence's"),
             ("a1000.jpeg", "a.jpeg", Some("a120.jpeg"), false, "the first still of an export to a1.jpeg"),
-            ("a.srt", "a.png", Some("a120.png"), true, "a sequence's caption sidecar"),
+            ("a.srt", "a.png", Some("a120.png"), false, "a caption file the export was not asked to write"),
             ("a.mp4", "a.mp4", None, true, "a movie"),
             ("a001.mp4", "a.mp4", None, false, "a numbered file beside a movie"),
             ("a000.jpg", "a.png", Some("a120.png"), false, "a still of another format"),
@@ -323,11 +388,16 @@ mod tests {
         s.execute("file.openDemoProject", json!({})).unwrap();
         let path = dir.join("a.png").to_string_lossy().to_string();
         let p = json!({"path": path, "format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "scale": 0.125, "wait": true});
-        let start = s.execute("file.exportMedia", p).unwrap();
+        let mut start = s.execute("file.exportMedia", p).unwrap();
+        // the reply of an export that was asked for a caption file names it
+        start["captionSidecar"] = json!({"path": dir.join("a.srt").to_string_lossy()});
         assert!(start["path"].as_str().is_some_and(|f| f.ends_with("a000.png")), "{start}");
         let mut ours: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         assert!(ours.len() >= 3, "{ours:?}");
-        ours.push("a.srt".into());
+        if !ours.iter().any(|f| f == "a.srt") {
+            ours.push("a.srt".into());
+        }
+
         // a still past the last one, and the first of an export to `a1.png`
         let next = format!("a{:03}.png", ours.len() - 1);
         let theirs = ["b000.png", "a2.png", "a.mp4", "a.png.bak", "a1000.png", next.as_str()];
