@@ -45,70 +45,72 @@ pub fn echo(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let start = fv(e, "start", cx).clamp(0.0, 1.0);
     let decay = fv(e, "decay", cx).max(0.0);
     let op = chv(e, "operator");
-    let mut layers: Vec<(Image, f32)> = vec![(img.clone(), start)];
-    for k in 1..=n {
-        if let Some(f) = env.frame(dt * k as f64, e) {
-            layers.push((f, start * decay.powi(k as i32)));
-        }
-    }
-    *img = combine_echoes(&layers, op);
+    *img = mix_echoes(img, op, n, |k| start * decay.powi(k as i32), |k| env.frame(dt * k as f64, e));
 }
 
-/// Combine echo layers (index 0 = the current frame) with an Echo Operator.
-pub(crate) fn combine_echoes(layers: &[(Image, f32)], op: u32) -> Image {
-    let (w, h) = (layers[0].0.w, layers[0].0.h);
-    let mut out = Image::new(w, h);
-    let wsum: f32 = layers.iter().map(|l| l.1).sum::<f32>().max(1e-6);
-    out.px.par_chunks_mut(4).enumerate().for_each(|(i, o)| {
-        let px = |l: &(Image, f32)| -> [f32; 4] {
-            if l.0.w != w || l.0.h != h {
-                return [0.0; 4];
-            }
-            let p = &l.0.px[i * 4..i * 4 + 4];
-            [p[0] * l.1, p[1] * l.1, p[2] * l.1, p[3] * l.1]
-        };
-        let mut acc = match op {
-            2 => [f32::INFINITY; 4],
-            3 => [1.0; 4],
-            _ => [0.0; 4],
-        };
+/// The current frame `now` and its echoes `1..=n` (`frame`) at their weights, combined with Echo
+/// Operator `op`. Each echo goes into the mix as soon as it is drawn: 30 layers of a 4K clip are
+/// 4 GB, and an export draws a frame per core at once.
+pub(crate) fn mix_echoes(now: &Image, op: u32, n: usize, weight: impl Fn(usize) -> f32, frame: impl Fn(usize) -> Option<Image>) -> Image {
+    const IN_BACK: u32 = 4;
+    const BLEND: u32 = 6;
+    let mut missing = vec![false; n + 1];
+    loop {
+        let wsum = (0..=n).filter(|&k| !missing[k]).map(&weight).sum::<f32>().max(1e-6);
+        let mut out = Image::new(now.w, now.h);
         match op {
-            4 => {
-                // composite in back: the current frame in front, older echoes behind
-                for l in layers.iter().rev() {
-                    over(&mut acc, px(l));
-                }
-            }
-            5 => {
-                // composite in front: echoes over the current frame
-                for l in layers {
-                    over(&mut acc, px(l));
-                }
-            }
-            _ => {
-                for l in layers {
-                    let p = px(l);
-                    for k in 0..4 {
-                        acc[k] = match op {
-                            1 => acc[k].max(p[k]),
-                            2 => acc[k].min(p[k]),
-                            3 => acc[k] * (1.0 - p[k].min(1.0)),
-                            6 => acc[k] + p[k] / wsum,
-                            _ => acc[k] + p[k],
-                        };
-                    }
-                }
-                if op == 3 {
-                    acc = acc.map(|v| 1.0 - v);
-                }
-            }
+            2 => out.px.fill(f32::INFINITY),
+            3 => out.px.fill(1.0),
+            _ => {}
         }
-        if op == 0 {
-            acc[3] = acc[3].min(1.0);
+        let mut lost = false;
+        for i in 0..=n {
+            // in back: the farthest echo first, the current frame in front of them all
+            let k = if op == IN_BACK { n - i } else { i };
+            if missing[k] {
+                continue;
+            }
+            let echo = if k == 0 { None } else { frame(k) };
+            if k > 0 && echo.is_none() {
+                (missing[k], lost) = (true, true);
+                continue;
+            }
+            add_echo(&mut out, echo.as_ref().unwrap_or(now), weight(k), op, wsum);
         }
-        o.copy_from_slice(&acc.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 }));
+        // Blend divides by the weights of the frames there are: mix again without the lost ones
+        if lost && op == BLEND {
+            continue;
+        }
+        out.px.par_chunks_mut(4).for_each(|p| {
+            match op {
+                0 => p[3] = p[3].min(1.0),
+                3 => p.iter_mut().for_each(|v| *v = 1.0 - *v),
+                _ => {}
+            }
+            p.iter_mut().for_each(|v| *v = if v.is_finite() { v.max(0.0) } else { 0.0 });
+        });
+        return out;
+    }
+}
+
+/// Add one layer to an echo mix; one of another size counts as transparent.
+fn add_echo(out: &mut Image, layer: &Image, weight: f32, op: u32, wsum: f32) {
+    let fits = layer.w == out.w && layer.h == out.h;
+    out.px.par_chunks_mut(4).enumerate().for_each(|(i, acc)| {
+        let p = if fits { [0, 1, 2, 3].map(|c| layer.px[i * 4 + c] * weight) } else { [0.0; 4] };
+        if matches!(op, 4 | 5) {
+            return over(acc, p);
+        }
+        for (a, p) in acc.iter_mut().zip(p) {
+            *a = match op {
+                1 => a.max(p),
+                2 => a.min(p),
+                3 => *a * (1.0 - p.min(1.0)),
+                6 => *a + p / wsum,
+                _ => *a + p,
+            };
+        }
     });
-    out
 }
 
 // ------------------------------------------------------------------ analysis helpers
