@@ -359,3 +359,25 @@ fn the_media_rows_count_a_drop_frame_source_drop_frame() {
     app.session.execute("playhead.set", json!({"time": rate.tick_of(2).0})).unwrap();
     assert_eq!(reads(&app, TcSource::Program, TcMode::Media), "00;01;00;02");
 }
+
+// #4324: the Program bar flags the frame a sequence marker starts on, and only that frame; a range
+// marker counts at its start. The flag's slot keeps its width, so the controls beside it stay put.
+#[test]
+fn the_program_bar_flags_the_frame_a_marker_starts_on() {
+    let mut d = Driver::with_source();
+    let rate = d.harness.state().session.sequence_rate();
+    d.exec("markers.add", json!({"target": "program", "time": rate.tick_of(30).0}));
+    d.exec("markers.add", json!({"target": "program", "time": rate.tick_of(60).0, "durationFrames": 24}));
+    let mut flagged = |f: i64| {
+        d.set_frame(f);
+        (d.has("program.markerFlag"), d.element_rect("program.resolution"))
+    };
+    let (before, beside) = flagged(29);
+    assert!(!before, "not the frame before");
+    let (on, beside_on) = flagged(30);
+    assert!(on, "the marker's frame");
+    assert_eq!(beside_on, beside, "the controls beside it do not move");
+    assert!(!flagged(31).0, "not the frame after");
+    assert!(flagged(60).0, "a range marker's first frame");
+    assert!(!flagged(70).0, "not inside its span");
+}
