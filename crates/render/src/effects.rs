@@ -979,7 +979,13 @@ pub(crate) fn directional_taps(img: &mut Image, dx: f32, dy: f32, steps: usize) 
     });
 }
 
+/// The median of the `2r + 1` square around every pixel, edges repeated, each channel on its own.
 pub(crate) fn median(img: &mut Image, r: isize) {
+    // Sorting costs the area of the square, sliding its side plus a start-up: they cross near 6.
+    if r <= 5 { median_by_sorting(img, r) } else { median_by_sliding(img, r) }
+}
+
+fn median_by_sorting(img: &mut Image, r: isize) {
     let src = img.clone();
     let w = img.w;
     img.px.par_chunks_mut(w * 4).enumerate().for_each_init(Vec::new, |buf: &mut Vec<f32>, (y, row)| {
@@ -997,6 +1003,113 @@ pub(crate) fn median(img: &mut Image, r: isize) {
             }
         }
     });
+}
+
+/// The square slides along the row: a step takes one column out and one in, so a pixel costs the
+/// side of the square and not its area. What slides is a count of ranks, so the result is one of
+/// the picture's own values, the one sorting the square would give.
+fn median_by_sliding(img: &mut Image, r: isize) {
+    let (w, h) = (img.w, img.h);
+    for k in 0..4 {
+        let (ranks, values) = channel_ranks(img, k);
+        let rank_at = |x: isize, y: isize| {
+            let (x, y) = (x.clamp(0, w as isize - 1) as usize, y.clamp(0, h as isize - 1) as usize);
+            ranks.get(y * w + x).copied().unwrap_or(0)
+        };
+        // One count per thread: it is as long as the picture has values.
+        let rows_each = h.div_ceil(rayon::current_num_threads().max(1));
+        img.px.par_chunks_mut(w * 4).enumerate().with_min_len(rows_each).for_each_init(
+            || RankCounts::new(values.len()),
+            |counts, (y, row)| {
+                let rows = y as isize - r..=y as isize + r;
+                rows.clone().for_each(|yy| (-r..=r).for_each(|xx| counts.add(rank_at(xx, yy))));
+                for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let x = x as isize;
+                    if x > 0 {
+                        for yy in rows.clone() {
+                            counts.remove(rank_at(x - 1 - r, yy));
+                            counts.add(rank_at(x + r, yy));
+                        }
+                    }
+                    if let (Some(out), Some(v)) = (px.get_mut(k), values.get(counts.middle())) {
+                        *out = *v;
+                    }
+                }
+                let last = w as isize - 1;
+                rows.for_each(|yy| (last - r..=last + r).for_each(|xx| counts.remove(rank_at(xx, yy))));
+            },
+        );
+    }
+}
+
+/// Channel `k` of every pixel as a position in the sorted list of the channel's different values.
+fn channel_ranks(img: &Image, k: usize) -> (Vec<u32>, Vec<f32>) {
+    let channel = || img.px.par_iter().skip(k).step_by(4).copied();
+    let mut values: Vec<f32> = channel().collect();
+    values.par_sort_unstable_by(f32::total_cmp);
+    values.dedup_by(|a, b| a.to_bits() == b.to_bits());
+    let ranks = channel().map(|v| values.partition_point(|u| u.total_cmp(&v).is_lt()) as u32).collect();
+    (ranks, values)
+}
+
+/// How often each rank is in the square, also summed over blocks of ranks. The block with the
+/// middle is remembered: from one pixel to the next it moves little.
+struct RankCounts {
+    each: Vec<u32>,
+    blocks: Vec<u32>,
+    total: u32,
+    block: usize,
+    /// How many are in the blocks before `block`.
+    below: u32,
+}
+
+impl RankCounts {
+    const BLOCK: usize = 256;
+
+    fn new(ranks: usize) -> Self {
+        Self { each: vec![0; ranks], blocks: vec![0; ranks.div_ceil(Self::BLOCK)], total: 0, block: 0, below: 0 }
+    }
+
+    fn change(&mut self, rank: u32, by: impl Fn(u32) -> u32) {
+        let rank = rank as usize;
+        let at = rank / Self::BLOCK;
+        if let (Some(n), Some(block)) = (self.each.get_mut(rank), self.blocks.get_mut(at)) {
+            (*n, *block, self.total) = (by(*n), by(*block), by(self.total));
+            if at < self.block {
+                self.below = by(self.below);
+            }
+        }
+    }
+
+    fn add(&mut self, rank: u32) {
+        self.change(rank, |n| n.saturating_add(1));
+    }
+
+    fn remove(&mut self, rank: u32) {
+        self.change(rank, |n| n.saturating_sub(1));
+    }
+
+    /// The rank with half of the square below it.
+    fn middle(&mut self) -> usize {
+        let half = self.total / 2;
+        let in_block = |at: usize| self.blocks.get(at).copied().unwrap_or(0);
+        while self.below > half && self.block > 0 {
+            self.block -= 1;
+            self.below = self.below.saturating_sub(in_block(self.block));
+        }
+        while self.below + in_block(self.block) <= half && self.block + 1 < self.blocks.len() {
+            self.below += in_block(self.block);
+            self.block += 1;
+        }
+        let start = self.block * Self::BLOCK;
+        let mut left = half.saturating_sub(self.below);
+        let within = self.each.iter().skip(start).position(|&n| {
+            let here = left < n;
+            left = left.saturating_sub(n);
+            here
+        });
+        start + within.unwrap_or(0)
+    }
 }
 
 pub(crate) fn mosaic(img: &mut Image, bx: usize, by: usize) {
@@ -1033,6 +1146,40 @@ mod tests {
 
     use super::*;
     use filmcraft_project::find_effect;
+
+    /// Median picks what sorting each square picks, also where the square is larger than the
+    /// picture and for values a sort orders in its own way.
+    #[test]
+    fn median_is_the_middle_of_each_sorted_square() {
+        let (w, h) = (23usize, 17usize);
+        let mut img = Image::new(w, h);
+        for (i, v) in img.px.iter_mut().enumerate() {
+            // Repeats, plain noise and a few values out of range.
+            let n = (i as u32).wrapping_mul(2_654_435_761) >> 20;
+            *v = match n % 9 {
+                0 => 0.5,
+                1 => -0.0,
+                2 => f32::INFINITY,
+                _ => n as f32 / 1024.0 - 1.0,
+            };
+        }
+        for r in [1isize, 3, 6, 30] {
+            let mut out = img.clone();
+            median(&mut out, r);
+            for y in 0..h {
+                for x in 0..w {
+                    for k in 0..4 {
+                        let mut square: Vec<f32> = (-r..=r)
+                            .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
+                            .map(|(dx, dy)| img.get_clamped(x as isize + dx, y as isize + dy)[k])
+                            .collect();
+                        square.sort_by(f32::total_cmp);
+                        assert_eq!(out.get(x, y)[k].to_bits(), square[square.len() / 2].to_bits(), "radius {r} at {x},{y} channel {k}");
+                    }
+                }
+            }
+        }
+    }
 
     fn cx() -> FxCtx<'static> {
         FxCtx {
