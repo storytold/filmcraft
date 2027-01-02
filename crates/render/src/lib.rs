@@ -32,6 +32,7 @@ pub mod plan;
 pub mod preview;
 pub mod remix;
 pub mod scene;
+pub mod stab_gpu;
 mod stretch;
 pub mod track;
 pub mod transitions;
