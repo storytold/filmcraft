@@ -168,6 +168,52 @@ fn gif_names_its_encoder_and_image_sequences_do_not() {
     assert_eq!(stills.encoder_id, "", "nor a stable identifier");
 }
 
+/// A nested mixer refusal must reach the caller of export, before a silent WAV reaches the sink.
+#[test]
+fn wav_export_rejects_a_refused_nested_mixer_without_delivering_silence() {
+    let (mut project, inner, sources) = project();
+    let p = Arc::make_mut(&mut project);
+    let outer = p.new_sequence("outer", SequenceSettings::default(), 1, 1, None);
+    let range = TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(1));
+    let nest = p.make_track_item(inner, TrackKind::Audio, Tick::ZERO, range, FrameRate::FPS_24).unwrap();
+    p.sequence_mut(outer).unwrap().audio_tracks[0].items.push(nest);
+
+    // Keep the graph small at 8 kHz. The 39 FFT filters account for 79,872 samples.
+    // The reference Graphic EQ adds 238, taking only the inner mixer past ten seconds.
+    // A submix may only feed a submix after it in the list, so the chain runs forward:
+    // each strip feeds the next and the last falls to the master, which is what
+    // accumulates the latency the refusal counts.
+    let fft = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+    let ids: Vec<filmcraft_project::TrackId> = (0..8).map(|_| filmcraft_project::TrackId(p.alloc_id())).collect();
+    for (i, id) in ids.iter().enumerate() {
+        let mut strip = filmcraft_project::Track::new(*id, TrackKind::Audio, format!("S{i}"));
+        strip.effects = vec![fft.clone(); filmcraft_project::mixer::MAX_INSERTS];
+        if i == 0 {
+            strip.effects[0] = filmcraft_project::find_effect("graphic_eq").unwrap().instance();
+        }
+        strip.mixer.output = ids.get(i + 1).copied();
+        p.sequence_mut(inner).unwrap().submix_tracks.push(strip);
+    }
+    let seq = p.sequence_mut(inner).unwrap();
+    seq.settings.sample_rate = 8_000;
+    seq.audio_tracks[0].mixer.output = Some(ids[0]);
+
+    let written = Arc::new(AtomicBool::new(false));
+    let sink = written.clone();
+    let settings = ExportSettings {
+        format: Format::Wav,
+        path: "nested.wav".into(),
+        sink: Some(OutputSink(Arc::new(move |_, _| {
+            sink.store(true, Ordering::Relaxed);
+            Ok(())
+        }))),
+        ..Default::default()
+    };
+    let err = export(&project, outer, &settings, &sources, &Progress::default()).unwrap_err();
+    assert!(matches!(&err, ExportError::Unsupported(reason) if reason == &filmcraft_render::mixer::MixError::GraphTooLarge.to_string()), "{err}");
+    assert!(!written.load(Ordering::Relaxed));
+}
+
 #[test]
 fn wav_png_gif() {
     let (p, seq, m) = project();

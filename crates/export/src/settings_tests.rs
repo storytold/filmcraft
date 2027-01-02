@@ -1613,7 +1613,7 @@ fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() 
             })
             .unwrap();
         let report = audio.loudness.unwrap();
-        let result = audio.rest(&sources).unwrap();
+        let result = audio.rest(&sources).unwrap().unwrap();
         let (integrated, peak) = lufs(&result, 48_000);
         eprintln!("target {target}: output {integrated:.3} LUFS, {peak:.3} dBTP, gain {:.3}, chunks {}", report.gain_db, chunks.get());
         assert!(chunks.get() <= 5, "one raw pass plus at most four limited trials");
@@ -1713,12 +1713,12 @@ fn export_audio(
     audio.measure(settings, sources, &|| false).unwrap();
     between();
     let Some(chunk) = chunk else {
-        return audio.rest(sources).unwrap();
+        return audio.rest(sources).unwrap().unwrap();
     };
     let mut out: Vec<Vec<f32>> = Vec::new();
     while audio.remaining() > 0 {
         let until = audio.out + chunk as i64;
-        if let Some(buf) = audio.pull(until, sources) {
+        if let Some(buf) = audio.pull(until, sources).unwrap() {
             out.resize(buf.len(), Vec::new());
             for (o, b) in out.iter_mut().zip(buf) {
                 o.extend(b);
@@ -1741,7 +1741,7 @@ fn loudness_normalization_mixes_the_range_once() {
     let mut plain = audio_out::AudioOut::new(p.clone(), *seq, &ExportSettings::default(), store_range()).unwrap();
     while plain.remaining() > 0 {
         let until = plain.out + plain.sr as i64;
-        plain.pull(until, sources);
+        plain.pull(until, sources).unwrap();
     }
     let one_pass = reads.swap(0, Ordering::Relaxed);
     assert!(one_pass > 0);
@@ -1832,7 +1832,7 @@ fn loudness_mix_store_file_is_removed_after_delivery_and_after_cancel() {
     audio.set_store_dir(dir.0.clone());
     audio.measure(&settings, sources, &|| false).unwrap();
     assert_eq!(files_of(&dir.0).len(), 1);
-    audio.rest(sources).unwrap();
+    audio.rest(sources).unwrap().unwrap();
     assert!(files_of(&dir.0).is_empty(), "{:?}", files_of(&dir.0));
 
     // cancelled in the first pass, after a chunk was written

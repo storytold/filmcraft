@@ -1079,6 +1079,48 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert!(rep.has_warnings(), "{rep}");
 }
 
+/// #6500: a Highpass, Lowpass, Parametric Equalizer or Graphic Equalizer saved before FilmCraft took
+/// the reference's filter shapes (no `reference_eq` flag) would come back from FCP7 XML or FCPXML
+/// with the flag and sound different, so exporting it warns, wherever in the nested sequences it
+/// sits (deeper than 16 levels too); a new one, or one in a sequence the export does not write, does
+/// not.
+#[test]
+fn export_warns_about_a_saved_equalizer_in_any_nested_sequence() {
+    let r = FrameRate::FPS_29_97;
+    let eq_warned = |rep: &filmcraft_interchange::Report| rep.warnings().any(|w| w.message.contains("previous filter shapes"));
+    for depth in [0usize, 1, 17] {
+        for (flagged, nested_here) in [(false, true), (true, true), (false, false)] {
+            let mut p = Project::new("P");
+            let m = media(&mut p, "/m/a.mov", true, true, r);
+            let mut seqs = vec![sequence(&mut p, "S0", r, true)];
+            for k in 1..=depth {
+                let s = sequence(&mut p, &format!("S{k}"), r, true);
+                seqs.push(s);
+            }
+            // each sequence holds a clip nesting the next one; the last holds media
+            for k in 0..=depth {
+                let item = if k < depth { seqs[k + 1] } else { m };
+                // the unused case leaves the deepest sequence out of the chain
+                if !nested_here && k + 1 == depth {
+                    clip(&mut p, seqs[k], TrackKind::Video, 0, m, 0..30, 0);
+                } else {
+                    clip(&mut p, seqs[k], TrackKind::Video, 0, item, 0..30, 0);
+                }
+            }
+            let mut e = filmcraft_project::find_effect("highpass").unwrap().instance();
+            if !flagged {
+                e.params.remove("reference_eq");
+            }
+            let q = p.sequence_mut(seqs[depth]).unwrap();
+            let first = q.video_tracks[0].items[0].id;
+            q.find_item_mut(first).unwrap().1.effects.push(e);
+            let (_, rep) = export(&p, seqs[0], Format::Fcp7Xml, &ExportOptions::default()).unwrap();
+            let reachable = nested_here || depth == 0;
+            assert_eq!(eq_warned(&rep), !flagged && reachable, "depth {depth}, flagged {flagged}, reachable {reachable}");
+        }
+    }
+}
+
 /// #6503: FCP7 XML comes from a reference that keeps a Convolution Reverb's channels apart, so a
 /// reverb read from it carries the `reference_stereo` flag, whether or not the one written had it.
 /// Exporting one without the flag (it sums to mono) says the file cannot keep that; one with it

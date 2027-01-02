@@ -762,3 +762,60 @@ fn in_between_frames_stay_inside_the_source_range() {
         }
     }
 }
+
+/// #6500 review: the reference Graphic Equalizer is reached through the clip chain and through a
+/// mixer insert, not only through `configured`: it has latency (a saved one none), and its band
+/// leaves the neighbouring band's tone alone where the saved biquad bell still boosts it.
+#[test]
+fn the_reference_graphic_equalizer_runs_in_clip_effects_and_mixer_inserts() {
+    use crate::mixer::graph_latency;
+    // a 1 kHz tone with only the 500 Hz band up
+    let level = |flagged: bool| {
+        let (mut p, seq, map) = tone_with(&[("graphic_eq", &[("b5", 12.0)])]);
+        if !flagged {
+            p.sequence_mut(seq).unwrap().audio_tracks[0].items[0].effects.iter_mut().find(|e| e.effect == "graphic_eq").unwrap().params.remove("reference_eq");
+        }
+        let out = mix(&p, seq, &map, 48_000, 9_600);
+        out.iter().fold(0f32, |m, s| m.max(s.abs()))
+    };
+    let (new, saved) = (level(true), level(false));
+    assert!(saved > new * 1.2, "saved {saved}, new {new}");
+    let mut p = filmcraft_project::Project::new("m");
+    let seq = p.new_sequence("s", Default::default(), 1, 1, None);
+    let mut e = filmcraft_project::find_effect("graphic_eq").unwrap().instance();
+    p.sequence_mut(seq).unwrap().audio_tracks[0].effects.push(e.clone());
+    assert!(graph_latency(p.sequence(seq).unwrap()) > 600, "flagged insert reports latency");
+    e.params.remove("reference_eq");
+    p.sequence_mut(seq).unwrap().audio_tracks[0].effects[0] = e;
+    assert_eq!(graph_latency(p.sequence(seq).unwrap()), 0);
+}
+
+#[test]
+fn graphic_eq_hold_changes_on_the_clip_output_clock_after_playback_or_a_seek() {
+    const KEY: i64 = 8192;
+    const SR: i64 = 48_000;
+    let sample = |i: i64| (std::f32::consts::TAU * (i % 48) as f32 / 48.0).sin() * 0.1;
+    let read = |start: i64, n: usize| vec![(start..start + n as i64).map(sample).collect::<Vec<_>>()];
+    for param in ["gain", "b6"] {
+        let (mut p, seq, map) = tone_with(&[("graphic_eq", &[])]);
+        let item = &mut p.sequence_mut(seq).unwrap().audio_tracks[0].items[0];
+        let control = item.effect_mut("graphic_eq").unwrap().param_mut(param).unwrap();
+        control.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+        control.put_keyframe(Tick::from_units(KEY, SR), ParamValue::Float(12.0));
+        control.keyframes[0].interp = Interpolation::Hold;
+        let render = |start, n| audio_fx::process_for_source(item, start, n, SR as u32, &read, map.0.values().next()).remove(0);
+
+        let mut playback = render(0, 7803);
+        playback.extend(render(7803, 4096));
+        let start = 7111;
+        let seek = render(start, 4096);
+        for (i, &v) in seek.iter().enumerate() {
+            let at = start + i as i64;
+            assert!((v - playback[at as usize]).abs() < 1e-5, "{param} differs after seeking at {at}");
+            if at < KEY {
+                assert!((v - sample(at)).abs() < 1e-5, "{param} changed early at {at}");
+            }
+        }
+        assert!(seek[3000..].iter().any(|v| v.abs() > 0.2), "{param} never boosted the tone");
+    }
+}

@@ -407,6 +407,9 @@ impl EssentialSound {
         let mut push = |id: &str, section_on: bool, params: &[(&str, ParamValue)]| {
             if let Some(d) = find_effect(id) {
                 let mut e = d.instance();
+                // Essential Sound keeps its own tuning of the Highpass and Parametric Equalizer;
+                // #6500 changed only the effects applied by hand
+                e.params.remove(crate::effect::REFERENCE_EQ);
                 e.essential = true;
                 e.enabled = section_on;
                 for (pid, v) in params {

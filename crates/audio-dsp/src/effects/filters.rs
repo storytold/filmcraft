@@ -217,7 +217,8 @@ macro_rules! peq_band {
             ParamSpec::toggle(concat!($p, "_on"), concat!($name, " On"), true),
             ParamSpec::log(concat!($p, "_freq"), concat!($name, " Frequency"), 20.0, 20000.0, $f, Unit::Hertz),
             ParamSpec::new(concat!($p, "_gain"), concat!($name, " Gain"), -30.0, 30.0, 0.0, Unit::Decibels),
-            ParamSpec::log(concat!($p, "_q"), concat!($name, " Q"), 0.1, 30.0, $q, Unit::Q),
+            // down to 0.05: a Q of 0.1 from the project, widened to the reference's bell (0.53 x), is 0.053 (#6500)
+            ParamSpec::log(concat!($p, "_q"), concat!($name, " Q"), 0.05, 30.0, $q, Unit::Q),
         ]
     };
 }
