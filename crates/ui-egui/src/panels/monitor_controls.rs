@@ -201,7 +201,8 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     });
 }
 
-fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag: bool) {
+/// The zoom choice, which stands after the current time.
+fn zoom_choice(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
     let rt = &app.ui.monitors[which as usize].view;
     let zoom = rt.device_zoom() as f32;
@@ -221,9 +222,11 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
             ZoomPick::Other => {}
         }
     }
-    if source_drag {
-        super::source_drag::buttons(app, ui);
-    }
+}
+
+/// The playback resolution and the Settings menu, which stand before the duration.
+fn view_choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
+    let prefix = monitor_view::prefix(which);
     let view = monitor_view::view(app, which);
     let resolution = view.res;
     let use_gpu = monitor_view::uses_gpu_compositor(app, which, view);
@@ -302,18 +305,24 @@ fn status_width(ui: &egui::Ui, compact: bool) -> f32 {
     [false, true].into_iter().map(|dropped| playback_status(compact, dropped).measure_in(ui, craft::behavior::Proposal::Ideal).x).fold(0.0, f32::max)
 }
 
-/// Whether the words of the status fit the first line of the bar, beside the time field `field` wide and the
-/// duration, in a bar `room` wide.
-fn status_fits(ui: &egui::Ui, room: f32, field: f32, strip: &StripCtx) -> bool {
+/// Whether the words of the status fit the first line of the bar, after the start group `start` wide (the time and
+/// the zoom) and before the end group `end` wide (the resolution, Settings and the duration), in a bar `room` wide.
+fn status_fits(ui: &egui::Ui, room: f32, start: f32, end: f32) -> bool {
     let env = craft::ui::runtime::env::Env::of(ui);
     let tokens = env.tokens.tokens();
-    let duration = duration_text(strip).measure_in(ui, craft::behavior::Proposal::Ideal).x;
-    let needed = field + tokens.space.gap.item + status_width(ui, false) + tokens.space.gap.item + duration + 2.0 * tokens.space.pad.regular;
+    let needed = start + tokens.space.gap.item + status_width(ui, false) + tokens.space.gap.item + end + 2.0 * tokens.space.pad.regular;
     room >= needed
 }
 
-/// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
-/// and the view choices between them, on a centred line of their own when the three do not fit one line. The Program
+/// Where the end group's width from the last pass is kept, per monitor: the status is placed before the end group is.
+fn end_width_id(which: Which) -> egui::Id {
+    egui::Id::unique(("filmcraft.monitorControls.endWidth", monitor_view::prefix(which)))
+}
+
+/// The controls `Bar` of `which` over the time strip `strip`: the current time and the zoom right after it at the start
+/// (the Program bar's playback status after them), the playback
+/// resolution, Settings and the duration at the end, and the Source monitor's drag buttons between them, on a centred
+/// line of their own when the three do not fit one line. The Program
 /// bar also holds the playback status in a slot after the current time, in words where they fit beside the time and the
 /// duration and as a mark otherwise. It stands close under the picture and over the strip, as production's controls
 /// row did, so the picture keeps its height.
@@ -325,15 +334,31 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
     Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
         BarGroup::Start => {
             let field = timecode(app, ui, which, strip);
+            zoom_choice(app, ui, which);
             if which == Which::Program {
                 // Keep the row the same size through Play, drops and Stop. Reflowing the
                 // bar on Stop costs a layout pass while the audio meters are settling.
-                compact = !status_fits(ui, room, field.x, strip);
+                let start = ui.min_rect().width();
+                let end = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<f32>(end_width_id(which)))
+                    .unwrap_or_else(|| duration_text(strip).measure_in(ui, craft::behavior::Proposal::Ideal).x);
+                compact = !status_fits(ui, room, start, end);
                 slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(status_width(ui, compact), field.y)));
             }
         }
-        BarGroup::Middle => choices(app, ui, which, which == Which::Source),
-        _ => duration(ui, strip),
+        BarGroup::Middle => {
+            if which == Which::Source {
+                super::source_drag::buttons(app, ui);
+            }
+        }
+        _ => {
+            let left = ui.cursor().left();
+            view_choices(app, ui, which);
+            duration(ui, strip);
+            let width = ui.min_rect().right() - left;
+            ui.ctx().data_mut(|d| d.insert_temp(end_width_id(which), width));
+        }
     });
     if let Some(rect) = slot
         && app.program_playing()
