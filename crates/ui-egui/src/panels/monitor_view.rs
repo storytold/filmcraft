@@ -566,18 +566,37 @@ pub fn center_grid_lines(pic: egui::Rect, pattern: CenterGridPattern) -> Vec<[eg
             [egui::pos2(x0, y0 + h * GOLDEN_HIGH), egui::pos2(x1, y0 + h * GOLDEN_HIGH)],
         ],
         CenterGridPattern::Diagonals => vec![[egui::pos2(x0, y0), egui::pos2(x1, y1)], [egui::pos2(x1, y0), egui::pos2(x0, y1)]],
-        CenterGridPattern::Cross => Vec::new(),
+        CenterGridPattern::Cross => vec![[egui::pos2(cx, y0), egui::pos2(cx, y1)], [egui::pos2(x0, cy), egui::pos2(x1, cy)]],
     };
-    lines.push([egui::pos2(cx, y0), egui::pos2(cx, y1)]);
-    lines.push([egui::pos2(x0, cy), egui::pos2(x1, cy)]);
+    // Thirds and golden-ratio lines keep the middle free: a small mark finds the centre without a line of its own
+    // that would read as one more division of the frame.
+    if matches!(pattern, CenterGridPattern::Thirds | CenterGridPattern::GoldenRatio) {
+        let arm = w.min(h) * CENTRE_MARK;
+        lines.push([egui::pos2(cx - arm, cy), egui::pos2(cx + arm, cy)]);
+        lines.push([egui::pos2(cx, cy - arm), egui::pos2(cx, cy + arm)]);
+    }
     lines
 }
 
-/// Paint the Centering Grid `pattern` over the picture `pic`.
-pub fn center_grid(p: &egui::Painter, pic: egui::Rect, pattern: CenterGridPattern) {
-    let cp = p.with_clip_rect(pic);
-    for line in center_grid_lines(pic, pattern) {
-        cp.line_segment(line, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(100)));
+/// The centre mark's arm, as a share of the picture's shorter side.
+const CENTRE_MARK: f32 = 0.025;
+
+/// Paint the Centering Grid `pattern` over the picture `pic`: each line in the overlay grid's ink over a soft halo, so
+/// it reads on a bright sky and a dark floor alike.
+pub fn center_grid(ui: &egui::Ui, pic: egui::Rect, pattern: CenterGridPattern) {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let sx = craft::ui::style::StyleCx::of_env(ui.ctx(), &env);
+    let tokens = sx.tokens;
+    // The canvas grid's quiet ink over a soft halo: a reference mark, lighter than the edit lines.
+    let (ink, halo) = (sx.color(tokens.color.overlay.grid).egui(), sx.color(tokens.color.overlay.halo).egui().gamma_multiply(0.5));
+    let width = tokens.stroke.thin;
+    let cp = ui.painter().with_clip_rect(pic);
+    let lines = center_grid_lines(pic, pattern);
+    for line in &lines {
+        cp.line_segment(*line, egui::Stroke::new(width + 1.0, halo));
+    }
+    for line in lines {
+        cp.line_segment(line, egui::Stroke::new(width, ink));
     }
 }
 

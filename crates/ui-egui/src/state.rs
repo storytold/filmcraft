@@ -362,14 +362,14 @@ impl DisplayMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CenterGridPattern {
-    /// Rule of thirds plus the centre cross.
+    /// Rule of thirds, with a small mark at the centre.
     #[default]
     Thirds,
-    /// Only the centre cross.
+    /// The centre cross, edge to edge.
     Cross,
-    /// Golden-ratio lines plus the centre cross.
+    /// Golden-ratio lines, with a small mark at the centre.
     GoldenRatio,
-    /// Both corner-to-corner diagonals plus the centre cross.
+    /// Both corner-to-corner diagonals, which cross at the centre.
     Diagonals,
 }
 
