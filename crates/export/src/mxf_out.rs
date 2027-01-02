@@ -36,7 +36,7 @@ fn io(e: std::io::Error) -> ExportError {
 }
 
 /// The picture essence description for an export (codec from the MXF video codec setting).
-fn picture(settings: &ExportSettings, w: u32, h: u32) -> PictureDesc {
+fn picture(settings: &ExportSettings, w: u32, h: u32) -> Result<PictureDesc> {
     let coding = match settings.video_format() {
         Format::ProRes => {
             use craft_video::prores::Profile;
@@ -72,15 +72,23 @@ fn picture(settings: &ExportSettings, w: u32, h: u32) -> PictureDesc {
         _ => ColorSpace::Rec709,
     };
     if let Some((n, dn)) = settings.pixel_aspect.filter(|(n, d)| *n > 0 && *d > 0 && n != d) {
-        let (a, b) = (w as u64 * n as u64, h as u64 * dn as u64);
-        let g = gcd(a, b);
-        d.aspect = Rational::new((a / g) as i32, (b / g) as i32);
+        let (a, b) = (u64::from(w) * u64::from(n), u64::from(h) * u64::from(dn));
+        d.aspect = mxf_rational(a, b).ok_or_else(|| {
+            ExportError::Unsupported(format!("MXF can't store the display aspect of a {w}x{h} picture with pixel aspect {n}:{dn}; use a simpler pixel aspect"))
+        })?;
     }
-    d
+    Ok(d)
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a.max(1) } else { gcd(b, a % b) }
+}
+
+/// `num / den` reduced to lowest terms, as the signed 32-bit rational MXF stores; None when it
+/// still doesn't fit (an `as` cast wrapped it to a wrong value).
+fn mxf_rational(num: u64, den: u64) -> Option<Rational> {
+    let g = gcd(num, den);
+    Some(Rational::new(i32::try_from(num / g).ok()?, i32::try_from(den / g).ok()?))
 }
 
 /// Everything the MXF muxer needs from the export.
@@ -115,7 +123,12 @@ impl MxfMux {
     pub fn new(s: MxfSetup) -> Result<Self> {
         let settings = s.settings;
         let atom = settings.format == Format::MxfOpAtom;
-        let rate = Rational::new(s.rate.num as i32, s.rate.den as i32);
+        // reduced first: an unreduced rate (3000000000/100000000, exactly 30 fps) fits once reduced
+        let rate = u64::try_from(s.rate.num)
+            .ok()
+            .zip(u64::try_from(s.rate.den).ok())
+            .and_then(|(num, den)| mxf_rational(num, den))
+            .ok_or_else(|| ExportError::Unsupported(format!("MXF can't store the frame rate {}/{}", s.rate.num, s.rate.den)))?;
         let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let seed = format!("{}|{now}", settings.path);
         let ids = PackageIds::from_seed(&seed, &s.name);
@@ -123,7 +136,7 @@ impl MxfMux {
         let bits = u32::from(settings.audio.sample_format().bits());
         let mut cfg = WriterConfig::new(if atom { Pattern::OpAtom } else { Pattern::Op1a }, rate, ids.clone());
         named(&mut cfg);
-        cfg.picture = Some(picture(settings, s.width, s.height));
+        cfg.picture = Some(picture(settings, s.width, s.height)?);
         cfg.modified = Timestamp::from_unix((now / 1_000_000_000) as i64);
         cfg.timecode = Some(StartTimecode { frames: s.timecode.0, rate, drop_frame: s.timecode.1 && s.rate.supports_drop_frame() });
         if !atom && let Some((sr, ch)) = s.audio {

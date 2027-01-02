@@ -92,6 +92,42 @@ fn codec_name(c: MxfVideoCodec) -> &'static str {
     }
 }
 
+/// The edit rate was cast to i32 with `as` before it was reduced: 3000000000/100000000 (exactly
+/// 30 fps) turned negative and failed the export. It is stored reduced.
+#[test]
+fn mxf_edit_rate_is_reduced_before_it_is_stored() {
+    let (p, seq, m) = project();
+    let path = tmp("rate_30.mxf");
+    let mut s = settings(Format::MxfOp1a, MxfVideoCodec::Dnxhr, &path);
+    s.frame_rate = Some(FrameRate { num: 3_000_000_000, den: 100_000_000 });
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    let mx = craft_media::mxf::open(&std::fs::read(&path).unwrap()).unwrap();
+    let v = &mx.tracks[mx.track_of_kind(craft_media::mxf::TrackKind::Picture).unwrap()];
+    assert_eq!((v.edit_rate.num, v.edit_rate.den), (30, 1));
+}
+
+/// The display aspect was cast to i32 with `as`: a pixel aspect whose display aspect doesn't fit
+/// in i32 wrapped to a wrong one without a word. It is refused; one that fits is stored reduced.
+#[test]
+fn mxf_display_aspect_that_does_not_fit_is_refused_not_wrapped() {
+    let (p, seq, m) = project();
+    let path = tmp("aspect_wide.mxf");
+    let mut s = settings(Format::MxfOp1a, MxfVideoCodec::Dnxhr, &path);
+    s.pixel_aspect = Some((268_435_457, 1));
+    let r = export(&p, seq, &s, &m, &Progress::default());
+    assert!(matches!(&r, Err(ExportError::Unsupported(e)) if e.contains("aspect")), "{r:?}");
+
+    // an ordinary pixel aspect is stored as the display aspect, reduced
+    let path = tmp("aspect_4_3.mxf");
+    let mut s = settings(Format::MxfOp1a, MxfVideoCodec::Dnxhr, &path);
+    s.pixel_aspect = Some((4, 3));
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    let mx = craft_media::mxf::open(&std::fs::read(&path).unwrap()).unwrap();
+    let v = &mx.tracks[mx.track_of_kind(craft_media::mxf::TrackKind::Picture).unwrap()];
+    let a = v.picture.as_ref().unwrap().aspect_ratio;
+    assert_eq!((a.num, a.den), (64, 27), "320x180 at 4:3 pixels is 64:27");
+}
+
 #[test]
 fn op1a_reads_back_with_our_demuxer_and_decoders() {
     let (p, seq, m) = project();
