@@ -25,7 +25,9 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   playhead (`filmcraft_project::ProjectView`). It is beside the project, not in it: it is not part of the
   edit, never an undo step, and changing it does not mark the project as changed. Opening a
   project restores its sequence view when the Timeline preference "Restore open sequences when opening projects"
-  is on. Lined Script independently restores its open tabs in order and its active tab. In
+  is on. `timeline_split` records the divider position between video and audio tracks as a fraction
+  from 0 to 1. The divider returns even when the preference is off.
+  Lined Script independently restores its open tabs in order and its active tab. In
   `script_tabs`, a null tab ID represents Help. Help edits live only in memory. Older builds
   ignore unfamiliar view fields. On load, FilmCraft drops missing or mismatched tab IDs, clamps
   view values to their supported ranges, and snaps each playhead to a frame of its sequence.

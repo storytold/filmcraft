@@ -541,6 +541,9 @@ pub struct EditorState {
     pub script_tabs: filmcraft_project::ScriptTabsView,
     /// Open sequences (timeline tabs), in tab order.
     pub open_sequences: Vec<ItemId>,
+    /// Video's share of the Timeline panel. Unlike track heights, the divider belongs to the project.
+    #[serde(default)]
+    pub timeline_split: Option<f32>,
     /// How each sequence is shown in the Timeline panel (zoom, scroll, track heights): every
     /// sequence keeps its own. The frontend writes the active sequence's view here as it changes
     /// and takes a sequence's view from here when it becomes the active one.
@@ -1284,6 +1287,7 @@ impl Session {
     pub fn project_view(&self) -> filmcraft_project::ProjectView {
         let is_seq = |id: &ItemId| self.project.sequence(*id).is_some();
         filmcraft_project::ProjectView {
+            timeline_split: self.state.timeline_split,
             script_tabs: self.state.script_tabs.clone().checked(&self.project),
             open_sequences: self.state.open_sequences.iter().copied().filter(is_seq).collect(),
             active_sequence: self.state.active_sequence.filter(is_seq),
@@ -1299,6 +1303,7 @@ impl Session {
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
         self.state.script_tabs = view.script_tabs.checked(&self.project);
+        self.state.timeline_split = view.timeline_split.filter(|x| (0.0..=1.0).contains(x));
         if !self.prefs.timeline.restore_open_sequences {
             return;
         }

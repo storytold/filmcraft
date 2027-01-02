@@ -172,6 +172,17 @@ impl FilmcraftApp {
     /// - and takes over a view that was changed in the session (by a command or the control
     ///   channel).
     pub(super) fn sync_timeline_view(&mut self) {
+        let project = &self.session.project_instance;
+        if self.timeline_project.as_ref().is_none_or(|p| !std::sync::Arc::ptr_eq(p, project)) {
+            self.timeline_project = Some(project.clone());
+            self.timeline_view_of = None;
+            self.timeline_view_last = None;
+            // The application setup has already supplied the fallback for older projects.
+            if let Some(split) = self.session.state.timeline_split {
+                self.ui.timeline.split = split;
+            }
+        }
+        self.session.state.timeline_split = Some(self.ui.timeline.split);
         let Some(active) = self.session.state.active_sequence else {
             self.timeline_view_of = None;
             return;
