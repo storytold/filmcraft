@@ -827,3 +827,30 @@ fn clip_mixer_release_past_the_clip_keys_its_last_frame() {
         assert!(drag(inside).contains(&c.source_time_at(inside)), "a time inside the clip is kept");
     }
 }
+
+/// `clipMixer.set` with the playhead past the clip keys the clip's last frame, as letting go of the
+/// control there does, and not the out point, which is no frame of the clip.
+#[test]
+fn clip_mixer_set_past_the_clip_keys_its_last_frame() {
+    for reverse in [false, true] {
+        let mut s = demo();
+        let clip = a1(&s).items[0].id;
+        let rate = s.sequence_rate();
+        s.edit_sequence("Test", |q, _, _| {
+            q.find_item_mut(clip).ok_or(EngineError::NoSequence)?.1.reverse = reverse;
+            Ok(())
+        })
+        .unwrap();
+        let c = a1(&s).items[0].clone();
+        let set = |s: &mut Session, value: f64| s.execute("clipMixer.set", json!({"clip": clip.0, "value": value, "keyframe": true})).unwrap();
+        s.set_playhead(c.start);
+        set(&mut s, -3.0);
+        s.set_playhead(c.end() + rate.tick_of(5));
+        set(&mut s, -9.0);
+        let (_, now) = s.active_sequence().unwrap().find_item(clip).unwrap();
+        let keys: Vec<Tick> = now.effect("volume").unwrap().param("level").unwrap().keyframes.iter().map(|k| k.time).collect();
+        let mut want = [c.source_time_at(c.start), c.source_time_at(rate.snap(c.end() - Tick(1)))];
+        want.sort_unstable();
+        assert_eq!(keys, want, "reverse {reverse}");
+    }
+}

@@ -508,6 +508,17 @@ pub fn set_clip_value(s: &mut Session, track: TrackId, lane: &str, v: f64, t: Ti
     commit_clip_value(s, track, lane, v, t, None)
 }
 
+/// The media time a Clip Mixer key set at timeline time `t` goes to: a time inside the clip as it
+/// is, one outside it on the nearest frame inside. On the clip's last frame, also the media time of
+/// its last tick (see `move_tail_key_to`).
+fn clip_key_time(c: &filmcraft_project::TrackItem, t: Tick, rate: filmcraft_time::FrameRate) -> (Tick, Option<Tick>) {
+    if c.range().contains(t) {
+        return (c.source_time_at(t), None);
+    }
+    let t = c.playhead_edit_time(t, rate);
+    (c.source_time_at(t), on_last_frame(c, None, t, rate).then(|| c.source_time_at(c.end() - Tick(1))))
+}
+
 /// [`set_clip_value`] on a given clip (the one a released control was grabbed on) rather than the
 /// one under `t`. That clip may be gone by now, or playback may have left it: then its value is
 /// still the one the user set, and a keyframe goes on the nearest frame inside it. A time inside
@@ -528,13 +539,7 @@ fn commit_clip_value(s: &mut Session, track: TrackId, lane: &str, v: f64, t: Tic
             return if clip.is_some() { Ok(()) } else { Err(EngineError::Other("no clip under the playhead".into())) };
         };
         let c = &mut tr.items[idx];
-        let (t, tail) = if c.range().contains(t) {
-            (t, None)
-        } else {
-            let t = c.playhead_edit_time(t, rate);
-            (t, on_last_frame(c, None, t, rate).then(|| c.source_time_at(c.end() - Tick(1))))
-        };
-        let mt = c.source_time_at(t);
+        let (mt, tail) = clip_key_time(c, t, rate);
         let p = c.effect_mut(eff).and_then(|e| e.param_mut(par)).ok_or_else(|| EngineError::Other(format!("the clip has no {eff} effect")))?;
         if p.is_animated() && reads {
             move_tail_key_to(p, mt, tail);
@@ -1189,12 +1194,14 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let apply = |pr: &mut filmcraft_project::Project, _: &mut crate::EditorState| -> Result<()> {
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let rate = seq.settings.frame_rate;
         let (_, it) = seq.find_item_mut(clip).ok_or_else(|| bad("clipMixer.set", "no such clip"))?;
-        let mt = it.source_time_at(t.clamp(it.start, it.end()));
+        let (mt, tail) = clip_key_time(it, t, rate);
         let e = it.effect_mut(&effect).ok_or_else(|| bad("clipMixer.set", format!("the clip has no `{effect}` effect")))?;
         let par = e.declared_param_mut(&param).ok_or_else(|| bad("clipMixer.set", format!("no parameter `{param}`")))?;
         let v = if param == "level" { v.clamp(FADER_MIN_DB, FADER_MAX_DB) } else { v.clamp(-100.0, 100.0) };
         if kf || par.is_animated() {
+            move_tail_key_to(par, mt, tail);
             par.put_keyframe(mt, ParamValue::Float(v));
         } else {
             par.value = ParamValue::Float(v);
