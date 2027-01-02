@@ -135,6 +135,35 @@ pub struct Project {
     /// that don't know it ignore it, which costs only the fallback.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+    /// Which edit made this state; see [`EditStamp`]. Not saved.
+    #[serde(skip)]
+    pub edit_stamp: EditStamp,
+}
+
+/// Tells one edit's result from another's. An undoable edit gives the project a new one. Undo and redo bring it back
+/// with their snapshot, and a change that is no edit (the new name after Save As, a media refresh) keeps it, so it
+/// finds a state again where the address of the project does not. It is no part of the project's content: two
+/// projects that differ only here are equal.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EditStamp(u64);
+
+impl EditStamp {
+    /// One no project has had before.
+    pub fn next() -> Self {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1))
+    }
+
+    /// Whether both are from the same edit. (`==` cannot tell: it compares project content.)
+    pub fn same(self, other: Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl PartialEq for EditStamp {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The absolute paths a project file keeps beside a media item's relative ones
@@ -175,6 +204,7 @@ impl Project {
             narrations: BTreeMap::new(),
             notes: String::new(),
             saved_media_paths: BTreeMap::new(),
+            edit_stamp: EditStamp::default(),
         }
     }
 
