@@ -23,17 +23,22 @@ const FRAME_MARGIN: i128 = 1 << 20;
 ///   output frame from a forward-rendered cache at a position that retreats `abs(speed)` timeline
 ///   frames per device frame. Pitch follows speed; the pitch preference does not apply.
 pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f64) -> Option<(u32, Mixer)> {
+    let keep_pitch = session.prefs.audio.maintain_pitch_shuttling;
+    mix_with(keep_pitch, device_rate, speed, |rate| Some(Box::new(super::playback_mix(session, seq_id, rate))))
+}
+
+/// [`mix`] for any sound: `make` returns its forward mixer at the rate it is given. `None` also when `make` has none.
+pub(crate) fn mix_with(keep_pitch: bool, device_rate: u32, speed: f64, make: impl FnOnce(u32) -> Option<Mixer>) -> Option<(u32, Mixer)> {
     let rate = super::shuttle_mix_rate(device_rate, speed)?;
     if speed < 0.0 {
         // Reverse playback: device runs at `rate` == `device_rate`; `reverse_wrap` walks the
         // timeline backward from the playhead, interpolating each frame from a forward render.
-        let inner = super::playback_mix(session, seq_id, rate);
-        return Some((rate, Box::new(reverse_wrap(inner, speed.abs()))));
+        return Some((rate, Box::new(reverse_wrap(make(rate)?, speed.abs()))));
     }
-    if !session.prefs.audio.maintain_pitch_shuttling || rate == device_rate || device_rate > MAX_DEVICE_RATE {
-        return Some((rate, Box::new(super::playback_mix(session, seq_id, rate))));
+    if !keep_pitch || rate == device_rate || device_rate > MAX_DEVICE_RATE {
+        return Some((rate, make(rate)?));
     }
-    Some((rate, Box::new(corrected(super::playback_mix(session, seq_id, device_rate), device_rate, rate))))
+    Some((rate, Box::new(corrected(make(device_rate)?, device_rate, rate))))
 }
 
 /// Wraps a forward mixer so the device hears it playing backward.

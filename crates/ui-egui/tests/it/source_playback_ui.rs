@@ -135,6 +135,138 @@ fn audio_source_outputs_sound_and_uses_the_device_clock() {
     h.state_mut().stop_source();
 }
 
+/// #1789: L-L in the Source monitor plays sound at 2× and 4×, with and without Maintain Pitch While
+/// Shuttling, and the device clock moves the playhead at that speed. Backward stays silent.
+#[test]
+fn source_shuttle_forward_plays_sound() {
+    for (speed, maintain) in [(2.0, true), (4.0, false)] {
+        let (frames, fill) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(None)));
+        let mut app = app(11);
+        app.session.prefs.audio.maintain_pitch_shuttling = maintain;
+        app.audio = Some(Box::new(Out { frames: frames.clone(), fill: fill.clone(), stalled: false }));
+        let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+            filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+            app
+        });
+        h.step();
+        h.state_mut().shuttle_source(speed).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().source_playback.clock.playing);
+        assert!(h.state().source_playback.clock.audio_clock, "{speed}× plays through the audio device");
+        let played = frames.load(Ordering::SeqCst) as f64 / 48_000.0;
+        let playhead = h.state().session.state.source_playhead.seconds();
+        assert!(played > 0.0 && (playhead - played * speed).abs() < 0.05, "{speed}×: playhead {playhead} s after {played} s of output");
+        let mut heard = false;
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let mut buffer = vec![0.0; 960];
+            if let Some(f) = fill.lock().unwrap().as_mut() {
+                f(&mut buffer, 2);
+            }
+            heard |= buffer.iter().any(|x| x.abs() > 0.001);
+            if heard {
+                break;
+            }
+        }
+        assert!(heard, "{speed}× (maintain pitch {maintain}) must produce non-silent source samples");
+        h.state_mut().shuttle_source(-1.0).unwrap();
+        assert!(h.state().source_playback.clock.playing);
+        assert!(!h.state().source_playback.clock.audio_clock && fill.lock().unwrap().is_none(), "backward plays without sound");
+        h.state_mut().stop_source();
+    }
+}
+
+/// A 440 Hz tone open in the Source monitor, with `Out` as the audio device.
+fn tone_in_source(maintain_pitch: bool) -> (FilmcraftApp, Arc<Mutex<Option<Fill>>>) {
+    let mut session = Session::default();
+    let item = filmcraft_engine::demo::add_generator(
+        Arc::make_mut(&mut session.project),
+        &session.media,
+        filmcraft_media::generators::GeneratorSource::new(
+            filmcraft_media::Generator::Tone { hz: 440.0, db: -6.0 },
+            0,
+            0,
+            filmcraft_time::FrameRate::FPS_24,
+            Tick::from_seconds_f64(30.0),
+        ),
+        "Tone",
+        filmcraft_project::Label::Iris,
+        None,
+    );
+    session.execute("source.open", json!({"item": item.0})).unwrap();
+    session.prefs.audio.maintain_pitch_shuttling = maintain_pitch;
+    let fill = Arc::new(Mutex::new(None));
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.audio = Some(Box::new(Out { frames: Arc::new(AtomicU64::new(0)), fill: fill.clone(), stalled: false }));
+    (app, fill)
+}
+
+/// The frequency (Hz) of the tone the device is being sent, from the median period of a tenth of a second of sound
+/// on the left channel. Fails without a tone. Reads slower than a device would and leaves out the silence played
+/// when the mixing thread falls behind, so a busy machine does not change the result.
+fn heard_hz(fill: &Mutex<Option<Fill>>) -> f64 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut left: Vec<f32> = Vec::new();
+    while left.len() < 4_800 {
+        assert!(std::time::Instant::now() < deadline, "only {} sounding samples", left.len());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut buffer = vec![0.0; 960];
+        if let Some(f) = fill.lock().unwrap().as_mut() {
+            f(&mut buffer, 2);
+        }
+        let sound: Vec<f32> = buffer.chunks(2).map(|c| c[0]).collect();
+        let sounding = sound.iter().rposition(|x| x.abs() > 1e-6).map_or(0, |last| last + 1);
+        left.extend(sound.iter().take(sounding));
+    }
+    let rising: Vec<usize> = left.windows(2).enumerate().filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0).map(|(i, _)| i).collect();
+    let mut periods: Vec<usize> = rising.windows(2).map(|w| w[1] - w[0]).collect();
+    periods.sort_unstable();
+    assert!(periods.len() >= 20, "a tone, not a constant level: {} periods", periods.len());
+    48_000.0 / periods[periods.len() / 2] as f64
+}
+
+/// Maintain Pitch While Shuttling keeps a 440 Hz tone at 440 Hz at 2×; without it the tone is an octave up.
+#[test]
+fn source_shuttle_keeps_the_pitch_when_asked() {
+    for (maintain, want) in [(true, 440.0), (false, 880.0)] {
+        let (mut app, fill) = tone_in_source(maintain);
+        app.shuttle_source(2.0).unwrap();
+        let hz = heard_hz(&fill);
+        assert!((hz / want - 1.0).abs() < 0.03, "maintain pitch {maintain}: {hz} Hz, not {want} Hz");
+        app.stop_source();
+    }
+}
+
+/// Changing Maintain Pitch While Shuttling during Source playback is heard at once, and playback goes on
+/// from where it is.
+#[test]
+fn changing_the_pitch_preference_restarts_the_source_sound_at_the_playhead() {
+    let (app, fill) = tone_in_source(true);
+    let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        app
+    });
+    h.step();
+    h.state_mut().shuttle_source(2.0).unwrap();
+    for _ in 0..8 {
+        h.step();
+    }
+    let before = h.state().session.state.source_playhead.seconds();
+    assert!(before > 1.0, "playhead {before} s");
+    h.state_mut().session.execute("prefs.set", json!({"key": "audio.maintainPitchShuttling", "value": false})).unwrap();
+    // the first frame applies the preference, the second reads the restarted device clock
+    h.step();
+    h.step();
+    assert!(h.state().source_playback.clock.playing && h.state().source_playback.clock.audio_clock);
+    let after = h.state().session.state.source_playhead.seconds();
+    assert!((before + 0.1..before + 0.6).contains(&after), "playback goes on from {before} s, not {after} s");
+    let hz = heard_hz(&fill);
+    assert!((hz / 880.0 - 1.0).abs() < 0.03, "the pitch follows the speed now: {hz} Hz");
+    h.state_mut().stop_source();
+}
+
 #[test]
 fn stalled_source_audio_falls_back_to_wall_clock() {
     let mut app = app(11);
@@ -281,6 +413,16 @@ fn a_sequence_with_sound_plays_in_the_source_monitor_through_the_device() {
     assert!(h.state().source_playback.clock.audio_clock, "the sequence's sound drives the clock");
     assert!(fill.lock().unwrap().is_some(), "the sequence's sound reaches the output");
     h.state_mut().stop_source();
+}
+
+/// #1789: a sequence open in the Source monitor keeps its sound at 2×, as a clip does.
+#[test]
+fn a_sequence_in_the_source_monitor_keeps_its_sound_at_double_speed() {
+    let (mut app, fill) = sequence_in_source(|_| {});
+    app.shuttle_source(2.0).unwrap();
+    assert!(app.source_playback.clock.audio_clock, "the sequence's sound drives the clock at 2×");
+    assert!(fill.lock().unwrap().is_some(), "the sequence's sound reaches the output at 2×");
+    app.stop_source();
 }
 
 #[test]

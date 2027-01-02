@@ -99,7 +99,7 @@ impl FilmcraftApp {
     }
 
     /// J / K / L in the Source monitor: play at `speed` × real time (negative = backward) from the
-    /// Source playhead. Sound plays at normal forward speed only, as in the Program monitor.
+    /// Source playhead. Sound plays from 0.5× to 4× forward; backward is silent.
     pub fn shuttle_source(&mut self, speed: f64) -> Result<(), String> {
         if !speed.is_finite() || speed == 0.0 {
             return Err("Source shuttle speed must be a non-zero number".into());
@@ -186,9 +186,18 @@ impl FilmcraftApp {
         }
     }
 
+    /// Start the sound again at the Source playhead and run the clock from there.
+    pub(crate) fn restart_source_audio(&mut self, now: f64) {
+        self.source_playback.clock.anchor_tick = self.session.state.source_playhead;
+        self.source_playback.clock.anchor_time = now;
+        self.source_playback.clock.audio_seen = (0, now);
+        self.start_source_audio(now);
+    }
+
     fn start_source_audio(&mut self, now: f64) {
         self.source_playback.clock.audio_clock = false;
-        if (self.source_playback.clock.speed - 1.0).abs() > 1e-9 {
+        let speed = self.source_playback.clock.speed;
+        if !(0.5..=4.0).contains(&speed) {
             if let Some(audio) = self.audio.as_mut() {
                 audio.stop();
             }
@@ -219,17 +228,20 @@ impl FilmcraftApp {
                     .source_playback
                     .clock
                     .stop_at
-                    .unwrap_or_else(|| if self.source_playback.clock.looping { view.selected_range().end() } else { view.end })
-                    .to_units_floor(i64::from(sr));
+                    .unwrap_or_else(|| if self.source_playback.clock.looping { view.selected_range().end() } else { view.end });
                 let failed = move |e: String| {
                     *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("Source audio decoding failed: {e}"));
                 };
-                let Some(mix) = media_mix(&self.session, view.media, media, end, sr, failed) else {
+                let keep_pitch = self.session.prefs.audio.maintain_pitch_shuttling;
+                let Some((mix_rate, mix)) = shuttle::mix_with(keep_pitch, sr, speed, |rate| {
+                    let mix = media_mix(&self.session, view.media, media, end.to_units_floor(i64::from(rate)), rate, failed)?;
+                    Some(Box::new(mix))
+                }) else {
                     self.ui.status = "Source audio is unavailable: check Link Media".into();
                     return;
                 };
 
-                let cursor = self.session.state.source_playhead.to_units_floor(i64::from(sr));
+                let cursor = self.session.state.source_playhead.to_units_floor(i64::from(mix_rate));
 
                 audio.stop();
                 #[cfg(not(target_arch = "wasm32"))]
@@ -250,7 +262,7 @@ impl FilmcraftApp {
                     self.source_playback.clock.audio_retry_at = 0.0;
                     return;
                 }
-                let Some((mix_rate, mix)) = shuttle::mix(&self.session, item, sr, self.source_playback.clock.speed) else {
+                let Some((mix_rate, mix)) = shuttle::mix(&self.session, item, sr, speed) else {
                     audio.stop();
                     self.source_playback.clock.audio_retry_at = 0.0;
                     return;
@@ -304,10 +316,7 @@ impl FilmcraftApp {
         let now = self.now();
         let time = self.session.state.source_playhead;
         if time != self.source_playback.shown {
-            self.source_playback.clock.anchor_tick = time;
-            self.source_playback.clock.anchor_time = now;
-            self.source_playback.clock.audio_seen = (0, now);
-            self.start_source_audio(now);
+            self.restart_source_audio(now);
         }
         if !self.source_playback.clock.audio_clock && self.source_playback.clock.audio_retry_at > 0.0 && now >= self.source_playback.clock.audio_retry_at {
             // The output failed mid-play: open it again where the wall clock got to, so a
