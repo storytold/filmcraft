@@ -75,6 +75,62 @@ fn metadata_edits_are_undoable_and_saved_in_the_project() {
     assert_eq!(back.item(id).unwrap().metadata["Scene"], "12");
 }
 
+/// What FilmCraft keeps for itself in an item's metadata, such as the file's own start that Modify
+/// Timecode's reset goes back to, is not the user's to edit.
+#[test]
+fn internal_metadata_is_not_shown_or_written_by_hand() {
+    let mut s = demo();
+    let id = first_media(&s);
+    let start = |s: &Session| s.project.item(id).unwrap().as_media().unwrap().info.start_timecode;
+    let own = start(&s);
+    s.execute("clip.modifyTimecode", json!({"item": id.0, "timecode": "02:00:00:00"})).unwrap();
+    let kept = s.project.item(id).unwrap().metadata.clone();
+    let key = crate::clip_ops::FILE_TC;
+    assert!(kept.contains_key(key), "the file's own start is kept");
+
+    let g = s.execute("metadata.get", json!({"item": id.0})).unwrap();
+    assert!(g["fields"].as_array().unwrap().iter().all(|f| f["name"] != key), "no row for it: {g}");
+    assert!(!crate::project_panel::all_columns(&s.project).iter().any(|c| c == key), "no column for it");
+
+    for field in [key.to_string(), format!("metadata:{key}"), "Freeform Position".into(), "metadata:Freeform Position".into()] {
+        let r = s.execute("metadata.set", json!({"item": id.0, "field": field, "value": "01:00:00:00"}));
+        assert!(r.is_err(), "`{field}` was written: {r:?}");
+        let r = s.execute("project.columns.set", json!({"columns": ["Name", field]}));
+        assert!(r.is_err(), "`{field}` became a column: {r:?}");
+        let r = s.execute("project.sort", json!({"column": field}));
+        assert!(r.is_err(), "sorted by `{field}`: {r:?}");
+        s.execute("project.view.set", json!({"iconSort": field})).unwrap();
+        assert_eq!(s.prefs.project_panel.view.icon_sort.column, "", "the icons sorted by `{field}`");
+    }
+    // a refused field refuses the whole call
+    assert!(s.execute("metadata.set", json!({"item": id.0, "fields": {"Scene": "7", key: "0"}})).is_err());
+    assert_eq!(s.project.item(id).unwrap().metadata, kept);
+
+    s.execute("clip.modifyTimecode", json!({"item": id.0, "reset": true})).unwrap();
+    assert_eq!(start(&s), own, "the reset still finds the file's own start");
+}
+
+/// A view that was saved with such a column opens without it. The command refuses the column, so with it the other ones
+/// could not be chosen, moved or reset any more.
+#[test]
+fn a_view_saved_with_an_internal_column_opens_without_it() {
+    use crate::project_panel::{Column, ViewPreset};
+    let mut s = demo();
+    let shown = s.prefs.project_panel.view.clone();
+    for name in [crate::clip_ops::FILE_TC.to_string(), format!("metadata:{}", crate::clip_ops::FILE_TC)] {
+        let mut saved = s.prefs.clone();
+        let panel = &mut saved.project_panel;
+        panel.view.columns.push(Column { name: name.clone(), width: 110.0 });
+        panel.view.sort.column = name.clone();
+        panel.view.icon_sort.column = name.clone();
+        panel.presets[0] = Some(ViewPreset { name: "Mine".into(), settings: panel.view.clone() });
+        s.prefs = crate::autosave::Preferences::from_value(saved.to_value());
+        assert_eq!(s.prefs.project_panel.view, shown, "{name}: the view");
+        s.execute("project.viewPreset.restore", json!({"slot": 1})).unwrap();
+        assert_eq!(s.prefs.project_panel.view, shown, "{name}: the preset");
+    }
+}
+
 /// The Out Point is the last frame the marks keep, the frame a Source edit places last and the
 /// Project panel's Video Out Point. It read one frame earlier.
 #[test]

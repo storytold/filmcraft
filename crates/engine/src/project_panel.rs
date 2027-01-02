@@ -209,6 +209,24 @@ impl Default for ProjectPanelPrefs {
     }
 }
 
+impl ProjectPanelPrefs {
+    /// Leave the columns of [`INTERNAL_KEYS`] out of the view and the presets. Saved ones may have a key that was
+    /// offered as a column before.
+    pub(crate) fn drop_internal_columns(&mut self) {
+        let internal = |c: &str| is_internal_key(filmcraft_project::find::metadata_key(c).unwrap_or(c));
+        let presets = self.presets.iter_mut().flatten().map(|p| &mut p.settings);
+        for view in std::iter::once(&mut self.view).chain(presets) {
+            view.columns.retain(|c| !internal(&c.name));
+            if internal(&view.sort.column) {
+                view.sort = ViewSettings::default().sort;
+            }
+            if internal(&view.icon_sort.column) {
+                view.icon_sort = ViewSettings::default().icon_sort;
+            }
+        }
+    }
+}
+
 pub const PRESET_SLOTS: usize = 10;
 
 // ------------------------------------------------------------------------------------ columns
@@ -271,7 +289,7 @@ pub const BUILTIN_COLUMNS: [&str; 37] = [
 ];
 
 /// Metadata keys FilmCraft uses for its own bookkeeping (not offered as columns).
-pub const INTERNAL_KEYS: [&str; 3] = [FREEFORM_POS, FREEFORM_STACK, crate::keyboard::POSTER_FRAME_KEY];
+pub const INTERNAL_KEYS: [&str; 4] = [FREEFORM_POS, FREEFORM_STACK, crate::keyboard::POSTER_FRAME_KEY, crate::clip_ops::FILE_TC];
 
 /// Freeform position, stack and arrangement keys (hidden from the Metadata panel).
 pub fn is_freeform_key(k: &str) -> bool {
@@ -991,8 +1009,12 @@ fn view_set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(view_json(s))
 }
 
-/// The column's canonical spelling, or None for an unknown column ("" / "User Order" = None).
+/// The column's canonical spelling, or None for an unknown column ("" / "User Order" = None) and for one of
+/// [`INTERNAL_KEYS`].
 fn canonical_column(p: &Project, shown: &[Column], c: &str) -> Option<String> {
+    if is_internal_key(filmcraft_project::find::metadata_key(c).unwrap_or(c)) {
+        return None;
+    }
     if shown.iter().any(|x| x.name == c) {
         return Some(c.to_string());
     }
@@ -1020,7 +1042,8 @@ fn columns_set(s: &mut Session, p: &Value) -> Result<Value> {
         // custom fields may be added before any item has them
         let name = canonical_column(&s.project, &s.prefs.project_panel.view.columns, &name)
             .unwrap_or_else(|| if filmcraft_project::find::metadata_key(&name).is_some() { name.clone() } else { name.trim().to_string() });
-        if name.is_empty() || filmcraft_project::find::metadata_key(&name).is_some_and(|k| k.trim().is_empty() || is_internal_key(k)) {
+        let key = filmcraft_project::find::metadata_key(&name).unwrap_or(&name);
+        if key.trim().is_empty() || is_internal_key(key) {
             return Err(bad("project.columns.set", "empty or internal column name"));
         }
         if cols.iter().any(|c| c.name == name) {
