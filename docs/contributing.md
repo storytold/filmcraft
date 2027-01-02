@@ -234,6 +234,14 @@ in `params` for a radial reveal centred on a 1280 × 720 sequence. **Linear** us
 instead. Reset Tile Count restores eight without clearing the other settings. Randomize Colors
 changes enabled tint and outline colors in one edit. Transition parameters are static.
 
+For **Stretch Wipe**, try
+`{"direction":"From South","edge_behavior":"Mirrored","exposure":10,"motion_blur":80}`
+in `params` to sweep up from the bottom. Edge Behavior controls how the stretched band
+samples beyond the incoming frame. Clamp repeats its outermost pixels, Mirrored reflects
+the picture and Transparent leaves the sampled area clear. Exposure lifts the middle of
+the band by up to one stop. Motion Blur averages positions of the moving front. Both
+default to zero with Clamp, keeping older edits unchanged.
+
 ### A codec or container crate
 
 1. **Spec first.** Work only from the public specification (ITU-T, ISO/IEC, IETF RFCs, SMPTE,

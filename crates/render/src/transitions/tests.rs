@@ -957,6 +957,53 @@ fn linear_wipe_reveals_from_the_trailing_side() {
 }
 
 #[test]
+fn stretch_wipe_lights_and_blurs_only_the_moving_band() {
+    let a = paint(W, H, |_, _| [0.2, 0., 0., 0.5]);
+    let b = paint(W, H, |_, _| [0., 0., 0.3, 0.5]);
+    let mut e = filmcraft_project::find_effect("stretch_wipe").unwrap().instance();
+    e.param_mut("direction").unwrap().value = ParamValue::Choice(2);
+    e.param_mut("stretch").unwrap().value = ParamValue::Float(12.);
+    let plain = apply(&e, &a, &b, 0.5);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(50.);
+    let lit = apply(&e, &a, &b, 0.5);
+    let at = |img: &Image, y| img.get(W / 2, y);
+    let y = H / 2 - 6;
+    assert!(at(&lit, y)[0] > at(&plain, y)[0] && at(&lit, y)[2] > at(&plain, y)[2]);
+    assert_eq!(at(&lit, y)[3], at(&plain, y)[3]);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(100.);
+    let blurred = apply(&e, &a, &b, 0.5);
+    // Only the moving front reaches this row during the shutter interval.
+    assert!(at(&blurred, H / 2)[0] > at(&plain, H / 2)[0]);
+    for img in [&lit, &blurred] {
+        assert_eq!(at(img, 0), at(&a, 0));
+        assert_eq!(at(img, H - 1), at(&b, H - 1));
+    }
+}
+
+#[test]
+fn stretch_wipe_can_reflect_the_incoming_image_before_it_enters() {
+    let a = frame_a();
+    let b = paint(W, H, |x, _| [0., x / W as f32, 0., 1.]);
+    let mut e = filmcraft_project::find_effect("stretch_wipe").unwrap().instance();
+    let mut old = e.clone();
+    old.params.retain(|id, _| matches!(id.as_str(), "direction" | "angle" | "stretch"));
+    for p in [0.1, 0.35, 0.5, 0.75] {
+        assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p));
+    }
+    // With one frame of stretch, the front starts half a frame to the left at 1/6.
+    e.param_mut("stretch").unwrap().value = ParamValue::Float(W as f64);
+    let cut = |fx: &EffectInstance| apply(fx, &a, &b, 1. / 6.).get(0, H / 2);
+    let clamped = cut(&e);
+    e.param_mut("edge_behavior").unwrap().value = ParamValue::Choice(1);
+    let mirrored = cut(&e);
+    assert!(mirrored[1] > clamped[1]);
+    assert_eq!(mirrored[3], clamped[3]);
+    e.param_mut("edge_behavior").unwrap().value = ParamValue::Choice(2);
+    assert!(cut(&e)[3] < clamped[3]);
+}
+
+#[test]
 fn stretch_wipe_custom_angle_keeps_the_four_stored_directions() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("stretch_wipe").unwrap().instance();
