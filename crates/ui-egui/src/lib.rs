@@ -221,6 +221,8 @@ pub struct FilmcraftApp {
     pub(crate) cut_chords: [bool; 2],
     /// The undo mark of each running value gesture, forgotten when it ends.
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
+    /// The press that last changed a check box, and the undo step it made (`value_edit::one_step_per_press`).
+    pub(crate) press_step: Option<(value_edit::Press, filmcraft_engine::UndoMark)>,
     /// Selection follows ordinary keyframe moves through the session's undo history.
     pub(crate) key_moves: panels::effect_controls::keys::KeyMoves,
     /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the

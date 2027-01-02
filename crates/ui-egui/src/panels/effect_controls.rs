@@ -442,61 +442,66 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             // A keyframe drag is measured in points, so the lanes keep still under a press: a scroll at their edge or a
             // zoom would leave the keyframe behind the pointer.
             let still = ui.input(|i| i.pointer.any_down());
-            let lanes_view = if still { Bind::given(view) } else { Bind::bound(&mut view) };
-            let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), lanes_view, format, end)
-                .playhead(lane_playhead)
-                .list_width(list)
-                .divider_key("effectControls.divider")
-                .show(ui, |ui, key, cell| {
-                    if video_hint_row.as_ref() == Some(&key) && matches!(cell, Cell::Content) {
-                        let hint = tl!("Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time");
-                        IconButton::new(IconId::new("info")).label(hint).tooltip(hint).automation_key("effectControls.graphicTimeHint").show(ui);
-                        return;
-                    }
-                    for ((clip, item, _), build) in clips.iter().zip(&builds) {
-                        let Some(index) = build.infos.iter().position(|row| row.key == key) else { continue };
-                        let Some(content) = build.content.get(index) else { continue };
-                        match content {
-                            rows::RowContent::CustomSetup { effect } if matches!(cell, Cell::Content) => {
-                                if let Some(e) = item.effects.get(*effect) {
-                                    rows::custom_setup_row(app, ui, *clip, *effect, &e.effect);
-                                }
-                            }
-                            rows::RowContent::MaskTools { .. } | rows::RowContent::MaskInverted { .. } if matches!(cell, Cell::Content) => {
-                                crate::panels::masks::mask_cell(app, ui, *clip, content);
-                            }
-                            rows::RowContent::MaskGroup { .. } if matches!(cell, Cell::Trailing) => {
-                                crate::panels::masks::mask_cell(app, ui, *clip, content);
-                            }
-                            rows::RowContent::Param { effect, mask, param } | rows::RowContent::Detail { effect, mask, param, .. } => {
-                                let Some(e) = item.effects.get(*effect) else { continue };
-                                let pd = if mask.is_some() {
-                                    filmcraft_project::mask::mask_param_defs().iter().find(|p| p.id == *param)
-                                } else {
-                                    e.def().and_then(|d| d.param(param))
-                                };
-                                let Some(pd) = pd else { continue };
-                                let p = match mask {
-                                    Some(m) => e.masks.get(*m).and_then(|m| m.param(param)),
-                                    None => e.params.get(*param),
-                                };
-                                if let (rows::RowContent::Param { .. }, Cell::Value, Some(p)) = (content, cell, p) {
-                                    if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
-                                        stabilize_button(app, ui, *clip, *effect, e);
-                                    } else {
-                                        let value = p.value_at(effect_time_now(item, playhead, rate));
-                                        values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
-                                    }
-                                } else if let rows::RowContent::Detail { speed, .. } = content {
-                                    let at = ParamAt { clip: *clip, it: item, idx: *effect, e, mask: *mask, pd };
-                                    graphs::show(app, ui, cell, at, *speed);
-                                }
-                            }
-                            _ => {}
+            // one drag sets the check boxes of every row it passes
+            let shown_rows = Stack::new().fill().toggle_sweep().show(ui, |ui, _| {
+                let lanes_view = if still { Bind::given(view) } else { Bind::bound(&mut view) };
+                PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), lanes_view, format, end)
+                    .playhead(lane_playhead)
+                    .list_width(list)
+                    .divider_key("effectControls.divider")
+                    .show(ui, |ui, key, cell| {
+                        if video_hint_row.as_ref() == Some(&key) && matches!(cell, Cell::Content) {
+                            let hint =
+                                tl!("Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time");
+                            IconButton::new(IconId::new("info")).label(hint).tooltip(hint).automation_key("effectControls.graphicTimeHint").show(ui);
+                            return;
                         }
-                        break;
-                    }
-                });
+                        for ((clip, item, _), build) in clips.iter().zip(&builds) {
+                            let Some(index) = build.infos.iter().position(|row| row.key == key) else { continue };
+                            let Some(content) = build.content.get(index) else { continue };
+                            match content {
+                                rows::RowContent::CustomSetup { effect } if matches!(cell, Cell::Content) => {
+                                    if let Some(e) = item.effects.get(*effect) {
+                                        rows::custom_setup_row(app, ui, *clip, *effect, &e.effect);
+                                    }
+                                }
+                                rows::RowContent::MaskTools { .. } | rows::RowContent::MaskInverted { .. } if matches!(cell, Cell::Content) => {
+                                    crate::panels::masks::mask_cell(app, ui, *clip, content);
+                                }
+                                rows::RowContent::MaskGroup { .. } if matches!(cell, Cell::Trailing) => {
+                                    crate::panels::masks::mask_cell(app, ui, *clip, content);
+                                }
+                                rows::RowContent::Param { effect, mask, param } | rows::RowContent::Detail { effect, mask, param, .. } => {
+                                    let Some(e) = item.effects.get(*effect) else { continue };
+                                    let pd = if mask.is_some() {
+                                        filmcraft_project::mask::mask_param_defs().iter().find(|p| p.id == *param)
+                                    } else {
+                                        e.def().and_then(|d| d.param(param))
+                                    };
+                                    let Some(pd) = pd else { continue };
+                                    let p = match mask {
+                                        Some(m) => e.masks.get(*m).and_then(|m| m.param(param)),
+                                        None => e.params.get(*param),
+                                    };
+                                    if let (rows::RowContent::Param { .. }, Cell::Value, Some(p)) = (content, cell, p) {
+                                        if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
+                                            stabilize_button(app, ui, *clip, *effect, e);
+                                        } else {
+                                            let value = p.value_at(effect_time_now(item, playhead, rate));
+                                            values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
+                                        }
+                                    } else if let rows::RowContent::Detail { speed, .. } = content {
+                                        let at = ParamAt { clip: *clip, it: item, idx: *effect, e, mask: *mask, pd };
+                                        graphs::show(app, ui, cell, at, *speed);
+                                    }
+                                }
+                                _ => {}
+                            }
+                            break;
+                        }
+                    })
+            });
+            let Some(output) = shown_rows.inner else { return };
             keyframes.set(Some(Keyframes { area, shown, view, lanes: lanes_rect, playhead: lane_playhead }));
             if let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {
                 app.ui.effect_controls_split = list_width(*width, rect.width());

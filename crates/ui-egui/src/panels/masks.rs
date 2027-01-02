@@ -512,11 +512,12 @@ pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId,
                 .show(ui, |ui, _| Checkbox::new(Bind::given(m.inverted)).automation_key(format!("{base}.mask{mask}.inverted")).show(ui));
             if let Some(shown) = shown.inner {
                 for event in shown.events {
-                    if let Some(value) = event.value()
-                        && let Err(err) = app.session.execute("masks.set", json!({"clip": clip.0, "effect": idx, "mask": mask, "inverted": value}))
-                    {
-                        app.ui.status = err.to_string();
-                    }
+                    let Some(value) = event.value() else { continue };
+                    crate::value_edit::one_step_per_press(app, ui.ctx(), |app| {
+                        if let Err(err) = app.session.execute("masks.set", json!({"clip": clip.0, "effect": idx, "mask": mask, "inverted": value})) {
+                            app.ui.status = err.to_string();
+                        }
+                    });
                 }
             }
         }

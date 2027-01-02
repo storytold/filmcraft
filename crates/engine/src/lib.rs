@@ -1526,6 +1526,21 @@ impl Session {
         n
     }
 
+    /// Fold every step made since `mark` into the step at `mark`, which keeps its label, so one undo
+    /// takes them all back. Nothing happens when `mark` is the start of the history or has left it.
+    pub fn join_since(&mut self, mark: UndoMark) {
+        let UndoMark(Some(p)) = mark else { return };
+        let Some(at) = self.history.undo.iter().rposition(|u| Arc::as_ptr(&u.1) as usize == p) else { return };
+        if at + 1 == self.history.undo.len() {
+            return;
+        }
+        self.history.undo.truncate(at + 1);
+        if let Some(step) = self.history.undo.last_mut() {
+            step.3 = None; // The step includes several edits.
+        }
+        self.history.merge_key = None;
+    }
+
     /// Edit the active sequence with the edit-algebra context.
     pub fn edit_sequence<R>(&mut self, label: &str, f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>) -> Result<R> {
         self.edit_sequence_as(label, None, f)

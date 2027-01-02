@@ -889,8 +889,15 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             edit.focus = true;
                             edit.focus_passes = 0;
                         }
-                        if let Err(error) = crate::value_edit::run(app, &event, &command, params, &format!("graphics:{}:{}", clip.0, l)) {
-                            app.ui.status = error;
+                        let run = |app: &mut FilmcraftApp| {
+                            if let Err(error) = crate::value_edit::run(app, &event, &command, params, &format!("graphics:{}:{}", clip.0, l)) {
+                                app.ui.status = error;
+                            }
+                        };
+                        if event.value().is_some_and(Value::is_boolean) {
+                            crate::value_edit::one_step_per_press(app, ui.ctx(), run);
+                        } else {
+                            run(app);
                         }
                     }
                 });

@@ -179,7 +179,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .sizing(Sizing::Content)
                 .show(ui, |ui, _| Checkbox::new(Bind::given(*v)).automation_key(key.clone()).show(ui).events);
             if let Some(events) = shown.inner {
-                apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
+                crate::value_edit::one_step_per_press(app, ui.ctx(), |app| apply(app, target, pd.id, events.map(|v| json!(v)), json!(v)));
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
