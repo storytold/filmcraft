@@ -421,6 +421,11 @@ pub struct ExportSettings {
     /// Generated names must claim each file at creation, including numbered stills and MXF audio.
     #[serde(skip)]
     pub exclusive_output: bool,
+    /// When the export was made (Unix time in seconds), for the movie and track headers of MP4,
+    /// MOV and M4A files. None writes no time (0), so the same settings give the same bytes. The
+    /// engine sets it as an export starts; presets and projects never store it (#6194).
+    #[serde(skip)]
+    pub creation_time: Option<u64>,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -528,6 +533,7 @@ impl Default for ExportSettings {
             sink: None,
             output_file: None,
             exclusive_output: false,
+            creation_time: None,
         }
     }
 }
@@ -544,6 +550,11 @@ fn default_qp() -> Option<u32> {
 }
 
 impl ExportSettings {
+    /// [`creation_time`](Self::creation_time) as MP4 and QuickTime files count it: from 1904.
+    pub(crate) fn mp4_creation_time(&self) -> Option<u64> {
+        self.creation_time?.checked_add(filmcraft_isobmff::SECONDS_FROM_1904_TO_1970)
+    }
+
     fn validate_audio_settings(&self) -> Result<()> {
         if self.audio.sample_rate.is_some_and(|rate| rate == 0 || rate > 384_000) {
             return Err(ExportError::Unsupported("output sample rate must be between 1 and 384000 Hz".into()));

@@ -662,8 +662,18 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
 }
 
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
-fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
+fn start_export(
+    s: &mut Session,
+    project: Arc<Project>,
+    seq: ItemId,
+    mut settings: ExportSettings,
+    label: String,
+    kind: crate::JobKind,
+    wait: bool,
+) -> Result<u64> {
     let format = settings.format;
+    // WhatsApp refuses a video whose headers say 0, the year 1904 (#6194)
+    settings.creation_time = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).ok().map(|t| t.as_secs());
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own

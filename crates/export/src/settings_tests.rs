@@ -1315,6 +1315,76 @@ fn metadata_and_quicktime_multiplexer() {
     }
 }
 
+/// The creation time in the media header (`mdhd`) of each track, 0 for none. The reader's own
+/// function falls back to the track header (`tkhd`), which would hide a 0 here.
+fn media_creation_times(bytes: &[u8]) -> Vec<u64> {
+    let start = filmcraft_isobmff::open(bytes).unwrap().moov_offset as usize;
+    let size = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap()) as usize;
+    let moov = &bytes[start..start + size];
+    assert_eq!(&moov[4..8], b"moov");
+    let headers = moov.windows(4).enumerate().filter(|(_, kind)| kind == b"mdhd").map(|(at, _)| &moov[at + 4..]);
+    // the version, three bytes of flags, then the time: 64 bits in version 1, else 32
+    let time = |header: &[u8]| match header[0] {
+        1 => u64::from_be_bytes(header[4..12].try_into().unwrap()),
+        _ => u64::from(u32::from_be_bytes(header[4..8].try_into().unwrap())),
+    };
+    headers.map(time).collect()
+}
+
+/// #6194: a given creation time is in the movie and in every track of each kind of MPEG-4 file.
+/// Without one the headers say 0, and the two files are the same but for those times.
+#[test]
+fn a_given_creation_time_is_in_the_movie_and_every_track() {
+    // 2026-12-30 12:00:00 UTC
+    const MADE: u64 = 1_798_632_000;
+    let (p, seq, m) = matte([0.0, 0.0, 1.0, 1.0], 64, 36, Some(-12.0));
+    let dir = Scratch::new("made");
+    for (format, multiplexer, name) in [
+        (Format::H264, Multiplexer::Mp4, "a.mp4"),
+        (Format::H264, Multiplexer::Mov, "a.mov"),
+        (Format::ProRes, Multiplexer::Mov, "b.mov"),
+        (Format::Aac, Multiplexer::Mp4, "a.m4a"),
+    ] {
+        let write = |creation_time: Option<u64>| {
+            let path = dir.path(name);
+            let s = ExportSettings { format, multiplexer, path: path.clone(), creation_time, ..Default::default() };
+            export(&p, seq, &s, &m, &Progress::default()).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            bytes
+        };
+        let times = |bytes: &[u8]| {
+            let file = filmcraft_isobmff::open(bytes).unwrap();
+            let tracks: Vec<_> = file.tracks.iter().map(|t| file.read_track_creation_time(bytes, t.id).unwrap()).collect();
+            assert!(!tracks.is_empty(), "{name}");
+            (file.read_creation_time(bytes).unwrap(), tracks)
+        };
+        let (dated, undated) = (write(Some(MADE)), write(None));
+        let made = MADE + filmcraft_isobmff::SECONDS_FROM_1904_TO_1970;
+        let (movie, tracks) = times(&dated);
+        assert_eq!(movie, Some(made), "{name}");
+        assert!(tracks.iter().all(|t| *t == Some(made)), "{name}: {tracks:?}");
+        assert_eq!(media_creation_times(&dated), vec![made; tracks.len()], "{name}");
+        let (movie, tracks) = times(&undated);
+        assert_eq!(movie, None, "{name}");
+        assert!(tracks.iter().all(Option::is_none), "{name}: {tracks:?}");
+        // the creation and the modification time of the movie header and of both headers of a track
+        assert_eq!(dated.len(), undated.len(), "{name}");
+        let changed = dated.iter().zip(&undated).filter(|(a, b)| a != b).count();
+        assert!(changed <= 4 * 2 * (1 + 2 * tracks.len()), "{name}: {changed} bytes differ");
+        assert!(write(None) == undated, "{name}: the same settings give the same bytes");
+    }
+}
+
+/// #6194: the creation time belongs to one export, so what is saved of the settings leaves it out.
+#[test]
+fn the_creation_time_is_not_stored_with_the_settings() {
+    let dated = ExportSettings { creation_time: Some(1), ..Default::default() };
+    let stored = serde_json::to_value(&dated).unwrap();
+    assert_eq!(stored, serde_json::to_value(ExportSettings::default()).unwrap());
+    assert_eq!(serde_json::from_value::<ExportSettings>(stored).unwrap().creation_time, None);
+}
+
 #[test]
 fn interlaced_output_is_rejected_honestly() {
     let (p, seq, m) = matte([0.0, 0.0, 1.0, 1.0], 160, 90, None);
