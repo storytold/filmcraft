@@ -1104,7 +1104,8 @@ pub(crate) fn saved_auto_save_dir(scratch: Option<&str>, project_path: &str, pre
         return d;
     }
     let p = std::path::Path::new(project_path);
-    match crate::export_tools::user_folder(&prefs.location) {
+    // A chosen folder that is not there now (a drive that is not plugged in) leaves the folder next to the project.
+    match crate::export_tools::user_folder(&prefs.location).filter(|root| root.is_dir()) {
         Some(root) => root.join(filmcraft_format::autosave::shared_dir_name(p)),
         None => filmcraft_format::autosave::auto_save_dir(p),
     }

@@ -21,14 +21,14 @@ pub fn auto_save_dir(project_path: &Path) -> PathBuf {
 }
 
 /// The folder a project's auto-saves go in under a shared auto-save folder: the project's name and a short hash of its
-/// absolute path, so two projects of the same name in different folders keep their own histories, and a project saved
-/// by a relative path shares its history with the same file opened by its absolute path. A moved project starts a new
-/// one.
+/// resolved path, so two projects of the same name in different folders keep their own histories, and one file reached
+/// by a relative path or through a link shares its history with the same file reached by its real path. A file not yet
+/// on disk is named by its absolute path. A moved project starts a new one.
 pub fn shared_dir_name(project_path: &Path) -> String {
     use sha2::{Digest, Sha256};
     let name = file_stem(&project_path.file_stem().map(|n| n.to_string_lossy()).unwrap_or_default());
-    let absolute = std::path::absolute(project_path).unwrap_or_else(|_| project_path.to_path_buf());
-    let digest = Sha256::digest(absolute.to_string_lossy().as_bytes());
+    let resolved = std::fs::canonicalize(project_path).or_else(|_| std::path::absolute(project_path)).unwrap_or_else(|_| project_path.to_path_buf());
+    let digest = Sha256::digest(resolved.to_string_lossy().as_bytes());
     let tag: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
     format!("{name}-{tag}")
 }
