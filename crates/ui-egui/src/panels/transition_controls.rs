@@ -200,7 +200,8 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
     };
     let Some((x, align, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
-    let (rate, drop_frame) = (seq.settings.frame_rate.sane(), seq.settings.drop_frame);
+    let rate = seq.settings.frame_rate.sane();
+    let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
     let center = [f64::from(seq.settings.width) * 0.5, f64::from(seq.settings.height) * 0.5];
     let radial = x.effect.effect == "radial_wipe";
     let iris = radial && matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
@@ -210,8 +211,6 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         // Each control starts at the value column; the alignment menu and the check box are as wide as their content.
         Field::new(tl!("Duration")).show(ui, |ui, _| {
             let mut duration = x.duration;
-            let format = TimeFormat::timecode(rate).drop_frame(drop_frame);
-            // A boxed field as wide as its timecode, as production's.
             let shown = TimecodeField::new(tl!("Duration"), Bind::bound(&mut duration), format)
                 .sizing(Sizing::Content)
                 .min(rate.tick_of(1))
@@ -465,7 +464,7 @@ pub fn open_duration(app: &mut FilmcraftApp, ctx: &egui::Context, id: Transition
     let Some((x, _, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
     let rate = seq.settings.frame_rate.sane();
-    let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame);
+    let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
     let frames = rate.frame_at(x.duration).max(1);
     if let Err(error) = app.session.execute("timeline.select", json!({"transitions": [id.0]})) {
         app.ui.status = error.to_string();

@@ -312,6 +312,35 @@ fn dragging_a_transition_end_or_middle() {
     assert_eq!((back["start"].as_i64(), back["duration"].as_i64()), (Some(c.start), Some(c.duration)), "{undo_before}");
 }
 
+#[test]
+fn transition_duration_follows_the_sequence_display_and_edits_in_feet() {
+    let mut d = Driver::demo();
+    let c = d.crossing();
+    let frame = frame_ticks(d.rate());
+    let tid = format!("timeline.transition.{}", c.id);
+    d.exec("sequence.settings", json!({"videoDisplay":"feet35"}));
+    d.exec("sequence.setTransition", json!({"transition":c.id,"frames":17}));
+    d.frames(3);
+    let (x, y, w, h, _) = d.find(&tid).unwrap();
+    d.ok("ui.click", json!({"x":x+w/2.0,"y":y+h/2.0,"count":2}));
+    d.frames(3);
+    assert_eq!(d.value("transitionDuration.value").as_deref(), Some("1+01"));
+    d.snapshot("transition-duration-feet");
+    d.click("transitionDuration.value");
+    d.ok("ui.type", json!({"text":"1+03"}));
+    d.ok("ui.key", json!({"key":"Enter"}));
+    d.frames(3);
+    d.click("transitionDuration.ok");
+    assert_eq!(d.transition(c.id).unwrap()["duration"], 19 * frame);
+    assert_eq!(d.value("effectControls.transition.duration").as_deref(), Some("1+03"));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(c.id).unwrap()["duration"], 17 * frame);
+    d.exec("sequence.settings", json!({"videoDisplay":"frames"}));
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(5);
+    assert_eq!(d.value("timeline.transitionSettings.duration").as_deref(), Some("17"));
+}
+
 /// Double-clicking a transition opens Set Transition Duration, whose OK sets the duration
 /// (following the alignment); Effect Controls' Alignment menu re-aligns it on the cut.
 #[test]

@@ -50,6 +50,8 @@ Finish typing in a value field and click outside it before undoing a timeline ed
    to stop. The picture should gradually appear.
 
 You can also click the transition once and change **Duration** in **Effect Controls**.
+Both Duration fields and the Export preview counter follow **Display Format** in Sequence Settings.
+In Feet + Frames (35mm), for example, enter `1+03` for a 19-frame fade.
 Undo the duration change or the transition application with **Edit ▸ Undo**, one edit at a time.
 
 If a clip touches another clip at that edge, FilmCraft makes a transition between the two

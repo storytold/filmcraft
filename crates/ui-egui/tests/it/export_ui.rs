@@ -614,6 +614,23 @@ fn sample_size_lists_every_size_and_greys_out_what_the_format_cannot_store() {
 }
 
 #[test]
+fn export_preview_formats_both_ends_of_the_range_in_sequence_units() {
+    let mut d = Driver::new("preview-units");
+    d.exec("sequence.settings", json!({"fps":24,"videoDisplay":"feet16"}));
+    d.ok("ui.set", json!({"mode":"export"}));
+    d.frames(2);
+    d.ok("ui.set", json!({"export":{"range":"custom","customStart":2.0,"customEnd":4.0}}));
+    d.frames(2);
+    d.click("export.preview.first");
+    assert_eq!(d.find_element("export.preview.timecode").unwrap()["label"], "1+08 / 2+15");
+    assert!(d.harness.query_by_label("1+08 / 2+15").is_some());
+    d.snapshot("export-preview-feet");
+    d.exec("sequence.settings", json!({"videoDisplay":"frames"}));
+    d.click("export.preview.last");
+    assert_eq!(d.find_element("export.preview.timecode").unwrap()["label"], "95 / 95");
+}
+
+#[test]
 fn export_preview_plays_steps_and_scrubs_without_changing_settings() {
     use filmcraft_ui_egui::dock::PanelKind;
     let mut d = Driver::new("preview");

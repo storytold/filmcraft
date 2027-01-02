@@ -64,10 +64,11 @@ fn preview_transport(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::ui::value_drag::Slider;
 
     let Some((first, last)) = preview_bounds(app) else { return };
-    let rate = app.session.sequence_rate();
+    let Some(seq) = app.session.active_sequence() else { return };
+    let settings = &seq.settings;
+    let rate = settings.frame_rate;
     let frame = rate.frame_at(app.session.playhead());
-    let drop = app.session.active_sequence().is_some_and(|q| q.settings.drop_frame);
-    let tc = |f| filmcraft_time::format_timecode_frames(f, rate, drop);
+    let tc = |f| filmcraft_time::format_time(rate.tick_of(f), rate, settings.drop_frame, settings.display, settings.sample_rate as i64);
     Text::new(format!("{} / {}", tc(frame), tc(last))).role(TypeRole::Mono).automation_key("export.preview.timecode").show(ui);
     let scrub = Slider::new(Bind::given(frame.clamp(first, last) as f64), first as f64..=last as f64)
         .step(1.0)
