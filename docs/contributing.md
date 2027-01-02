@@ -226,6 +226,11 @@ stream is cut into blocks (there are tests for this).
    {...}, "reverse": bool}` and edited with `sequence.setTransition`; `effects.list {"folder":
    "Video Transitions/Wipe", "detail": true}` lists it with its parameters.
 
+For Flip Motion, **Flip Duration** sets how much of the transition the turn takes. A new
+flip uses 55% so the incoming shot fills most of the picture at the cut. The remaining
+time shows the incoming shot. Reverse plays that timing backwards. Older projects keep
+the full turn, which you can also set with `"params": {"flip_duration": 100}`.
+
 For the Mosaic transition, `grid` defaults to **Pixels**. This preserves `block_size` and
 `dissolve` in existing projects. In Effect Controls or the transition popup, choose **Tile Count**
 to set 1–100 tiles across the frame. For example, pass

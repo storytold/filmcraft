@@ -54,6 +54,30 @@ fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
 }
 
 #[test]
+fn flip_motion_turns_before_the_cut_and_saved_flips_keep_the_full_turn() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("flip_motion").unwrap().instance();
+    for direction in 0..4 {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(direction);
+        let before = apply(&e, &a, &b, 0.25);
+        let cut = apply(&e, &a, &b, 0.5);
+        assert!(mean_abs(&before, &a) < mean_abs(&before, &b));
+        assert!(mean_abs(&cut, &b) < 0.1, "incoming face should fill most of the picture at the cut, direction {direction}");
+
+        let mut saved = e.clone();
+        saved.params.remove("flip_duration");
+        let edge = apply(&saved, &a, &b, 0.5);
+        assert!(edge.px.as_chunks::<4>().0.iter().filter(|p| p[3] < 0.5).count() > W * H / 2, "old turn is edge-on at the cut");
+        let mut full = e.clone();
+        full.param_mut("flip_duration").unwrap().value = ParamValue::Float(100.);
+        for p in [0.25, 0.5, 0.75] {
+            assert_eq!(apply(&saved, &a, &b, p), apply(&full, &a, &b, p));
+        }
+    }
+}
+
+#[test]
 fn camera_dissolve_can_move_without_retiming_either_shot() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();

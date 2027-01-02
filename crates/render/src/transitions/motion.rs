@@ -359,8 +359,14 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let flip = id == "flip_motion";
             let sign = if horiz { dx.signum() } else { -dy.signum() };
             let blur = if flip { shutter(t, 0.06) } else { (0.0, 1) };
+            let duration = if flip { t.frac("flip_duration").clamp(0.1, 1.0) } else { 1.0 };
+            // Once the earliest shutter sample has landed, show the incoming frame directly.
+            if t.p - blur.0 * 0.5 >= duration {
+                return Some(t.b.clone());
+            }
             scene(t, focal, blur, move |q| {
                 let (e, back) = if flip {
+                    let q = (q / duration).min(1.0);
                     // ease in, then settle with a small overshoot
                     (if q < 0.5 { ease_in(q * 2.0) * 0.5 } else { 0.5 + back_out(q * 2.0 - 1.0, 1.2) * 0.5 }, 0.25 * bell(q))
                 } else {
