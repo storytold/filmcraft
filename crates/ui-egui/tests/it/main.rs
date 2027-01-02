@@ -49,6 +49,7 @@ mod menus_ui;
 mod meters_ui;
 mod mixer_ui;
 mod multicam_ui;
+mod muted_wave_ui;
 mod native_dialogs_ui;
 mod native_windows_ui;
 mod nest_editing_ui;

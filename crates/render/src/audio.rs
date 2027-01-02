@@ -208,6 +208,11 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
     ((a.cos() * k).min(1.0), (a.sin() * k).min(1.0))
 }
 
+/// Whether Essential Sound ▸ Mute silences the clip, whatever its effects and gains are.
+pub fn muted(item: &TrackItem) -> bool {
+    item.essential.as_ref().is_some_and(|e| e.mute)
+}
+
 /// `timing` is the clip as stored: keyframed volume and pan are evaluated on its media time, not on
 /// `item`'s, whose `source_in` a transition's handles have shifted.
 fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window, sources: &dyn SourceProvider, out: &mut AudioBuffer, live: &ClipLive) {
@@ -219,7 +224,7 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     if a1 <= a0 {
         return;
     }
-    if item.essential.as_ref().is_some_and(|e| e.mute) {
+    if muted(item) {
         return;
     }
     let w = out.channels.len();

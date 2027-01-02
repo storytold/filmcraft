@@ -458,7 +458,8 @@ impl Waveform {
         let Self { body, shown, col, dynamic, boost_quiet } = self;
         let bottom = body.max.y - 1.0;
         let height = bottom - body.min.y;
-        let gain = waveform_display_gain(peaks.max, it.gain_db, boost_quiet);
+        // a clip muted in Essential Sound is silent: its waveform is flat
+        let gain = if filmcraft_render::audio::muted(it) { 0.0 } else { waveform_display_gain(peaks.max, it.gain_db, boost_quiet) };
         let volume = crate::panels::timeline_volume::waveform_gain(it);
         let mut mesh = egui::Mesh::default();
         let dur_px = body.width().max(1.0);
