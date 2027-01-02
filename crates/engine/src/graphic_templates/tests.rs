@@ -164,6 +164,84 @@ fn template_export_install_apply_round_trip() {
     assert!(s2.execute("graphics.template.list", json!({"source": "user"})).unwrap().as_array().unwrap().is_empty());
 }
 
+/// Export refuses a slider whose range is reversed (`min` 10, `max` 0).
+#[test]
+fn export_refuses_a_reversed_slider_range() {
+    let mut s = demo("gt-reversed-export");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Hi", "size": 100})).unwrap());
+    let reversed = json!([{"layer": 0, "param": "size", "kind": "slider", "min": 10, "max": 0, "id": "sz"}]);
+    let err = s.execute("graphics.template.export", json!({"clip": c.0, "name": "Reversed", "controls": reversed})).unwrap_err();
+    assert!(matches!(&err, crate::EngineError::BadParams { cmd, .. } if cmd == "graphics.template.export"), "{err}");
+}
+
+/// A slider whose range is reversed (`min` 10, `max` 0) made `graphics.template.set` panic
+/// in `f64::clamp`. A hand-made template file is normalized when read, and a reversed range
+/// already kept on a placed clip clamps without panicking.
+#[test]
+fn reversed_slider_range_never_panics_template_set() {
+    let mut s = demo("gt-reversed-slider");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Hi", "size": 100})).unwrap());
+    let ok = json!([{"layer": 0, "param": "size", "kind": "slider", "min": 0, "max": 10, "id": "sz"}]);
+    let r = s.execute("graphics.template.export", json!({"clip": c.0, "name": "Reversed", "controls": ok})).unwrap();
+    let path = r["path"].as_str().unwrap().to_string();
+    // a hand-edited (or older) file with the bounds swapped
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["controls"][0]["min"] = json!(10.0);
+    file["controls"][0]["max"] = json!(0.0);
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+
+    let placed = clip_of(&s.execute("graphics.template.apply", json!({"template": path})).unwrap());
+    let set = |s: &mut Session, v: f64| {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.execute("graphics.template.set", json!({"clip": placed.0, "values": {"sz": v}}))));
+        assert!(matches!(r, Ok(Ok(_))), "set {v}: {r:?}");
+        let ctl = s.execute("graphics.template.controls", json!({"clip": placed.0})).unwrap();
+        let c = &ctl["controls"][0];
+        let (lo, hi, value) = (c["min"].as_f64().unwrap(), c["max"].as_f64().unwrap(), c["value"].as_f64().unwrap());
+        assert!(lo <= hi, "the placed control keeps an ordered range: {c}");
+        assert!((lo..=hi).contains(&value), "value inside the range: {c}");
+    };
+    set(&mut s, 5.0);
+    set(&mut s, 50.0);
+
+    // a reversed range already stored on a clip (a project saved before the fix)
+    s.edit_sequence("test", move |q, _, _| {
+        let (_, it) = q.find_item_mut(placed).ok_or(filmcraft_edit::EditError::NoItem(placed))?;
+        if let Some(ctl) = it.graphic.as_mut().and_then(|g| g.template.as_mut()).and_then(|l| l.controls.first_mut()) {
+            (ctl.min, ctl.max) = (Some(10.0), Some(0.0));
+        }
+        Ok(())
+    })
+    .unwrap();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.execute("graphics.template.set", json!({"clip": placed.0, "values": {"sz": 50}}))));
+    assert!(matches!(r, Ok(Ok(_))), "{r:?}");
+    let it = item(&s, placed);
+    let size = it.effects.iter().find_map(|e| e.param("size")).and_then(|p| p.value.as_f64()).unwrap();
+    assert!((0.0..=10.0).contains(&size), "{size}");
+}
+
+/// A slider bounded on one side only keeps that bound and leaves the other side open: values on the open side are
+/// stored as set (and read back unchanged), a value past the bound stops at it.
+#[test]
+fn a_one_sided_slider_keeps_values_on_its_open_side() {
+    for (bound, at) in [("min", 200.0), ("max", -5.0)] {
+        let mut s = demo(&format!("gt-one-sided-{bound}"));
+        let c = clip_of(&s.execute("graphics.newText", json!({"text": "Hi"})).unwrap());
+        let mut control = json!({"layer": 0, "param": "rotation", "kind": "slider", "id": "turn"});
+        control[bound] = json!(at);
+        let r = s.execute("graphics.template.export", json!({"clip": c.0, "name": format!("One sided {bound}"), "controls": [control]})).unwrap();
+        let placed = clip_of(&s.execute("graphics.template.apply", json!({"template": r["path"]})).unwrap());
+        let mut set = |v: f64| {
+            s.execute("graphics.template.set", json!({"clip": placed.0, "control": "turn", "value": v})).unwrap();
+            s.execute("graphics.template.controls", json!({"clip": placed.0})).unwrap()["controls"][0]["value"].as_f64().unwrap()
+        };
+        // two values inside the bound, the second further from it
+        let open = if bound == "min" { 1.0 } else { -1.0 };
+        let (near, far) = (at + 10.0 * open, at + 60.0 * open);
+        assert_eq!((set(near), set(far)), (near, far), "{bound}: values on the open side round-trip");
+        assert_eq!(set(at - 50.0 * open), at, "{bound}: a value past the bound stops at it");
+    }
+}
+
 #[test]
 fn mogrt_files_are_never_read() {
     let mut s = demo("gt-mogrt");

@@ -217,3 +217,50 @@ fn install_refused_shows_the_reason_on_the_status_bar() {
     let msg = st["ui"]["status"].as_str().unwrap_or_default().to_lowercase();
     assert!(msg.contains("zip archive"), "the refused install left no visible reason: {:?}", st["ui"]["status"]);
 }
+
+/// A template slider bounded on one side only (`min` 200 and no maximum, or `max` -5 and no minimum) was drawn with
+/// the bound on the wrong end (100 to 200, -5 to 0), so every drag clamped back to the bound in the engine and the
+/// control was stuck. Dragging it to two places now gives two values the engine keeps, on the bound's side, and each
+/// reads back unchanged when set again through `graphics.template.set`.
+#[test]
+fn a_one_sided_template_slider_drags_to_two_values_the_engine_keeps() {
+    for (case, bound) in [("min", ("min", 200.0)), ("max", ("max", -5.0))] {
+        let mut d = Driver::demo(&format!("one-sided-{case}"));
+        d.exec("playhead.set", json!({"seconds": 300}));
+        let text = d.exec("graphics.newText", json!({"text": "Turn"}));
+        // rotation has no default range, so the exported control keeps only the given bound
+        let mut control = json!({"layer": 0, "param": "rotation", "kind": "slider", "id": "turn"});
+        control[bound.0] = json!(bound.1);
+        let exported = d.exec("graphics.template.export", json!({"clip": text["clip"], "name": format!("One sided {case}"), "controls": [control]}));
+        d.exec("playhead.set", json!({"seconds": 600}));
+        let clip = d.exec("graphics.template.apply", json!({"template": exported["path"]}))["clip"].as_u64().unwrap();
+        let read = |d: &mut Driver| d.exec("graphics.template.controls", json!({"clip": clip}))["controls"][0].clone();
+        let saved = read(&mut d);
+        assert_eq!(saved[bound.0].as_f64(), Some(bound.1), "{saved}");
+        assert!(saved[if bound.0 == "min" { "max" } else { "min" }].is_null(), "one-sided: {saved}");
+
+        d.exec("timeline.select", json!({"clips": [clip]}));
+        d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+        d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+        d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit"}}));
+        d.frames(4);
+        let mut values = Vec::new();
+        for fx in [0.2, 0.8] {
+            let at = json!({"id": "gfxTemplates.control.turn", "fx": fx});
+            d.ok("ui.drag", json!({"from": {"id": "gfxTemplates.control.turn"}, "to": at, "steps": 8}));
+            d.frames(3);
+            values.push(read(&mut d)["value"].as_f64().unwrap_or_else(|| panic!("{case}: no value")));
+        }
+        assert!(values[0] < values[1], "{case}: two slider positions gave {values:?}");
+        for &v in &values {
+            if bound.0 == "min" {
+                assert!(v >= bound.1, "{case}: {v} below the minimum");
+            } else {
+                assert!(v <= bound.1, "{case}: {v} above the maximum");
+            }
+            // the value the slider produced is one the engine keeps as it is
+            d.exec("graphics.template.set", json!({"clip": clip, "control": "turn", "value": v}));
+            assert_eq!(read(&mut d)["value"].as_f64(), Some(v), "{case}: {v} did not round-trip");
+        }
+    }
+}
