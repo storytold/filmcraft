@@ -84,6 +84,18 @@ ranges do not show this warning. `export_ui::single_frame_in_out_warning_updates
 checks the warning and duration as marks and range selections change; the same test can render
 `export-single-frame-warning.png` with `FILMCRAFT_UI_SNAPSHOT_DIR`.
 
+## Export caption warning
+
+Before a video export, Export mode shows `export.captions.warning` when enabled caption tracks have
+visible text in the selected range and neither burn-in nor a caption sidecar would keep it. The
+sidecar holds only the first caption track, so text on other enabled tracks still shows the warning.
+The warning appears even while the Captions section is collapsed and applies to both Export and Send
+to Queue. `export.captions.burn` (Burn Captions Into Video) enables burn-in, the live region then
+reads "Caption burning is enabled." (shown only when burning has text to draw), and focus moves to
+Send to Queue. Exporting without captions remains possible.
+`export_ui::export_offers_to_burn_captions_that_would_be_omitted` and
+`export_ui::caption_notices_follow_the_text_that_export_keeps` cover the cases.
+
 ## Control input limits
 
 The control channel bounds `ui.click` to 10 clicks and `ui.drag` to 1024 movement steps (#2784).

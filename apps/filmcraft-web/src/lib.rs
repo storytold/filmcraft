@@ -46,6 +46,18 @@ thread_local! {
     static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
     static CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
     static INFO: RefCell<serde_json::Value> = const { RefCell::new(serde_json::Value::Null) };
+    /// The folder the app's files (the glue, the wasm and the font files) are in, when `start` was
+    /// given one: a host page that loads the glue from its own document has a different folder.
+    static ASSET_BASE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The URL of the app's font file `name`: beside the app's files (`start`'s asset base, with a
+/// trailing `/`), or relative to the page when no base was given (the standalone page).
+pub(crate) fn asset_url(name: &str) -> String {
+    ASSET_BASE.with(|base| match base.borrow().as_deref() {
+        Some(base) => format!("{base}{name}"),
+        None => name.to_owned(),
+    })
 }
 
 /// Run `f` on the UI thread at the next frame.
@@ -146,9 +158,50 @@ fn query_flag(name: &str) -> bool {
     web_sys::window().and_then(|w| w.location().search().ok()).and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok()).is_some_and(|p| p.has(name))
 }
 
+/// The Simplified Chinese face, served beside the wasm as a static file (`xtask web` copies it
+/// from craft-fonts). It is not in the wasm binary and not in `fonts/ui/`, so it is fetched only
+/// when Chinese is chosen.
+const WEB_CHINESE_FONT: &str = "filmcraft-cjk-sc.otf";
+
+/// Fetch the Chinese face for request `id` and hand the bytes (or the failure) back to the app.
+/// The app ignores the answer when a later choice superseded the request.
+fn request_language_font(language: &str, request_id: u64) {
+    if language != "zh-cn" {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        let fetched = async {
+            let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
+            let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(&asset_url(WEB_CHINESE_FONT))).await?.dyn_into()?;
+            if !response.ok() {
+                return Err(JsValue::from_str("font download failed"));
+            }
+            let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer()?).await?;
+            let bytes = js_sys::Uint8Array::new(&buffer);
+            if bytes.length() as usize > filmcraft_ui_egui::appearance::MAX_WEB_FONT_BYTES {
+                return Err(JsValue::from_str("font is too large"));
+            }
+            Ok::<Vec<u8>, JsValue>(bytes.to_vec())
+        }
+        .await;
+        post(move |web, ctx| {
+            if let Err(error) = &fetched {
+                log::warn!("language font {WEB_CHINESE_FONT}: {error:?}");
+            }
+            web.app.complete_web_font(ctx, request_id, fetched.map_err(|e| format!("{e:?}")));
+        });
+    });
+}
+
 /// Entry point (called by the page's bootstrap script once the wasm module is instantiated).
+///
+/// `asset_base` is the URL of the folder the app's files are in (`new URL("./", import.meta.url)`
+/// from the module that imports the glue). A host page that runs the app in its own document needs
+/// it, because the font files are fetched from there and not from the host's page. Omitted, the
+/// font files are fetched relative to the page, as the standalone page does.
 #[wasm_bindgen]
-pub async fn start(canvas_id: String) -> Result<(), JsValue> {
+pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), JsValue> {
+    ASSET_BASE.with(|base| *base.borrow_mut() = asset_base.map(|b| if b.ends_with('/') { b } else { format!("{b}/") }));
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     let t0 = web_time::Instant::now();
     let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
@@ -248,6 +301,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 }
                 let mut app = FilmcraftApp::new(session, &ctx)
                     .with_font_source(filmcraft_ui_egui::appearance::FontSource::default().with_fetcher(Arc::new(fonts::BrowserFetcher)));
+                app.hooks.request_language_font = Some(Box::new(request_language_font));
                 let wake = ctx.clone();
                 let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::new(move || wake.request_repaint()));
                 let (tx, rx) = std::sync::mpsc::channel();

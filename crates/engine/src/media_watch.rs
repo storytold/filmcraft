@@ -423,8 +423,9 @@ impl Session {
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
         for (id, path, info, record, src) in fresh {
-            if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
-                m.info = info;
+            let Some(it) = p.item_mut(id) else { continue };
+            crate::clip_ops::take_file_info(it, info);
+            if let Some(m) = it.as_media_mut() {
                 // from the open above: a file renamed over the path since must not become the one Make Offline may delete (#5863)
                 if record.identity.is_some() {
                     m.identity = record.identity;

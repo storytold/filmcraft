@@ -1,6 +1,7 @@
 use super::common::{items_p, media_root};
 use super::enabled::extract_items;
 use super::{AudioChannelMap, AudioChannels, EngineError, ItemId, ItemKind, MediaRef, Result, Session, Tick, TimeRange, Value, bad, json, str_p};
+use crate::media_pool::{combined_audio, mxf_layout, read_file_audio};
 
 // ---------------------------------------------------------------------------------------------
 // Clip: Audio Options
@@ -17,7 +18,9 @@ pub(super) fn breakout_to_mono(s: &mut Session, p: &Value) -> Result<Value> {
         for i in &items {
             let Some(it) = pr.item(*i).cloned() else { continue };
             let Some(m) = it.as_media() else { continue };
-            let n = m.info.audio().map_or(1, |a| a.channels).max(1) as u16;
+            // The channels of a multi-track MXF are broken out across all its tracks: the new items read them as one stream.
+            let info = if mxf_layout(&m.info).is_empty() { m.info.clone() } else { combined_audio(&m.info) };
+            let n = info.audio().map_or(1, |a| a.channels).max(1) as u16;
             let bin = pr.root.parent_of(*i).filter(|b| *b != pr.root.id);
             for c in 0..n {
                 let suffix = match (n, c) {
@@ -26,6 +29,7 @@ pub(super) fn breakout_to_mono(s: &mut Session, p: &Value) -> Result<Value> {
                     _ => format!("Ch {}", c + 1),
                 };
                 let mut mm = m.clone();
+                mm.info = info.clone();
                 mm.interpret.audio_channels = Some(AudioChannelMap { format: AudioChannels::Mono, clips: vec![vec![c]] });
                 mm.mark_in = None;
                 mm.mark_out = None;
@@ -35,6 +39,7 @@ pub(super) fn breakout_to_mono(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(copy) = pr.item_mut(id) {
                     copy.custom_label_color = it.custom_label_color;
                 }
+                super::copy_file_tc(pr, it.id, id);
                 made.push(id);
             }
         }
@@ -83,7 +88,7 @@ fn extract_each(s: &mut Session, p: &Value) -> Result<Value> {
         let sr = a.sample_rate.max(8000);
         let start = range.start.to_units_floor(sr as i64);
         let frames = (range.end().to_units_floor(sr as i64) - start).max(0) as usize;
-        let buf = src.audio(start, frames, sr).map_err(|e| EngineError::Other(format!("{name}: {e}")))?;
+        let buf = read_file_audio(&*src, start, frames, sr).map_err(|e| EngineError::Other(format!("{name}: {e}")))?;
         let ch = buf.channel_count().max(1);
         let mut inter = Vec::with_capacity(frames * ch);
         for i in 0..frames {

@@ -80,7 +80,13 @@ mod tests {
     use craft::automation::agents::{TOKEN_FILE, read_connection};
     use craft::automation::client::ControlClient;
     use serde_json::json;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    /// A link whose file work is done when `sync` returns.
+    fn link(dir: &std::path::Path) -> AgentLink {
+        AgentLink::new(Some(dir.to_path_buf()), "FilmCraft test").jobs(Arc::new(craft::host::InlineJobs))
+    }
 
     /// The link follows the launcher's switch without a restart: on, it listens and publishes the
     /// connection, and a client's request reaches the app as one of its own control requests, its
@@ -90,7 +96,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
         let settings = Integrations::default();
-        let mut agents = Agents::new(AgentLink::new(Some(dir.path().to_path_buf()), "FilmCraft test"), AgentSwitch::fixed(true, true));
+        let mut agents = Agents::new(link(dir.path()), AgentSwitch::fixed(true, true));
         let requests = agents.sync(&settings, &ctx).requests.expect("the started server hands over its requests");
         let port = agents.status().port.expect("listening while the switch allows");
         assert!(read_connection(dir.path()).unwrap().is_some_and(|c| c.port == port));
@@ -127,7 +133,7 @@ mod tests {
     fn without_the_flag_the_apps_own_setting_lets_agents_in() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        let mut agents = Agents::new(AgentLink::new(Some(dir.path().to_path_buf()), "FilmCraft test"), AgentSwitch::fixed(false, true));
+        let mut agents = Agents::new(link(dir.path()), AgentSwitch::fixed(false, true));
         let mut settings = Integrations::default();
         agents.sync(&settings, &ctx);
         assert_eq!(agents.status().port, None, "nothing listens by default, whatever the launcher says");

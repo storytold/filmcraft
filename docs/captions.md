@@ -116,6 +116,15 @@ Captions are set in the track's font and font style (Inter SemiBold by default, 
 kerning, bidi); italics/bold markup is not yet drawn differently. The captions of a nested sequence
 are part of the nest's picture: they are drawn wherever the nest is shown, in the Program monitor
 and in every export, whether or not the outer sequence shows or burns in its own.
+
+Export mode warns (`export.captions.warning`) before a video export when enabled caption tracks have
+visible text in the selected range that the file would not contain. Its **Burn Captions Into Video**
+action (`export.captions.burn`) turns burn-in on, announces "Caption burning is enabled." and moves
+focus to Send to Queue. The warning stays away when burn-in is on, for audio-only exports, when the
+range has no visible text on an enabled track, and when a caption sidecar is set and the text is on
+the sidecar's track. The sidecar holds only the first caption track, so text on other enabled tracks
+still triggers the warning. Exporting without captions remains possible.
+
 Without an Out point (and for Entire Sequence), an export ends with the last video or audio
 clip: captions that run past it are cut there instead of adding black frames, and a caption
 sidecar stops at the same point. Where no clip is left after the export's start (a sequence with

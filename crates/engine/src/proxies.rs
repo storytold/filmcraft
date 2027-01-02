@@ -152,9 +152,8 @@ fn transcode_with_file(
     let rate = clip.frame_rate();
     // The timecode is the opened file's, as the pictures are: the stored one may be of a file that
     // another has replaced since. A start set with Modify Timecode stays, counted at the clip's
-    // rate, as it was typed. `FILE_TC` alone doesn't tell: it outlives a relink or a read anew,
-    // which puts the file's own start back.
-    let by_hand = source.metadata.contains_key(crate::clip_ops::FILE_TC) && info.start_timecode != src.info().start_timecode;
+    // rate, as it was typed.
+    let by_hand = crate::clip_ops::start_set_by_hand(source, src.info().start_timecode);
     let (timed, timed_rate) = if by_hand { (info, rate) } else { (src.info(), src.info().frame_rate()) };
     let (file_start, drop_frame) = (timed.start_timecode, timed.drop_frame_timecode);
     // The transcode's clip is described by the opened file's info, as its pictures and its
@@ -970,6 +969,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
         }
     }
     let mut job = Value::Null;
+    let mut not_transcoded = Vec::new();
     match ing.action {
         IngestAction::CreateProxies | IngestAction::CopyAndCreateProxies => {
             let p = json!({"items": items.iter().map(|i| i.0).collect::<Vec<_>>(), "preset": if ing.preset.is_empty() { DEFAULT_PROXY_PRESET } else { ing.preset.as_str() }, "destination": destination.as_ref().map(|d| d.to_string_lossy().into_owned())});
@@ -986,6 +986,13 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
                 let Some((clip, path, name)) = media_path(&s.project, i) else { continue };
                 // a transcode is made of the file the item opens
                 if clip.info.video.is_none() || opens_without_video(s, i) {
+                    continue;
+                }
+                // A transcode holds one audio stream and replaces the original, so it would drop the others.
+                if s.media.full_res_source(&s.project, i, &*s.services).is_some_and(|src| src.info().audio_streams.len() > 1) {
+                    let reason = format!("{name} has several audio streams, which a transcode can't keep: it stays linked to the original");
+                    s.toast(format!("Ingest: {reason}"));
+                    not_transcoded.push(json!({"item": i.0, "reason": reason}));
                     continue;
                 }
                 let dir = match &destination {
@@ -1005,7 +1012,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
         }
         IngestAction::Copy => {}
     }
-    Ok(json!({"copied": copied, "job": job}))
+    Ok(json!({"copied": copied, "job": job, "notTranscoded": not_transcoded}))
 }
 
 pub fn commands() -> Vec<CommandSpec> {

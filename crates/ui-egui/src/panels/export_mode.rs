@@ -10,6 +10,7 @@
 //! Automation ids: `export.fileName`, `export.location`, `export.preset`, `export.preset.more`,
 //! `export.format`, `export.section.<video|audio|multiplexer|captions|effects|metadata>`,
 //! `export.video.*`, `export.audio.*`, `export.effects.*`, `export.metadata.*`, `export.range`,
+//! `export.captions.warning` and `export.captions.burn` when the selected range would omit captions,
 //! `export.preview.seek` (integer `frame`), `export.preview.toggle|first|last|stepBack|stepForward`,
 //! `export.preview.scrub`, `export.preview.timecode`, `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`.
 use filmcraft_engine::export::presets::{DEFAULT_PRESET, preset_key};
@@ -50,6 +51,9 @@ pub struct ExportUi {
     /// File name without extension, and the folder.
     pub file_name: String,
     pub location: String,
+    /// Whether the displayed folder still follows the default.
+    #[serde(skip)]
+    pub(crate) location_uses_default: bool,
     /// `entire` | `inOut` | `workArea` | `custom`.
     pub range: String,
     pub custom_start: f64,
@@ -61,6 +65,12 @@ pub struct ExportUi {
     /// Quick Export popup.
     pub quick_open: bool,
     pub quick_path: String,
+    #[serde(skip)]
+    pub(crate) quick_folder_uses_default: bool,
+    /// The default folder last worked out and what it came from (the preference and the project
+    /// path), so the per-frame sync does not touch the filesystem again until either changes.
+    #[serde(skip)]
+    pub(crate) default_dir: Option<((String, Option<String>), std::path::PathBuf)>,
     pub quick_preset: String,
     /// The sequence and its In/Out marks the Range was last chosen for: when either changes, the
     /// Range follows them again (Source In/Out with marks set, else Entire Source; #2749). Part of
@@ -114,6 +124,7 @@ impl Default for ExportUi {
             settings: preset,
             file_name: String::new(),
             location: String::new(),
+            location_uses_default: false,
             range: "entire".into(),
             custom_start: 0.0,
             custom_end: 10.0,
@@ -121,6 +132,8 @@ impl Default for ExportUi {
             for_sequence: None,
             quick_open: false,
             quick_path: String::new(),
+            quick_folder_uses_default: false,
+            default_dir: None,
             quick_preset: String::new(),
             range_for: None,
             queue_selection: Default::default(),
@@ -176,6 +189,20 @@ pub fn export_params(app: &FilmcraftApp) -> Value {
     p
 }
 
+/// [`filmcraft_engine::export_tools::default_export_dir`], worked out again only when the
+/// preference or the project path changes (it can stat `~/Movies`, and this runs every frame).
+pub(crate) fn default_dir(app: &mut FilmcraftApp) -> std::path::PathBuf {
+    let key = (app.session.prefs.general.default_output_folder.clone(), app.session.path.clone());
+    if let Some((cached, dir)) = &app.ui.export.default_dir
+        && *cached == key
+    {
+        return dir.clone();
+    }
+    let dir = filmcraft_engine::export_tools::default_export_dir(&app.session);
+    app.ui.export.default_dir = Some((key, dir.clone()));
+    dir
+}
+
 fn sync_sequence(app: &mut FilmcraftApp) {
     let Some(seq) = app.session.state.active_sequence else { return };
     if app.ui.export.for_sequence != Some(seq.0) || app.ui.export.file_name.is_empty() {
@@ -183,8 +210,9 @@ fn sync_sequence(app: &mut FilmcraftApp) {
             filmcraft_engine::export_tools::file_safe(&app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into()));
         app.ui.export.for_sequence = Some(seq.0);
     }
-    if app.ui.export.location.is_empty() {
-        app.ui.export.location = filmcraft_engine::export_tools::default_export_dir(&app.session).to_string_lossy().to_string();
+    if app.ui.export.location_uses_default || app.ui.export.location.trim().is_empty() {
+        app.ui.export.location = default_dir(app).to_string_lossy().into_owned();
+        app.ui.export.location_uses_default = true;
     }
     // As Premiere does: a sequence with In/Out marks exports that range unless another is chosen.
     // Only when the sequence or its marks change, so a Range picked by hand (or `ui.set`) stays.

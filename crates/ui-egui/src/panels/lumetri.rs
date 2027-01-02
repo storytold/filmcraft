@@ -5,7 +5,8 @@
 //! HDR Specular and Curves shows HDR Range (cd/m²): the sliders and curves then span 0 … that
 //! many nits (see `filmcraft_color::grade`). Automation ids for those and HSL Secondary ▸ Refine:
 //! `lumetri.param.<id>` (`hdr_white`, `hdr_specular`, `curves_hdr_range`, `hsl_denoise`,
-//! `hsl_blur`); Color Match: `lumetri.match.comparisonView` (toggles the Program monitor's
+//! `hsl_blur`); Color Wheels: `lumetri.wheel.<param>` (`wheel_shadows`, `wheel_midtones`,
+//! `wheel_highlights`); Color Match: `lumetri.match.comparisonView` (toggles the Program monitor's
 //! Comparison View, whose reference frame Apply Match then uses).
 
 use egui::{Color32, Rect};
@@ -82,7 +83,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let e = it.effects[idx].clone();
     // HDR mode: the sequence's working space is Rec. 2100 PQ or HLG
     let hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());
-    let mt = crate::panels::effect_controls::effect_time_now(&it, app.session.playhead());
+    let mt = crate::panels::effect_controls::effect_time_now(&it, app.session.playhead(), app.session.sequence_rate());
     // The clip's name at the start and the fx toggle at the end of the row, as production's.
     Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
         Text::new(tlf!("Master · {name}", name = it.name)).shade(Shade::Muted).elide(Elide::End).show(ui);
@@ -486,6 +487,7 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
     use craft::imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveGraph, CurvePlot, CurveSampler};
     use craft::imaging::ui::histogram::ChannelColor;
     use craft::ui::contract::{Bind, Props as _, Show as _};
+    use craft::ui::style::DataChannel;
 
     const LEVELS: f32 = 1000.0;
     let (id, label, hue_family) = curve;
@@ -502,12 +504,12 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
     } else {
         CurveDomain::Tone
     };
-    let color = match id {
-        "curve_red" => ChannelColor::Red,
-        "curve_green" => ChannelColor::Green,
-        "curve_blue" => ChannelColor::Blue,
-        _ => ChannelColor::Neutral,
-    };
+    let color = ChannelColor::Channel(match id {
+        "curve_red" => DataChannel::Red,
+        "curve_green" => DataChannel::Green,
+        "curve_blue" => DataChannel::Blue,
+        _ => DataChannel::Luma,
+    });
     let channels = [CurveChannel::new(label.to_string(), color)];
     let mut graph = CurveGraph::new(label.to_string(), Bind::given(curve.clone()))
         .channels(&channels)
@@ -541,10 +543,10 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
     }
 }
 
-/// Balance offset and lightness for one tonal range.
+/// Balance offset and lightness for one tonal range (automation id `lumetri.wheel.<param>`).
 fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInstance, Tick), ids: (&str, &str, &str), target: (ClipId, usize)) {
     use craft::color_ui::ui::BalanceWheel;
-    use craft::ui::contract::{Bind, Show as _};
+    use craft::ui::contract::{Bind, Props as _, Show as _};
 
     let (e, mt) = effect;
     let (id, lid, label) = ids;
@@ -552,8 +554,10 @@ fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInst
     let offset = e.param(id).map(|p| p.vec2_at(mt)).unwrap_or_default();
     let offset = [offset.x, offset.y];
     let lightness = e.param(lid).map(|p| p.f64_at(mt)).unwrap_or(0.0);
-    let output =
-        BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0])).lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0).show(ui);
+    let output = BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0]))
+        .lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0)
+        .automation_key(format!("lumetri.wheel.{id}"))
+        .show(ui);
     for event in &output.offset.events {
         let value = event.value().copied().unwrap_or(offset);
         let key = format!("param:{}:{idx}:{id}", clip.0);

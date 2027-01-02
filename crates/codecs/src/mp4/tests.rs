@@ -2,6 +2,30 @@ use super::*;
 use filmcraft_isobmff::{Brand, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_media::FrameRequest;
 
+#[test]
+fn raw_mov_depth_controls_alpha_and_channel_order() {
+    let argb = [0, 11, 22, 33, 128, 44, 55, 66];
+    let rgb = [11, 22, 33, 44, 55, 66];
+    for (depth, data, expected) in [(32, argb.as_slice(), [11, 22, 33, 0, 44, 55, 66, 128]), (24, rgb.as_slice(), [11, 22, 33, 255, 44, 55, 66, 255])] {
+        // Use the writer's plain visual sample entry, then retype it as raw video as in aic_mov.
+        let mut entry = SampleEntry::prores(FourCc(*b"apch"), 2, 1);
+        entry.video.as_mut().expect("video").depth = depth;
+        let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+        let track = mux.add_track(TrackConfig::new(entry, 25)).expect("track");
+        mux.write_sample(track, WriteSample { data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+        let mut bytes = mux.finish().expect("finish").into_inner();
+        let at = bytes.windows(4).position(|w| w == b"stsd").expect("stsd") + 16;
+        assert_eq!(&bytes[at..at + 4], b"apch");
+        bytes[at..at + 4].copy_from_slice(b"raw ");
+
+        let source = Mp4Source::open("raw.mov", bytes.into()).expect("open");
+        assert_eq!(source.info().video.as_ref().expect("video").has_alpha, depth == 32);
+        let frame = source.video_frame(FrameRequest::full(Tick::ZERO)).expect("frame");
+        let filmcraft_frame::PixelData::Rgba8(pixels) = &frame.data else { panic!("expected RGBA") };
+        assert_eq!(pixels.as_slice(), expected);
+    }
+}
+
 /// A one-frame 64×32 ProRes MOV (bright left half, dark right half) whose `tkhd` matrix is
 /// replaced by `matrix` — built here, no media files.
 fn rotated_mov(matrix: [i32; 9]) -> Arc<[u8]> {
@@ -201,6 +225,86 @@ fn unedited_composition_delay_starts_at_the_first_picture() {
     };
     let seen: Vec<u32> = (0..4).map(luma).collect();
     assert!(seen.windows(2).all(|w| w[0] < w[1]), "one picture per frame, in order: {seen:?}");
+}
+
+/// #2183. Generated RGB pictures and mono PCM. Picture 1 starts at 8034.
+/// The earlier picture is 2700 units before it, not a full 3000-unit nominal frame.
+fn edited_movie(media_time: i64) -> Arc<[u8]> {
+    use filmcraft_isobmff::{Edit, PcmConfig};
+
+    let options = WriterOptions { movie_timescale: 90_000, ..WriterOptions::new(Brand::Mov) };
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), options).expect("writer");
+    let mut entry = SampleEntry::prores(FourCc(*b"apch"), 2, 1);
+    entry.video.as_mut().expect("video").depth = 24;
+    let mut cfg = TrackConfig::new(entry, 90_000);
+    cfg.edits = vec![Edit { segment_duration: 12_000, media_time, media_rate: 0x10000 }];
+    let video = mux.add_track(cfg).expect("video");
+    let pcm = SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48_000.0 });
+    let audio = mux.add_track(TrackConfig::new(pcm, 48_000)).expect("audio");
+
+    // In decode order. Relative to picture 1 the presentation times are -2700, 0, 6000, 3150, 9000.
+    for (id, duration, composition_offset) in [(0, 2700, 5334), (1, 3150, 5334), (3, 3000, 8184), (2, 2850, 2334), (4, 3300, 5334)] {
+        mux.write_sample(video, WriteSample { data: &[id; 6], duration, composition_offset, is_sync: true }).expect("picture");
+    }
+    // 3150 / 90000 s is sample 1680 at 48 kHz.
+    let samples: Vec<u8> = (0..6400).flat_map(|i| (if i == 1680 { i16::MAX } else { 0 }).to_le_bytes()).collect();
+    mux.write_sample(audio, WriteSample { data: &samples, duration: 6400, composition_offset: 0, is_sync: true }).expect("PCM");
+    let mut bytes = mux.finish().expect("finish").into_inner();
+    // Retype the plain visual entry as RGB24, as in raw_mov_depth_controls_alpha_and_channel_order.
+    patch_u32(&mut bytes, b"stsd", 12, u32::from_be_bytes(*b"raw "));
+    bytes.into()
+}
+
+#[test]
+fn an_edit_inside_a_picture_opens_on_that_picture() {
+    let src = Mp4Source::open("inside.mov", edited_movie(8039)).expect("open");
+    // The second visible picture starts 3145 track units into the edit.
+    for (at, expected) in [(0, 1), (3144, 1), (3145, 2), (0, 1)] {
+        let frame = src.video_frame(FrameRequest::full(Tick::from_rational(at, 1, 90_000))).expect("frame");
+        let filmcraft_frame::PixelData::Rgba8(pixels) = &frame.data else { panic!("expected RGBA") };
+        assert_eq!(pixels[0], expected, "picture at track time {at}");
+    }
+}
+
+#[test]
+fn edited_video_keeps_the_picture_change_at_the_pcm_impulse() {
+    const IMPULSE: i64 = 1680;
+    let bytes = edited_movie(8034);
+    for order in [[0, 1679, 1680, 1681, 3200, 4800], [1680, 4800, 1679, 3200, 0, 1681]] {
+        let src = Mp4Source::open("edited.mov", bytes.clone()).expect("open");
+        for at in order {
+            let sound = src.audio(at, 1, 48_000).expect("audio");
+            assert_eq!(sound.channels[0][0] > 0.9, at == IMPULSE, "PCM at {at}");
+            let frame = src.video_frame(FrameRequest::full(Tick::from_rational(at, 1, 48_000))).expect("frame");
+            let filmcraft_frame::PixelData::Rgba8(pixels) = &frame.data else { panic!("expected RGBA") };
+            let expected = [IMPULSE, 3200, 4800].partition_point(|&start| start <= at);
+            assert_eq!(usize::from(pixels[0]), expected + 1, "picture at PCM sample {at}");
+        }
+    }
+}
+
+/// Snapping the first visible picture slightly earlier already shows it at zero.
+/// Preserve the correction on later frames or the second request repeats the first picture.
+#[test]
+fn an_earlier_grid_point_at_the_edit_keeps_later_pictures_on_time() {
+    let options = WriterOptions { movie_timescale: 90_000, ..WriterOptions::new(Brand::Mov) };
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), options).expect("writer");
+    let mut entry = SampleEntry::prores(FourCc(*b"apch"), 2, 1);
+    entry.video.as_mut().expect("video").depth = 24;
+    let mut cfg = TrackConfig::new(entry, 90_000);
+    cfg.edits = vec![filmcraft_isobmff::Edit { segment_duration: 11_910, media_time: 3090, media_rate: 0x10000 }];
+    let video = mux.add_track(cfg).expect("video");
+    for (id, duration) in (0u8..).zip([3090, 3090, 3000, 3000, 2820]) {
+        mux.write_sample(video, WriteSample { data: &[id; 6], duration, composition_offset: 0, is_sync: true }).expect("picture");
+    }
+    let mut bytes = mux.finish().expect("finish").into_inner();
+    patch_u32(&mut bytes, b"stsd", 12, u32::from_be_bytes(*b"raw "));
+    let src = Mp4Source::open("rounded.mov", bytes.into()).expect("open");
+    for n in 0..4 {
+        let frame = src.video_frame(FrameRequest::full(Tick::from_rational(n, 1, 30))).expect("frame");
+        let filmcraft_frame::PixelData::Rgba8(pixels) = &frame.data else { panic!("expected RGBA") };
+        assert_eq!(i64::from(pixels[0]), n + 1);
+    }
 }
 
 /// Overwrite the big-endian u32 `skip` bytes after the first `fourcc` box type.

@@ -111,16 +111,6 @@ pub(super) fn items_p(s: &Session, p: &Value) -> Vec<ItemId> {
     }
 }
 
-/// Fold the undo steps pushed since the history had `n0` entries into one step named `label`. Does
-/// nothing, or keeps too late a project, once the history is full: use [`Session::one_undo_step`].
-pub(crate) fn collapse_history(s: &mut Session, n0: usize, label: &str) {
-    if s.history.undo.len() > n0 {
-        let (first, origin) = (s.history.undo[n0].1.clone(), s.history.undo[n0].2.clone());
-        s.history.undo.truncate(n0);
-        s.history.undo.push((label.to_string(), first, origin, None));
-    }
-}
-
 /// Every item referenced by a clip in any sequence (subclips pull in their parents, nested
 /// sequences count as used).
 pub(super) fn used_items(p: &Project) -> BTreeSet<ItemId> {
