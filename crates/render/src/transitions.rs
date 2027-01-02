@@ -19,7 +19,7 @@
 //! Immersive (VR) transitions are flat approximations on the equirectangular frame: sampling wraps
 //! horizontally and the iris uses great-circle distance, but there is no sphere re-projection.
 //! Morph Cut morphs with dense optical flow ([`crate::flow`]) but has no face tracking, and the
-//! Smart Tools / Text transitions are procedural stand-ins (no content analysis, no typed text).
+//! Text transitions can group shapes by alpha gaps without requiring editable text.
 
 use filmcraft_project::{EffectInstance, ParamValue};
 use filmcraft_time::Tick;
@@ -58,9 +58,9 @@ pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Ima
     let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
     // Play both clocks backwards and swap inputs so the cut still goes from A to B.
     if tr.reverse {
-        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale)
+        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale, true)
     } else {
-        apply_with_pattern(&tr.effect, a, b, p, pattern, scale)
+        apply_with_pattern(&tr.effect, a, b, p, pattern, scale, false)
     }
 }
 
@@ -72,10 +72,10 @@ pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
 /// Render transition `e` at progress `p`; `scale` converts pixel parameters (border width, blur
 /// length, centre) from sequence pixels to working-image pixels (½ for half-resolution playback).
 pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32) -> Image {
-    apply_with_pattern(e, a, b, p, None, scale)
+    apply_with_pattern(e, a, b, p, None, scale, false)
 }
 
-fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32) -> Image {
+fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32, reversed: bool) -> Image {
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
         return if p < 0.5 { a.clone() } else { b.clone() };
@@ -102,7 +102,7 @@ fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern:
         .or_else(|| motion::apply(id, &t))
         .or_else(|| lights::apply(id, &t))
         .or_else(|| grunge::apply(id, &t, pattern.unwrap_or(p)))
-        .or_else(|| special::apply(id, &t))
+        .or_else(|| special::apply(id, &t, reversed))
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
 }
 

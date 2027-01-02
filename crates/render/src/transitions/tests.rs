@@ -40,7 +40,7 @@ fn mean_abs(a: &Image, b: &Image) -> f32 {
     a.px.iter().zip(&b.px).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.px.len() as f32
 }
 
-fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
+fn timed_transition(effect: EffectInstance) -> filmcraft_project::Transition {
     filmcraft_project::Transition {
         id: filmcraft_project::TransitionId(1),
         effect,
@@ -91,7 +91,7 @@ fn camera_dissolve_can_move_without_retiming_either_shot() {
 
 #[test]
 fn flicker_holds_whole_frames_relative_to_the_start() {
-    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    let mut tr = timed_transition(filmcraft_project::find_effect("flicker").unwrap().instance());
     let frame = Tick(10);
     for frames in [60, 83] {
         tr.duration = Tick(frames * frame.0);
@@ -142,7 +142,7 @@ fn vhs_desaturation_preserves_old_frames_and_adjusts_only_colour() {
 fn flicker_blend_still_works_when_the_hold_spans_the_transition() {
     let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
     let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
-    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    let mut tr = timed_transition(filmcraft_project::find_effect("flicker").unwrap().instance());
     tr.duration = Tick(100);
     tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
     for reverse in [false, true] {
@@ -198,7 +198,7 @@ fn earthquake_without_the_new_controls_keeps_its_zoom_even_at_zero_shake() {
 fn flicker_blend_eases_during_the_last_hold() {
     let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
     let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
-    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    let mut tr = timed_transition(filmcraft_project::find_effect("flicker").unwrap().instance());
     tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
     for reverse in [false, true] {
         tr.reverse = reverse;
@@ -727,9 +727,12 @@ fn every_parameter_changes_the_picture() {
             // Hold Frames requires the timeline frame duration.
             let render = |effect: &EffectInstance, p: f32| {
                 if d.id == "flicker" {
-                    let tr = timed_flicker(effect.clone());
+                    let tr = timed_transition(effect.clone());
                     let t = tr.start + Tick((p * tr.duration.0 as f32).round() as i64);
                     apply_timed(&tr, &a, &b, t, Tick(10), 1.0)
+                } else if pd.id == "isolate_shapes" {
+                    // Opaque test images have no gaps to separate.
+                    apply(effect, &Image::new(W, H), &uneven_title(), p)
                 } else {
                     apply(effect, &a, &b, p)
                 }
@@ -886,7 +889,7 @@ fn modern_radial_iris_reveals_the_centre_and_keeps_the_pictures_registered() {
             assert!((px[0] - source[0]).abs() <= f32::EPSILON && (px[1] - source[1]).abs() <= f32::EPSILON);
         }
     }
-    let mut tr = timed_flicker(e);
+    let mut tr = timed_transition(e);
     tr.reverse = true;
     let closed = apply_timed(&tr, &a, &b, tr.start + Tick(300), Tick(20), 1.);
     assert_eq!(closed.get(64, 36), a.get(64, 36));
@@ -1393,6 +1396,61 @@ fn lens_blur_frame_time() {
         "1080p disc blur of one picture, radius {r}, {n} samples: {before:.1} ms per pixel offsets, {after:.1} ms shared offsets ({:.2}x)",
         before / after
     );
+}
+
+fn uneven_title() -> Image {
+    paint(W, H, |x, y| {
+        let top = (8.0..24.0).contains(&y) && ((10.0..80.0).contains(&x) || (100.0..110.0).contains(&x));
+        let bottom = (38.0..60.0).contains(&y) && ((10.0..20.0).contains(&x) || (30.0..110.0).contains(&x));
+        if top || bottom { [0.0, 0.0, 0.0, 0.5] } else { [0.0; 4] }
+    })
+}
+
+#[test]
+fn text_transitions_follow_the_alpha_gaps_on_each_line() {
+    let title = uneven_title();
+    let empty = Image::new(W, H);
+    for id in ["typewriter", "text_animator"] {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        if let Some(cursor) = e.param_mut("cursor") {
+            cursor.value = ParamValue::Bool(false);
+        }
+        e.param_mut("columns").unwrap().value = ParamValue::Float(2.0);
+        e.param_mut("rows").unwrap().value = ParamValue::Float(2.0);
+        for (p, last) in [(0.25, 0), (0.5, 1), (0.75, 2)] {
+            let expected = paint(W, H, |x, y| {
+                let rank = if y < 30.0 { usize::from(x >= 90.0) } else { 2 + usize::from(x >= 25.0) };
+                if rank <= last { title.get(x as usize, y as usize) } else { [0.0; 4] }
+            });
+            assert!(apply(&e, &empty, &title, p) == expected, "{id} entering at {p}");
+            assert!(apply(&e, &title, &empty, 1.0 - p) == expected, "{id} leaving at {p}");
+        }
+        assert!(apply(&e, &empty, &empty, 0.5) == empty);
+        let mut tr = timed_transition(e.clone());
+        tr.reverse = true;
+        let mid = tr.start + tr.duration.mul_ratio(1, 2);
+        let reversed = apply_timed(&tr, &empty, &title, mid, Tick(10), 1.0);
+        assert_eq!(reversed.get(10, 8), empty.get(10, 8));
+        assert_eq!(reversed.get(10, 38), title.get(10, 38));
+
+        let isolated = apply(&e, &empty, &title, 0.25);
+        let mut old = e.clone();
+        old.params.remove("isolate_shapes");
+        let saved = apply(&old, &empty, &title, 0.25);
+        assert!(isolated != saved, "{id} still split a shape");
+        e.param_mut("isolate_shapes").unwrap().value = ParamValue::Bool(false);
+        assert!(apply(&e, &empty, &title, 0.25) == saved);
+    }
+}
+
+#[test]
+fn isolated_typewriter_cursor_is_visible_on_the_outgoing_white_shape_only() {
+    let title = paint(W, H, |x, _| if (80.0..110.0).contains(&x) { [0.0; 4] } else { [1.0; 4] });
+    let e = filmcraft_project::find_effect("typewriter").unwrap().instance();
+    let frame = apply(&e, &title, &Image::new(W, H), 0.25);
+    assert_eq!(frame.get(75, H / 2), title.get(75, H / 2));
+    assert_eq!(frame.get(90, H / 2), [0.0; 4]);
+    assert!(frame.get(115, H / 2)[0] < title.get(115, H / 2)[0]);
 }
 
 /// #3086: on a text layer the typewriter grid and caret follow the text, not the whole frame.

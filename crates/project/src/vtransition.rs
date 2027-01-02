@@ -399,13 +399,24 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         tr("shape_flow", "Shape Flow", SMART, m, vec![ch("shape", "Shape", SHAPE_OPTS, 0), direction(), num("softness", "Softness", 4.0, 200.0, "px")]),
         // ---- Text ----
-        tr("text_animator", "Text Animator", TEXT, m, vec![range("columns", "Columns", 24.0, 2.0, 128.0, ""), range("rows", "Rows", 10.0, 1.0, 64.0, "")]),
+        tr(
+            "text_animator",
+            "Text Animator",
+            TEXT,
+            m,
+            vec![range("columns", "Columns", 24.0, 2.0, 128.0, ""), range("rows", "Rows", 10.0, 1.0, 64.0, ""), b("isolate_shapes", "Isolate Shapes", true)],
+        ),
         tr(
             "typewriter",
             "Typewriter",
             TEXT,
             m,
-            vec![range("columns", "Columns", 32.0, 2.0, 128.0, ""), range("rows", "Rows", 12.0, 1.0, 64.0, ""), b("cursor", "Cursor", true)],
+            vec![
+                range("columns", "Columns", 32.0, 2.0, 128.0, ""),
+                range("rows", "Rows", 12.0, 1.0, 64.0, ""),
+                b("cursor", "Cursor", true),
+                b("isolate_shapes", "Isolate Shapes", true),
+            ],
         ),
         // ---- Transformers ----
         tr("spin_3d", "3D Spin", TRANSFORMERS, m, vec![direction(), num("perspective", "Perspective", 50.0, 100.0, "%")]),
