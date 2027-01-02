@@ -56,6 +56,15 @@ fn qsv_probes_do_not_panic() {
     filmcraft_platform::qsv::warm_av1_probe();
 }
 
+/// Start-up asks for both codecs at once; two open sessions crashed Intel's encoder runtime.
+#[test]
+fn qsv_hevc_and_av1_probes_run_together() {
+    std::thread::scope(|s| {
+        s.spawn(filmcraft_platform::qsv::hevc_available);
+        s.spawn(filmcraft_platform::qsv::av1_available);
+    });
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn qsv_h264_emits_all_submitted_frames() {

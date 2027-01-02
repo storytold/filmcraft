@@ -115,6 +115,9 @@ fn probe_codec_av1(ten_bit: bool) -> bool {
 
 #[cfg(target_os = "windows")]
 fn probe_codec_session(codec: Codec, profile: Profile, ten_bit: bool) -> bool {
+    // Intel's encoder runtime can crash when the HEVC and AV1 probes hold sessions at the same time.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match IntelGpu::probe() {
         Ok(Some(_gpu)) => {}
         // No Intel adapter is the ordinary case on other vendors' machines.
