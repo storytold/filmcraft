@@ -120,6 +120,15 @@ kerning, bidi); italics/bold markup is not yet drawn differently. The captions o
 are part of the nest's picture: they are drawn wherever the nest is shown, in the Program monitor
 and in every export, whether or not the outer sequence shows or burns in its own.
 
+When captions of several tracks are on screen at once, the bottom track's caption keeps its place and each caption
+above it that would cover one already placed moves up, just above it, so the picture stacks them in the Timeline's
+track order. A caption with no room above moves down past the ones it covers instead, and with no room there either
+it stays where its style puts it. Two captions touch when their boxes do: a caption's box is its text with the
+background box's padding round it, also when the background is off, so two captions whose letters stand apart can
+still stack. The place is worked out for each frame, so a caption moves when another one starts
+or ends under it. Whether two captions touch is decided in whole pixels of the size being drawn, so two captions that
+only just touch can stack in a small monitor and not in a full-size export.
+
 Export mode warns (`export.captions.warning`) before a video export when enabled caption tracks have
 visible text in the selected range that the file would not contain. Its **Burn Captions Into Video**
 action (`export.captions.burn`) turns burn-in on, announces "Caption burning is enabled." and moves
