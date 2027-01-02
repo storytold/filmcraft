@@ -66,6 +66,51 @@ fn a_tab_moves_to_another_place_among_the_tabs() {
     assert!(s.execute("sequence.moveTab", json!({"item": c.0})).is_err());
 }
 
+/// When the shown sequence goes, because its making is undone or it is deleted in the Project panel, the Timeline shows
+/// one that has a tab: the last one left, as when a tab is closed, or one of the project's that gets a tab.
+#[test]
+fn a_sequence_that_goes_leaves_the_timeline_on_one_with_a_tab() {
+    let (mut s, [main, b, c]) = three_tabs();
+    s.execute("sequence.close", json!({"item": main.0})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.sequence(c).is_none(), "C was made last");
+    assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![b], Some(b)));
+    s.execute("project.delete", json!({"items": [b.0]})).unwrap();
+    assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![main], Some(main)));
+}
+
+/// Undo of making a project's only sequence, or deleting it, leaves the Timeline empty. The step that brings the
+/// sequence back shows it again, as when it was made.
+#[test]
+fn a_sequence_that_comes_back_is_shown_when_none_is() {
+    let mut s = Session::default();
+    let a = ItemId(s.execute("file.newSequence", json!({})).unwrap()["sequence"].as_u64().unwrap());
+    for (goes, params, comes_back) in [("edit.undo", json!({}), "edit.redo"), ("project.delete", json!({"items": [a.0]}), "edit.undo")] {
+        s.execute(goes, params).unwrap();
+        assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![], None), "{goes}");
+        s.drain_events();
+        s.execute(comes_back, json!({})).unwrap();
+        assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![a], Some(a)), "{comes_back}");
+        assert!(s.drain_events().contains(&Event::OpenSequence(a)), "{comes_back} opens the Timeline if it was closed");
+    }
+    // a jump in the History panel undoes the deletion and then the making: nothing is left to show
+    s.execute("project.delete", json!({"items": [a.0]})).unwrap();
+    s.drain_events();
+    s.undo();
+    s.undo();
+    assert!(s.project.sequence(a).is_none());
+    assert!(!s.drain_events().contains(&Event::OpenSequence(a)));
+    // with another sequence in the project it ends on that one, as the single steps do, and the Timeline opens on it
+    let [b, c] = [(); 2].map(|()| ItemId(s.execute("file.newSequence", json!({})).unwrap()["sequence"].as_u64().unwrap()));
+    s.execute("project.delete", json!({"items": [c.0]})).unwrap();
+    s.execute("sequence.close", json!({"item": b.0})).unwrap();
+    assert_eq!(s.state.active_sequence, None);
+    s.drain_events();
+    s.undo();
+    s.undo();
+    assert_eq!((s.state.active_sequence, s.drain_events().contains(&Event::OpenSequence(b))), (Some(b), true));
+}
+
 #[test]
 fn a_saved_project_reopens_with_its_tabs_and_their_views() {
     let (mut s, [main, b, c]) = three_tabs();
