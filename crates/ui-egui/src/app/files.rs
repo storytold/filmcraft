@@ -63,6 +63,8 @@ fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
             }
             app.ui.status = tlf!("Imported {n} preset(s)", n = presets.len());
         }
+        // what the reader skipped in each caption file it imported
+        panels::caption_import::show_documents(app, v);
     }
     report(app, r);
 }

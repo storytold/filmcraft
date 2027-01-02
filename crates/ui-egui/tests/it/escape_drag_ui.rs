@@ -89,6 +89,28 @@ fn escape_takes_back_a_value_drag_in_properties() {
     assert_eq!(d.undo_len(), undo + 1, "as one undo step");
 }
 
+#[test]
+fn properties_reports_an_animated_companion_outside_the_playhead() {
+    let mut d = Driver::demo();
+    let items = &d.harness.state().session.active_sequence().unwrap().video_tracks[0].items;
+    let (clip, other, start) = (items[0].id.0, items[1].id.0, items[1].start.0);
+    d.ok("engine.execute", json!({"command": "playhead.set", "params": {"time": 0}}));
+    d.ok(
+        "engine.execute",
+        json!({"command": "effects.setParam", "params": {
+            "clip": other, "effect": "motion", "param": "scale", "value": 90.0, "keyframe": true, "time": start
+        }}),
+    );
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip, other]}}));
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    d.frames(4);
+    d.app().ui.status.clear();
+    let from = centre(d.rect("properties.motion.scale.value"));
+    d.drag(from, from + egui::vec2(15.0, 0.0), false);
+    let status = &d.app().ui.status;
+    assert!(status.contains(&other.to_string()) && status.contains("playhead"), "{status}");
+}
+
 /// A first drag of Crop ▸ Left on a clip without Crop applies the effect with the value: Escape takes both back,
 /// and the drag without Escape keeps both as one undo step.
 #[test]

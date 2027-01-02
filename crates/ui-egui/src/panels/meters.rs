@@ -10,6 +10,12 @@ use crate::dock::{LayoutExt as _, PanelKind};
 /// Meter key of the recording input.
 pub(crate) const INPUT_METER: u64 = u64::MAX - 1;
 
+/// The bottom of the meters, in dBFS.
+const FLOOR_DB: f32 = -90.0;
+
+/// A channel at the bottom of its meter, with its peak line there too.
+pub(crate) const SILENT: ChannelLevel = ChannelLevel { level: FLOOR_DB, peak: Some(FLOOR_DB) };
+
 /// Updates meter sources and ballistics once per frame.
 pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
     feed_loudness(app);
@@ -23,29 +29,30 @@ pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
     let (level_fall, peak_fall) = if live { (20.0, 6.0) } else { (360.0, 360.0) };
     let dt = dt.clamp(0.0, 0.1);
     for meter in app.meters.values_mut().flatten() {
-        meter.level = (meter.level - level_fall * dt).max(-90.0);
-        meter.peak = (meter.peak - peak_fall * dt).max(-90.0);
+        meter.level = (meter.level - level_fall * dt).max(FLOOR_DB);
+        meter.peak = meter.peak.map(|peak| (peak - peak_fall * dt).max(FLOOR_DB));
     }
     if live {
         for (strip, samples) in fresh {
             let meters = app.meters.entry(strip).or_default();
             if meters.len() != samples.len() {
-                *meters = vec![ChannelLevel { level: -90.0, peak: -90.0 }; samples.len()];
+                *meters = vec![SILENT; samples.len()];
             }
             for (meter, sample) in meters.iter_mut().zip(samples) {
                 let db = 20.0 * sample.max(1e-6).log10();
                 meter.level = meter.level.max(db);
-                meter.peak = meter.peak.max(db);
+                meter.peak = Some(meter.peak.map_or(db, |peak| peak.max(db)));
             }
         }
     }
     if let Some(hold) = &app.holds.meters {
         for (strip, channels) in &hold.levels {
-            app.meters.insert(*strip, channels.iter().map(|l| ChannelLevel { level: l[0], peak: l[1] }).collect());
+            app.meters.insert(*strip, channels.iter().map(|l| ChannelLevel { level: l[0], peak: Some(l[1]) }).collect());
         }
     }
     // repaint while the meters still move: live, or a strip the hold does not pin is above the floor (#1062)
-    let moving = |m: &ChannelLevel| (m.level.is_finite() && m.level > -90.0) || (m.peak.is_finite() && m.peak > -90.0);
+    let above_floor = |db: f32| db.is_finite() && db > FLOOR_DB;
+    let moving = |m: &ChannelLevel| above_floor(m.level) || m.peak.is_some_and(above_floor);
     let held = app.holds.meters.as_ref();
     if live || app.meters.iter().any(|(strip, channels)| !held.is_some_and(|h| h.levels.contains_key(strip)) && channels.iter().any(moving)) {
         ctx.request_repaint();
@@ -105,8 +112,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         filmcraft_audio_dsp::channels::Layout::from_channels(nch).names().iter().map(|name| (*name).into()).collect();
     // One bar per channel of the current Mix: levels cached at another width (a stereo pass before a
     // switch to 5.1) are cut or padded with silence.
-    let silent = ChannelLevel { level: -90.0, peak: -90.0 };
-    let channels: Vec<ChannelLevel> = levels(app, filmcraft_render::mixer::MASTER.0).iter().copied().chain(std::iter::repeat(silent)).take(nch).collect();
+    let channels: Vec<ChannelLevel> = levels(app, filmcraft_render::mixer::MASTER.0).iter().copied().chain(std::iter::repeat(SILENT)).take(nch).collect();
     let held = app.holds.meters.as_ref().and_then(|hold| hold.loudness);
     let (momentary, short_term, integrated, true_peak) = held.map_or_else(
         || {

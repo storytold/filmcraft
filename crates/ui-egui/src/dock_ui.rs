@@ -57,6 +57,7 @@ pub(crate) struct FilmSpecs {
     bin_titles: Vec<(u32, String)>,
     /// The code of the language the titles are in: the dock reads the specs again when it changes.
     language: String,
+    show_english_labels: bool,
 }
 
 impl PanelSpecs<PanelKind> for FilmSpecs {
@@ -65,7 +66,7 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
         let title = match (panel, &self.timeline_title) {
             (PanelKind::Timeline, Some(title)) => title.clone(),
             (PanelKind::Bin(n), _) if let Some(title) = bin_title(*n) => title,
-            _ => crate::i18n::I18N.t(crate::i18n::lang(), panel.title()).to_string(),
+            _ => crate::i18n::display_name(panel.title(), self.show_english_labels).into_owned(),
         };
         // The video viewers float as document windows, say on a second display; the other panels
         // are tool windows.
@@ -282,8 +283,8 @@ impl FilmcraftApp {
         self.ui.closed_floating = closed_floating;
         // As in production, an applied Activate brings its panel forward: for a panel in a
         // floating window the next dock pass raises that window once. A docked panel's tab is
-        // already in front. Either way key focus stays where it was: production's raised window
-        // put no focus on a control.
+        // already in front. A window already open keeps key focus where it was; a new one takes it
+        // from a control that has it, and gives it back when it closes.
         if let Some(panel) = actions.iter().rev().find_map(|action| match action {
             Action::Activate { panel, .. } => Some(*panel),
             _ => None,
@@ -320,7 +321,7 @@ impl FilmcraftApp {
         let ctx = ui.ctx().clone();
         let open = self.open_sequences();
         let active = self.session.state.active_sequence.map(|id| id.0);
-        let timeline_title = open.is_empty().then(|| crate::sequence_tabs::label(&open, active));
+        let timeline_title = open.is_empty().then(|| crate::sequence_tabs::empty_label(self.session.prefs.general.show_english_labels));
         if self.dock_specs.timeline_title != timeline_title {
             self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
         }
@@ -329,8 +330,12 @@ impl FilmcraftApp {
             self.dock_specs.edit(|specs| specs.bin_titles = bin_titles);
         }
         let language = crate::i18n::code(crate::i18n::lang());
-        if self.dock_specs.language != language {
-            self.dock_specs.edit(|specs| specs.language = language.to_owned());
+        let show_english = self.session.prefs.general.show_english_labels;
+        if self.dock_specs.language != language || self.dock_specs.show_english_labels != show_english {
+            self.dock_specs.edit(|specs| {
+                specs.language = language.to_owned();
+                specs.show_english_labels = show_english;
+            });
         }
         // A bin panel whose bin is gone closes.
 

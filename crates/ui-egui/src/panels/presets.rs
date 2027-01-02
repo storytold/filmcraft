@@ -82,18 +82,28 @@ impl PresetGroup {
     }
 }
 
-/// Whether a preset shows for the Effects search: its name or the name of an effect it holds matches.
-pub(super) fn preset_matches(preset: &EffectPreset, filter: &str) -> bool {
-    crate::i18n::matches_query(&preset.name, filter)
-        || preset.effects.iter().any(|e| e.def().map_or_else(|| crate::i18n::matches_query(&e.effect, filter), |d| super::effects::matches_effect(d, filter)))
+/// A preset's name inside its folder: the last part of its `Folder ▸ Name` path.
+fn leaf_name(name: &str) -> &str {
+    name.rsplit(" ▸ ").next().map(str::trim).filter(|leaf| !leaf.is_empty()).unwrap_or(name)
+}
+
+/// Whether the Effects panel's search shows `p` for `filter`: its whole name; for a built-in, the
+/// label its row shows; or the name of an effect it holds. Labels include the English beside them
+/// when `show_english` is set.
+pub(super) fn matches_preset(p: &EffectPreset, filter: &str, show_english: bool) -> bool {
+    crate::i18n::matches_query(&p.name, filter)
+        || p.builtin && crate::i18n::matches_query(&super::effects::effect_display_label(leaf_name(&p.name), true, false, show_english), filter)
+        || p.effects
+            .iter()
+            .any(|e| e.def().map_or_else(|| crate::i18n::matches_query(&e.effect, filter), |d| super::effects::matches_effect(d, filter, show_english)))
 }
 
 /// The Presets bin: one folder per effect group, each holding its presets' `▸` folder tree. Groups
 /// of one effect come first, sorted by their shown name; Multiple Effects and No Effects follow.
-fn preset_groups(presets: &[EffectPreset], filter: &str) -> Vec<(PresetGroup, PresetNode)> {
+fn preset_groups(presets: &[EffectPreset], filter: &str, show_english: bool) -> Vec<(PresetGroup, PresetNode)> {
     let mut groups: Vec<(PresetGroup, PresetNode)> = Vec::new();
     for (i, p) in presets.iter().enumerate() {
-        if !preset_matches(p, filter) {
+        if !matches_preset(p, filter, show_english) {
             continue;
         }
         let group = PresetGroup::of(p);
@@ -138,7 +148,7 @@ pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effect
         for &index in &node.presets {
             if let Some(preset) = presets.get(index) {
                 // inside its folder a preset shows the last part of its `Folder ▸ Name` path; the tooltip keeps it whole
-                let shown = preset.name.rsplit(" ▸ ").next().map(str::trim).filter(|leaf| !leaf.is_empty()).unwrap_or(&preset.name);
+                let shown = leaf_name(&preset.name);
                 let mut row = Row::leaf(RowKind::Preset(preset.name.clone()), shown.to_owned(), depth);
                 row.tip = Some(if preset.description.is_empty() { preset.name.clone() } else { preset.description.clone() });
                 row.accent = !preset.builtin;
@@ -153,7 +163,7 @@ pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effect
         rows.push(Row::leaf(RowKind::Action("presets.import".into()), tl!("Import Presets…").into(), 1));
         rows.push(Row::leaf(RowKind::Action("presets.scan".into()), tl!("Scan Presets Folder").into(), 1));
     }
-    for (group, tree) in preset_groups(&presets, filter) {
+    for (group, tree) in preset_groups(&presets, filter, app.session.prefs.general.show_english_labels) {
         let key = format!("Presets/{}", group.key());
         let open = super::effects::is_open(app, &key, filter);
         let (label, translate, legacy) = group.label();

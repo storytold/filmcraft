@@ -71,10 +71,14 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
         let content = RowContent::Group { effect: idx };
         b.infos.push(
-            PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), crate::i18n::t(def.name).to_owned())
-                .selected(selected)
-                .separator_above(separator)
-                .automation_key(format!("effectControls.effect.{}", e.effect)),
+            PropertyRowInfo::new(
+                row_key(clip, &content),
+                RowKind::group(open, Some(e.enabled), None, true),
+                crate::i18n::display_name(def.name, app.session.prefs.general.show_english_labels).into_owned(),
+            )
+            .selected(selected)
+            .separator_above(separator)
+            .automation_key(format!("effectControls.effect.{}", e.effect)),
         );
         b.content.push(content);
         b.lanes.push(LaneKeys::default());
@@ -218,7 +222,7 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let mut apply_preset: Option<String> = None;
     let fx_id = effect.effect.clone();
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
-    Menu::context(crate::i18n::t(def.name).to_owned(), &out.items.response).show(ui, |ui, _| {
+    Menu::context(crate::i18n::display_name(def.name, app.session.prefs.general.show_english_labels).into_owned(), &out.items.response).show(ui, |ui, _| {
         save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
         // Presets that configure this effect: choosing one replaces this instance's settings in
         // place instead of adding a duplicate effect below it.
@@ -258,7 +262,7 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
 /// Runs the row events of `out` (twirl, gate, stopwatch, navigator, reset) on `clip`.
 pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, out: &PropertyRowsOutput, build: &RowsBuild) {
     effect_menu(app, ui, clip, it, out, build);
-    let mt = super::effect_time_now(it, app.session.playhead());
+    let mt = super::effect_time_now(it, app.session.playhead(), app.session.sequence_rate());
     for event in &out.items.events {
         let CollectionEvent::Item(key, event) = event else { continue };
         let Some(pos) = build.infos.iter().position(|row| row.key == *key) else { continue };
@@ -268,6 +272,8 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
         if matches!(event, RowEvent::Pressed) {
             app.ui.focused = crate::dock::PanelKind::EffectControls;
         }
+        // Set when the press picks a new effect or mask target: only an effect heading or an unselected mask row does.
+        let mut supersedes = false;
         let command = match content {
             RowContent::Group { effect: idx } => match event {
                 RowEvent::Open(open) => {
@@ -280,7 +286,10 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 }
                 RowEvent::Gate(_) => Some(("effects.toggleEnabled", json!({"clip": clip.0, "index": idx}))),
                 RowEvent::Reset => Some(("effects.reset", json!({"clip": clip.0, "index": idx}))),
-                RowEvent::Pressed => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
+                RowEvent::Pressed => {
+                    supersedes = true;
+                    Some(("effects.select", json!({"clip": clip.0, "effect": idx})))
+                }
                 _ => None,
             },
             RowContent::ParamGroup { effect, group } => {
@@ -304,6 +313,7 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 }
                 RowEvent::Pressed => {
                     let selected = app.session.state.selected_mask == Some(filmcraft_engine::masks::MaskSel { clip, effect: *effect, mask: *mask });
+                    supersedes = !selected;
                     Some(("masks.select", if selected { json!({"none": true}) } else { json!({"clip": clip.0, "effect": effect, "mask": mask}) }))
                 }
                 _ => None,
@@ -341,10 +351,16 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
             }
             _ => None,
         };
-        if let Some((name, args)) = command
-            && let Err(err) = app.session.execute(name, args)
-        {
-            app.ui.status = err.to_string();
+        if let Some((name, args)) = command {
+            if let Err(err) = app.session.execute(name, args) {
+                app.ui.status = err.to_string();
+            } else if supersedes {
+                // A pressed effect heading or newly selected mask row is a newer target choice than any
+                // keys left selected in the lane. Clear those old keys only after the row selection
+                // succeeds; Select All after the press still creates a fresh keyframe selection for the
+                // panel's Delete path. Property-name presses and the mask deselect toggle keep the keys.
+                app.ui.keyframe_selection.clear();
+            }
         }
     }
 }
