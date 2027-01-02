@@ -262,3 +262,56 @@ fn hsl_key_limits_at_the_range_ends_include_the_ends() {
     assert!(key(10.0, 0.0, 20.0).iter().all(|m| *m < 0.01), "greys out above Saturation Min 0");
     assert!(key(0.0, 5.0, 20.0)[0] < 0.01, "black out above Luma Min 0");
 }
+
+/// A single correction should undo the same perceptual hue drift on two different tones.
+#[test]
+fn oklch_rotates_each_tone_without_moving_lightness_or_chroma() {
+    use crate::color_match::oklab;
+    use filmcraft_color::spaces::{Gamut, apply3, gamut_matrix, to_f32};
+    let to_hdr = to_f32(&gamut_matrix(Gamut::Bt709, Gamut::Bt2020));
+    let to_sdr = to_f32(&gamut_matrix(Gamut::Bt2020, Gamut::Bt709));
+    let curves = lumetri(&[("hue_vs_hue", ParamValue::Curve(vec![[0.0, 0.5 + 15.0 / 360.0]]))]);
+    let secondary = lumetri(&[
+        ("hsl_on", ParamValue::Bool(true)),
+        ("hsl_hue", F(300.0)),
+        ("hsl_hue_range", F(160.0)),
+        ("hsl_hue_shift", F(15.0)),
+        ("hsl_luma_max", F(100.0)),
+        ("hsl_sat_min", F(0.0)),
+    ]);
+    for (mut effect, param) in [(curves, "curve_hue_space"), (secondary, "hsl_hue_space")] {
+        let run = |e: &EffectInstance, working, rgb: [f32; 3]| {
+            let mut image = Image::new(1, 1);
+            image.px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 1.0]);
+            apply(&mut image, e, &cx(working));
+            let [r, g, b, _] = image.get(0, 0);
+            [r, g, b]
+        };
+        let sample = [0.4, 0.16, 0.5];
+        let legacy = run(&effect, WorkingSpace::Rec709, sample);
+        effect.params.remove(param);
+        assert_eq!(legacy, run(&effect, WorkingSpace::Rec709, sample));
+        effect.params.insert(param.into(), filmcraft_project::Param::new(ParamValue::Choice(1)));
+        for working in WorkingSpace::ALL {
+            for color in [[0.4, 0.16, 0.5], [0.55, 0.16, 0.38]] {
+                let hdr = working != WorkingSpace::Rec709;
+                let input = if hdr { apply3(&to_hdr, color.map(|v| v * 12.0)) } else { color };
+                let out = run(&effect, working, input);
+                let before = oklab(if hdr { apply3(&to_sdr, input) } else { input });
+                let after = oklab(if hdr { apply3(&to_sdr, out) } else { out });
+                let (s, c) = 15_f32.to_radians().sin_cos();
+                let [l, a, b] = before;
+                let expected = [l, a * c - b * s, a * s + b * c];
+                assert!(
+                    expected.iter().zip(after).all(|(want, got)| (want - got).abs() < 0.001),
+                    "{param} {working:?}: {before:?} -> {after:?}, expected {expected:?}"
+                );
+            }
+        }
+        if param == "hsl_hue_space" {
+            let green = [0.13, 0.42, 0.09];
+            let out = run(&effect, WorkingSpace::Rec709, green);
+            assert!(green.iter().zip(out).all(|(a, b)| (a - b).abs() < 1e-5), "outside the key");
+        }
+    }
+}
