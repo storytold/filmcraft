@@ -1764,7 +1764,22 @@ impl Session {
         self.active_sequence().map(|s| s.settings.frame_rate).unwrap_or_default()
     }
 
+    /// The patching and targets of the active sequence. A stored patch that names no track of its kind (Undo removed
+    /// the track it names) reads as V1 or A1; the stored id is kept, because Redo brings the track back with it.
     pub fn targeting(&self) -> Targeting {
+        let mut tg = self.stored_targeting();
+        if let Some(q) = self.active_sequence() {
+            for (dest, tracks) in [(&mut tg.video_dest, &q.video_tracks), (&mut tg.audio_dest, &q.audio_tracks)] {
+                if dest.is_some_and(|id| tracks.iter().all(|t| t.id != id)) {
+                    *dest = tracks.first().map(|t| t.id);
+                }
+            }
+        }
+        tg
+    }
+
+    /// [`Self::targeting`] as stored: what a command that changes only part of it writes back.
+    pub(crate) fn stored_targeting(&self) -> Targeting {
         let Some(sid) = self.state.active_sequence else { return Targeting::default() };
         if let Some(t) = self.state.targeting.get(&sid) {
             return t.clone();
@@ -1971,6 +1986,8 @@ mod panels_tests;
 mod par_tests;
 #[cfg(test)]
 mod paste_media_tests;
+#[cfg(test)]
+mod patch_history_tests;
 #[cfg(test)]
 mod place_items_tests;
 #[cfg(test)]
