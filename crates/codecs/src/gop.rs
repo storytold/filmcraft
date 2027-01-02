@@ -136,6 +136,27 @@ pub trait VideoSamples: Sync {
     }
 }
 
+/// Whether the decode with `d`, on hardware until then, ended because the hardware failed too far
+/// from the keyframe for software to have caught up. Fed from there, the software decoder would
+/// lack the pictures the next samples refer to: errors, or wrong pictures without one. The decode
+/// has to start over, which it does once, in software.
+///
+/// It also starts over, for nothing, when software did catch up and the error has another cause: a
+/// sample that is broken itself, or one that could not be read later in the same request. That ends
+/// in the same error.
+fn lost_hardware<T>(r: &crate::Result<T>, d: &dyn VideoDecoder) -> bool {
+    d.replaced_hardware() && r.as_ref().is_err_and(|e| !matches!(e, CodecError::Cancelled))
+}
+
+/// What a decode that started over gives: when that failed too, the `first` error, which tells why
+/// the hardware was lost.
+fn started_over<T>(first: crate::Result<T>, again: crate::Result<T>) -> crate::Result<T> {
+    match again {
+        Err(e) if !matches!(e, CodecError::Cancelled) => first,
+        again => again,
+    }
+}
+
 /// The decoder a request gets from `s`: one with exact pictures when the request asks for them.
 /// A reader that offers a decoder with a tolerance for such a request (it makes its decoders from
 /// the registry and lacks a [`VideoSamples::make_exact_decoder`]) fails the request, as a picture
@@ -1077,7 +1098,13 @@ impl GopCache {
         }
         // with the lock held: see `isolated`
         let st = &mut *st;
-        isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft))
+        let hardware = st.decoder.as_ref().is_some_and(|d| !d.replaced_hardware());
+        let r = isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft));
+        if hardware && st.decoder.as_deref().is_some_and(|d| lost_hardware(&r, d)) {
+            st.next = usize::MAX;
+            return started_over(r, isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft)));
+        }
+        r
     }
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
@@ -1172,8 +1199,13 @@ impl GopCache {
     fn private_decode(&self, s: &dyn VideoSamples, i: usize, want_pts: i64, n: usize) -> crate::Result<(Taken, bool)> {
         let mut d = decoder_for(s, filmcraft_media::cancel::exact())?;
         let mut next = usize::MAX;
-        let out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n)?;
-        let picture = out.into_iter().filter(|p| p.pts <= want_pts).max_by_key(|p| p.pts).ok_or_else(|| CodecError::Decode("frame not produced".into()))?;
+        let hardware = !d.replaced_hardware();
+        let mut out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n);
+        if hardware && lost_hardware(&out, d.as_ref()) {
+            next = usize::MAX;
+            out = started_over(out, Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n));
+        }
+        let picture = out?.ok_or_else(|| CodecError::Decode("frame not produced".into()))?;
         let pixels = match picture.frame.cpu_pixels() {
             Ok(pixels) => pixels,
             // A lost device fails the download: decode this request again with CPU-backed output.
@@ -1187,7 +1219,8 @@ impl GopCache {
         Ok((Taken { pts: picture.pts, frame, raw: false }, d.tolerance()))
     }
 
-    /// Decode with `d` (positioned at `next`) until the picture with `want_pts` (sample `i`) comes out.
+    /// Decode with `d` (positioned at `next`) until the picture with `want_pts` (sample `i`) comes out;
+    /// the latest one up to `want_pts`. The others are let go as they come.
     fn decode_to(
         s: &dyn VideoSamples,
         d: &mut dyn VideoDecoder,
@@ -1195,7 +1228,7 @@ impl GopCache {
         i: usize,
         want_pts: i64,
         n: usize,
-    ) -> crate::Result<Vec<crate::video::DecodedFrame>> {
+    ) -> crate::Result<Option<crate::video::DecodedFrame>> {
         let mut key = decode_start(s, i);
         // Continue the running decoder when the wanted sample is ahead within this GOP run.
         let continuing = *next != usize::MAX && *next > key && *next <= i + 16 && *next <= n;
@@ -1205,16 +1238,26 @@ impl GopCache {
             *next = key;
         }
         let limit = (i + 64).min(n);
-        let mut out = Vec::new();
+        let mut best: Option<crate::video::DecodedFrame> = None;
+        let mut keep = |pics: Vec<crate::video::DecodedFrame>| {
+            for p in pics.into_iter().filter(|p| p.pts <= want_pts) {
+                if best.as_ref().is_none_or(|b| p.pts >= b.pts) {
+                    best = Some(p);
+                }
+            }
+            best.as_ref().is_some_and(|b| b.pts == want_pts)
+        };
         let mut found = false;
         while *next < limit {
+            if filmcraft_media::cancel::cancelled() {
+                return Err(CodecError::Cancelled);
+            }
             let k = *next;
             let data = s.read(k)?;
             let pics = timed(|| d.decode(&data, s.pts(k)))?;
             count_frames(&pics);
             *next += 1;
-            found |= pics.iter().any(|p| p.pts == want_pts);
-            out.extend(pics);
+            found = keep(pics);
             if found {
                 break;
             }
@@ -1222,10 +1265,10 @@ impl GopCache {
         if !found {
             let pics = timed(|| d.flush());
             count_frames(&pics);
-            out.extend(pics);
+            keep(pics);
             *next = usize::MAX;
         }
-        Ok(out)
+        Ok(best)
     }
 
     /// Intra-only streams: decode the one sample outside the lock, so several frame workers

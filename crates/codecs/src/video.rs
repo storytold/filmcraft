@@ -65,6 +65,11 @@ pub trait VideoDecoder: Send {
     fn tolerance(&self) -> bool {
         false
     }
+    /// A hardware decoder failed on this stream and software goes on in its place. A new decoder
+    /// would try the hardware again, and may fail where it is too late to go over to software.
+    fn replaced_hardware(&self) -> bool {
+        false
+    }
 }
 
 /// Worker threads of the H.264 decoders made for background work (thumbnails): a frame-threaded
@@ -232,6 +237,9 @@ impl VideoDecoder for WithTolerance {
     }
     fn tolerance(&self) -> bool {
         true
+    }
+    fn replaced_hardware(&self) -> bool {
+        self.0.replaced_hardware()
     }
 }
 

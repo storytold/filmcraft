@@ -8,7 +8,9 @@
 //! samples through it and carries on, dropping pictures the hardware already returned and keeping
 //! the ones it had decoded but not yet returned, so the output is the software decoder's own
 //! sequence. That replay log is bounded; past the bound a failure is reported as an error once
-//! and the instance continues in software from the next seek ([`VideoDecoder::reset`]).
+//! and the instance continues in software from the next seek ([`VideoDecoder::reset`]), which the
+//! frame cache then makes at once: until then the software decoder lacks the pictures the samples
+//! refer to.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -314,6 +316,10 @@ impl VideoDecoder for HybridDecoder {
 
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
         self.info.is_random_access(sample)
+    }
+
+    fn replaced_hardware(&self) -> bool {
+        self.hw.is_none()
     }
 
     fn is_disposable(&self, sample: &[u8]) -> bool {
