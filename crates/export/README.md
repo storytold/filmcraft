@@ -3,6 +3,25 @@
 The export pipeline renders sequence frames, encodes them and writes the selected container.
 See [architecture](../../docs/architecture.md) for formats, settings, presets and queue behavior.
 
+## Set a manual video bitrate (#5115)
+
+In Export mode, select a preset for the format you want to use. Applying a preset sets its format
+and settings, so check the selected Format before continuing. Then choose a target-based Bitrate
+Encoding mode, such as CBR or an available VBR mode. CRF and CQP show Quality or Quantizer
+controls instead of target bitrate controls. Match Source presets use an adaptive target based on
+the sequence dimensions and frame rate. In Video settings, the Target Bitrate row shows the
+adaptive rate and a **Set** button. Choose **Set** to use a fixed target instead. Enter the target
+in Mbps in the Target Bitrate field. VBR modes also show a Maximum Bitrate field, while CBR uses
+the target without a separate maximum. For the software H.264 encoder, a maximum below the target
+is replaced by 1.5 times the target; hardware encoders may handle their bitrate controls
+differently.
+
+To return to adaptive bitrate, choose a Match Source adaptive preset again. The H.264 presets are
+named **Match Source – Adaptive High Bitrate**, **Match Source – Adaptive Medium Bitrate** and
+**Match Source – Adaptive Low Bitrate**. After applying one, review the selected Format and the
+remaining settings because the preset replaces the current format and settings. Presets vary, and
+some use adaptive bitrate or CRF instead of a fixed target.
+
 ## MP4 upload compatibility (#3459)
 
 MP4 video exports finalize with the existing ISO BMFF muxer's fast-start layout: `ftyp`, then
