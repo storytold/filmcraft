@@ -14,6 +14,7 @@ pub mod audio_fx;
 pub mod blend;
 pub mod color_match;
 pub mod colorman;
+mod cut;
 pub mod effects;
 mod exact;
 pub mod flow;
@@ -750,7 +751,32 @@ fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf:
         Some((next_time, wgt)) => match src.video_frame(FrameRequest { time: next_time, scale: want }) {
             Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
                 let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
-                if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
+                // the pictures of the clip on either side of the pair, for a pair that leaves a doubt
+                let rate = src.info().frame_rate();
+                let later = rate.frame_at(next_time);
+                let earlier = rate.tick_of(later - 1);
+                let first = rate.frame_at(item.source_in);
+                let look = 1..=cut::LOOK as i64;
+                let before: Vec<Tick> = look.clone().map(|k| later - 1 - k).take_while(|&m| m >= 0 && m >= first).map(|m| rate.tick_of(m)).collect();
+                let after: Vec<Tick> = look.map(|k| rate.tick_of(later + k)).take_while(|&at| at < item.source_out()).collect();
+                let other = |times: &[Tick], k: usize| match times.get(k) {
+                    Some(&time) => src
+                        .video_frame(FrameRequest { time, scale: want })
+                        .map_or(cut::Neighbour::NotRead, |f| cut::Neighbour::Picture(time, colorman::decode(project, item.item, &f, n, &seq.settings.color))),
+                    None => cut::Neighbour::End,
+                };
+                // the source as it is open now
+                let stamp = Arc::as_ptr(src).cast::<()>() as usize as u64;
+                let key = cut::Key::new(stamp, (earlier.0, next_time.0), (before.len(), after.len()), &img, &b);
+                let apart = || cut::two_pictures(stamp, (earlier, &img), (next_time, &b), |k| other(&before, k), |k| other(&after, k));
+                if cut::remembered(key, apart) {
+                    // across a cut or beside a flash no frame is made of both: the nearer one, whole
+                    if wgt < 0.5 { img } else { b }
+                } else if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow {
+                    flow::interpolate(&img, &b, wgt)
+                } else {
+                    img.lerp(&b, wgt)
+                }
             }
             _ => img,
         },
@@ -828,7 +854,8 @@ pub fn render_clip(
 /// (0..1) at timeline `t`, or None when the exact media time falls on a source frame (or the clip
 /// plays at 100 % at the sequence's rate, is frame-held, or uses Frame Sampling), or when the later
 /// frame lies past the clip's source out. Frame Blending cross-fades the two frames; Optical Flow
-/// synthesises the in-between frame from their motion ([`flow`]).
+/// synthesises the in-between frame from their motion ([`flow`]). Where the two frames turn out to
+/// be two different pictures (`cut`), the nearer one is shown whole instead.
 pub fn interpolation_blend(item: &TrackItem, t: Tick, src_rate: filmcraft_time::FrameRate, seq_rate: filmcraft_time::FrameRate) -> Option<(Tick, f32)> {
     if item.time_interpolation == filmcraft_project::TimeInterpolation::FrameSampling || item.frame_hold.is_some() {
         return None;
@@ -920,6 +947,8 @@ mod adjustment_tests;
 #[path = "mixer_tests.rs"]
 mod mixer_tests;
 
+#[cfg(test)]
+mod interpolation_film_tests;
 #[cfg(test)]
 mod nest_tests;
 

@@ -25,6 +25,7 @@ serde_json = { workspace = true }
 log = { workspace = true }
 
 [dev-dependencies]
+filmcraft-testkit = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Thread CPU clock for load-robust performance tests.
