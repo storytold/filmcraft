@@ -2833,3 +2833,123 @@ fn teleprompter_scrolls_at_target_pace_and_alerts_gaps() {
     let _ = driver.rect("script.toolbar");
     let _ = lines;
 }
+
+#[test]
+fn teleprompter_speech_timer_pauses_role_navigation_and_display_options() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let script =
+        driver.exec(
+            "script.importText",
+            json!({"name":"Prompter Roles","text":"[Hook] First line\nSecond line\n[Chapter] Middle\n[CTA] End","format":"markdown"}),
+        )["item"]
+            .as_u64()
+            .unwrap();
+    driver.exec("script.setPacing", json!({"item":script,"defaultSeconds":1.0,"roleSeconds":{"Hook":1.5,"Chapter":1.0,"CTA":1.0}}));
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.teleprompter.open"}));
+    driver.frames(3);
+    for id in [
+        "script.teleprompter.speechClock",
+        "script.teleprompter.pauseCount",
+        "script.teleprompter.prevRole",
+        "script.teleprompter.nextRole",
+        "script.teleprompter.pauseSpeech",
+        "script.teleprompter.options",
+    ] {
+        let _ = driver.rect(id);
+    }
+    let initial = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!((initial["speechElapsedSeconds"].as_f64(), initial["speechPaused"].as_bool()), (Some(0.0), Some(false)), "{initial}");
+    assert_eq!((initial["pauseCount"].as_u64(), initial["role"].as_str()), (Some(0), Some("Hook")), "{initial}");
+    assert_eq!(
+        (initial["textSize"].as_str(), initial["lineSpacing"].as_str(), initial["showRoles"].as_bool()),
+        (Some("medium"), Some("comfortable"), Some(true)),
+        "{initial}"
+    );
+
+    // Role navigation jumps by role groups and turns off target following.
+    driver.ok("ui.click", json!({"id":"script.teleprompter.nextRole"}));
+    driver.frames(3);
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!((state["line"].as_u64(), state["role"].as_str(), state["followTarget"].as_bool()), (Some(2), Some("Chapter"), Some(false)), "{state}");
+    driver.ok("ui.click", json!({"id":"script.teleprompter.nextRole"}));
+    driver.frames(3);
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!((state["line"].as_u64(), state["role"].as_str()), (Some(3), Some("CTA")), "{state}");
+    driver.ok("ui.click", json!({"id":"script.teleprompter.prevRole"}));
+    driver.frames(3);
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!((state["line"].as_u64(), state["role"].as_str()), (Some(2), Some("Chapter")), "{state}");
+    driver.ok("ui.click", json!({"id":"script.teleprompter.prevRole"}));
+    driver.frames(3);
+    let state = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!((state["line"].as_u64(), state["role"].as_str()), (Some(0), Some("Hook")), "{state}");
+
+    // Play, mark a pause: the target clock keeps running while the speech timer holds; resume records the pause.
+    driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"play":true}}));
+    driver.frames(60);
+    let running = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    let speech_start = running["speechElapsedSeconds"].as_f64().unwrap();
+    let elapsed_start = running["elapsedSeconds"].as_f64().unwrap();
+    assert!(speech_start > 0.5 && (speech_start - elapsed_start).abs() < 0.2, "{running}");
+    driver.ok("ui.click", json!({"id":"script.teleprompter.pauseSpeech"}));
+    driver.frames(60);
+    let paused = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!((paused["speechPaused"].as_bool(), paused["pauseCount"].as_u64()), (Some(true), Some(1)), "{paused}");
+    assert!(paused["elapsedSeconds"].as_f64().unwrap() > elapsed_start + 0.5, "{paused}");
+    let paused_speech = paused["speechElapsedSeconds"].as_f64().unwrap();
+    assert!((paused_speech - speech_start).abs() < 0.1, "the speech timer pauses: {paused}");
+    assert_eq!(paused["pauses"][0]["open"], true, "{paused}");
+    let _ = driver.rect("script.teleprompter.pause.0");
+    driver.ok("ui.click", json!({"id":"script.teleprompter.pauseSpeech"}));
+    driver.frames(30);
+    let resumed = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!(resumed["speechPaused"], false, "{resumed}");
+    assert!(resumed["speechElapsedSeconds"].as_f64().unwrap() > paused_speech + 0.25, "{resumed}");
+    assert_eq!(resumed["pauses"][0]["open"], false, "{resumed}");
+    assert!(resumed["pauses"][0]["durationSeconds"].as_f64().unwrap() > 0.5, "{resumed}");
+    driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"play":false}}));
+
+    // Display options change text size, line spacing and role visibility.
+    driver.ok("ui.click", json!({"id":"script.teleprompter.options"}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.teleprompter.size"}));
+    driver.ok("ui.click", json!({"id":"script.teleprompter.size.option.2"}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.teleprompter.spacing"}));
+    driver.ok("ui.click", json!({"id":"script.teleprompter.spacing.option.2"}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.teleprompter.showRoles"}));
+    driver.frames(3);
+    let options = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{}}));
+    assert_eq!(
+        (options["textSize"].as_str(), options["lineSpacing"].as_str(), options["showRoles"].as_bool()),
+        (Some("large"), Some("wide"), Some(false)),
+        "{options}"
+    );
+    let line = driver.element("script.teleprompter.line.0")["label"].as_str().unwrap_or("").to_owned();
+    assert!(line.contains("First line") && !line.contains("Hook"), "roles are hidden: {line}");
+
+    // Reset clears the timers and pause list but keeps display options.
+    let reset = driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"reset":true}}));
+    assert_eq!((reset["speechElapsedSeconds"].as_f64(), reset["pauseCount"].as_u64()), (Some(0.0), Some(0)), "{reset}");
+    assert_eq!(
+        (reset["textSize"].as_str(), reset["lineSpacing"].as_str(), reset["showRoles"].as_bool()),
+        (Some("large"), Some("wide"), Some(false)),
+        "{reset}"
+    );
+
+    // The same controls work without the GUI through the command.
+    let moved =
+        driver.ok("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"textSize":"small","lineSpacing":"compact","showRoles":true,"nextRole":true}}));
+    assert_eq!((moved["line"].as_u64(), moved["role"].as_str()), (Some(2), Some("Chapter")), "{moved}");
+    assert_eq!(
+        (moved["textSize"].as_str(), moved["lineSpacing"].as_str(), moved["showRoles"].as_bool()),
+        (Some("small"), Some("compact"), Some(true)),
+        "{moved}"
+    );
+    let refused = driver.call("ui.menu.invoke", json!({"id":"script.teleprompter","params":{"textSize":"huge"}}));
+    assert_eq!(refused["ok"], false, "an unknown text size is refused: {refused}");
+}

@@ -376,14 +376,20 @@ lines, and refuses when the sequence has no linked B-roll clips for the script. 
 nothing. Response: `{item, sequence, dryRun, updated, added, removed, skipped, shorter, conflicts,
 clips, items}`; `script.deleteLine` and joining lines remove the removed line's linked B-roll
 clips in the same undo step.
-`script.teleprompter {open?, play?, reset?, next?,
-prev?, follow?, fullscreen?, secondDisplay?}` opens/closes the Script panel's teleprompter,
-starts or pauses its target timer, resets it, steps lines manually, resumes target following,
-toggles Script-panel maximize or opens/closes the separate display-only second teleprompter
-window (same timer and line, large type), and returns `{open, playing, elapsedSeconds,
-totalSeconds, line, lines, followTarget, fullscreen, secondDisplay, pace, gapSeconds}` (`pace`:
-`onTarget`, `ahead`, `behind`, `overTarget`). With no
-parameters it only reads the state. Workspace `window.workspace.socialmediascript` opens the
+`script.teleprompter {open?, play?, reset?, next?, prev?, nextRole?, prevRole?, follow?,
+speechPause?, fullscreen?, secondDisplay?, textSize?: "small"|"medium"|"large",
+lineSpacing?: "compact"|"comfortable"|"wide", showRoles?: bool}` opens/closes the Script panel's
+teleprompter, starts or pauses its target timer, resets it, steps lines or role groups manually,
+resumes target following, marks/resumes speech pauses (`speechPause: true|false`; the speech timer
+excludes marked pauses and pause intervals are recorded), toggles Script-panel maximize, opens or
+closes the separate display-only second teleprompter window (same timer, speech timer, line, pace
+and display options), and sets the display options saved in UI state (text size, line spacing,
+showing roles). It returns `{open, playing, elapsedSeconds, speechElapsedSeconds, speechPaused,
+pauseCount, pauses, totalSeconds, line, lines, role, followTarget, fullscreen, secondDisplay, pace,
+gapSeconds, textSize, lineSpacing, showRoles}` (`pace`: `onTarget`, `ahead`, `behind`,
+`overTarget`; `pauses`: `[{index, startSeconds, endSeconds, durationSeconds, open}]`). With no
+parameters it only reads the state.
+Workspace `window.workspace.socialmediascript` opens the
 built-in **Social Media Script** layout.
 
 **Timeline thumbnails.** `ui.set {timeline: {thumbnails}}` sets the Timeline wrench menu's Show Video

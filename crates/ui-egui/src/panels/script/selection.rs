@@ -71,6 +71,9 @@ impl ScriptUi {
             keep_thumbnails_visible: previous.keep_thumbnails_visible,
             hide_page_numbers: previous.hide_page_numbers,
             show_page_controls: previous.show_page_controls,
+            prompter_text_size: previous.prompter_text_size,
+            prompter_line_spacing: previous.prompter_line_spacing,
+            prompter_show_roles: previous.prompter_show_roles,
             search: previous.search,
             ..Self::default()
         };

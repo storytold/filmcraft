@@ -220,7 +220,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "teleprompter",
         category: ForkCategory::Script,
         title: "Teleprompter",
-        description: "Large-type prompter with a target timer, line stepping, pacing alerts, fullscreen and a synchronized second display window.",
+        description: "Large-type prompter with a target timer, elapsed and speech timers, marked pauses, line and role stepping, pacing alerts, display options (text size, line spacing, roles), fullscreen and a synchronized second display window.",
         commands: &["script.teleprompter"],
         workspaces: &[],
         panels: ALL_PANELS,

@@ -170,6 +170,15 @@ pub struct ScriptUi {
     /// Teleprompter timer, line and pacing state; never saved.
     #[serde(skip)]
     prompter: teleprompter::TeleprompterState,
+    /// Teleprompter text size: 0 small, 1 medium, 2 large. Optional for old saved UI state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompter_text_size: Option<u8>,
+    /// Teleprompter line spacing: 0 compact, 1 comfortable, 2 wide. Optional for old saved UI state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompter_line_spacing: Option<u8>,
+    /// Whether teleprompter lines show their roles/scenes; `None` means shown (true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompter_show_roles: Option<bool>,
     /// Target sequence for generated script outputs: `None` uses the active sequence,
     /// `Some(u64::MAX)` targets every sequence with outputs for the script, and another id names
     /// one sequence. Optional for old saved UI state.

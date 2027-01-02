@@ -3951,7 +3951,7 @@
 	Social Media Script workspace and pacing	Espacio Social Media Script y ritmo
 	Script-led workspace with roles, Markdown import, target durations and generated markers, captions and text clips.	Espacio guiado por el guion con roles, importación Markdown, duraciones objetivo y marcadores, subtítulos y clips de texto generados.
 	Teleprompter	Teleprompter
-	Large-type prompter with a target timer, line stepping, pacing alerts, fullscreen and a synchronized second display window.	Teleprompter en letra grande con temporizador objetivo, avance línea a línea, alertas de ritmo, pantalla completa y segunda ventana sincronizada.
+	Large-type prompter with a target timer, elapsed and speech timers, marked pauses, line and role stepping, pacing alerts, display options (text size, line spacing, roles), fullscreen and a synchronized second display window.	Teleprompter en letra grande con temporizador objetivo, temporizador de habla, pausas marcadas, avance línea a línea y por rol, alertas de ritmo, opciones de visualización (tamaño del texto, espaciado entre líneas, roles), pantalla completa y segunda ventana sincronizada.
 	Graphics templates v2	Plantillas gráficas v2
 	Control groups, choices, defaults, validation, built-in presets and saved presets on placed graphics.	Grupos de controles, opciones, valores predeterminados, validación, ajustes integrados y ajustes guardados en los gráficos colocados.
 	Graphic styles and linked palettes	Estilos gráficos y paletas vinculadas
@@ -4215,3 +4215,20 @@
 	Synced linked B-roll: {updated} updated, {added} added, {removed} removed, {skipped} skipped; {shorter} shorter than target	B-roll vinculados sincronizados: {updated} actualizados, {added} añadidos, {removed} eliminados, {skipped} omitidos; {shorter} más cortos que el objetivo
 	Copy shooting plan	Copiar plan de rodaje
 	Shooting plan copied to clipboard	Plan de rodaje copiado al portapapeles
+	Speech timer {seconds} s	Temporizador de habla {seconds} s
+	Pauses: {count}	Pausas: {count}
+	Mark pause	Marcar pausa
+	Resume speech	Reanudar el habla
+	Pause {index}: {start} s – {end} s	Pausa {index}: {start} s – {end} s
+	Pause {index}: {start} s (open)	Pausa {index}: {start} s (abierta)
+	Previous role	Rol anterior
+	Next role	Rol siguiente
+	Display options	Opciones de visualización
+	Text size	Tamaño del texto
+	Line spacing	Espaciado entre líneas
+	Show roles	Mostrar roles
+	Small	Pequeño
+	Large	Grande
+	Compact	Compacto
+	Comfortable	Cómodo
+	Wide	Amplio

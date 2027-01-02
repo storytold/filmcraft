@@ -213,17 +213,29 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
 - **Teleprompter:** the Script toolbar's **Teleprompter** button (`script.teleprompter.open`) fills
   the Script panel with large script lines, the current line highlighted and scrolled into view.
   The target timer (`script.teleprompter.clock`) counts elapsed time against the script's target
-  runtime; while playing, auto-follow advances the highlighted line at its target timing. The
-  **Previous line** / **Next line** controls step the reading position manually and show the pacing
-  alert (`script.teleprompter.gap`) as **Ahead of target**, **Behind target**, **On target** or
+  runtime; the speech timer (`script.teleprompter.speechClock`) counts only active speaking time
+  and pauses while a marked pause is open. **Mark pause** / **Resume speech**
+  (`script.teleprompter.pauseSpeech`) records pause intervals in the elapsed timeline, shown in
+  `script.teleprompter.pauseCount` and one row per pause (`script.teleprompter.pause.<index>`).
+  While playing, auto-follow advances the highlighted line at its target timing. The
+  **Previous line** / **Next line** controls step the reading position manually; **Previous role**
+  / **Next role** (`script.teleprompter.prevRole`, `.nextRole`) jump between role groups (or back
+  to the start of the current role group). Navigation turns off target following, and the pacing
+  alert (`script.teleprompter.gap`) shows **Ahead of target**, **Behind target**, **On target** or
   **Over target** with the gap in seconds; **Follow target** resyncs to the clock. **Start/Pause**,
   **Reset**, **Fullscreen** (maximizes the Script panel), **Second display** (opens a separate
-  display-only teleprompter window with the same large lines, clock and pacing alert, synchronized
-  with the main timer; `script.teleprompter.secondDisplay`) and **Close teleprompter** are
-  available by keyboard and automation. `script.teleprompter {open?, play?, reset?, next?, prev?,
-  follow?, fullscreen?, secondDisplay?}` controls it headlessly and returns the current `open`,
-  `playing`, `elapsedSeconds`, `totalSeconds`, `line`, `lines`, `followTarget`, `fullscreen`,
-  `secondDisplay`, `pace` and `gapSeconds` state.
+  display-only teleprompter window with the same large lines, timers, pacing alert and display
+  options; `script.teleprompter.secondDisplay`) and **Close teleprompter** are available by
+  keyboard and automation. **Display options** (`script.teleprompter.options`) opens text size
+  (`script.teleprompter.size`, options `.option.0` small / `.option.1` medium / `.option.2`
+  large), line spacing (`script.teleprompter.spacing`, compact/comfortable/wide) and **Show roles**
+  (`script.teleprompter.showRoles`); the choices are saved in the Script UI state.
+  `script.teleprompter {open?, play?, reset?, next?, prev?, nextRole?, prevRole?, follow?,
+  speechPause?, fullscreen?, secondDisplay?, textSize?, lineSpacing?, showRoles?}` controls it
+  headlessly and returns `{open, playing, elapsedSeconds, speechElapsedSeconds, speechPaused,
+  pauseCount, pauses, totalSeconds, line, lines, role, followTarget, fullscreen, secondDisplay,
+  pace, gapSeconds, textSize, lineSpacing, showRoles}` (`pauses` entries are `{index,
+  startSeconds, endSeconds, durationSeconds, open}`).
 - Existing takes, candles, marks, search, selection and copy/paste remain available in either mode.
 - Limits: roles are plain text (no retention or scheduling targets); target durations are planning
   estimates, not measured speech timing; generated clips are text graphics rather than spoken-audio
@@ -237,5 +249,6 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   hand-edited timing by default, and moving B-rolls is overwrite-style rather than ripple-insert.
   Shooting-plan export is text/Markdown through the clipboard or command result (no direct file
   writer, PDF or image export), and thumbnails are visual only. The teleprompter has no
-  microphone/speech tracking, mirror mode or separate second-display window; pacing gaps come from
-  manual line stepping or running past the target runtime.
+  microphone/speech tracking or automatic pause detection (pauses are marked manually); it has no
+  mirror mode, and the speech timer only excludes marked pauses while the prompter is playing.
+  Pacing gaps come from manual line stepping, role jumps or running past the target runtime.
