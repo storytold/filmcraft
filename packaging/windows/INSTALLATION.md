@@ -48,5 +48,5 @@ requires `FILMCRAFT_BUILD_CHANNEL=nightly-v1`, `FILMCRAFT_VERSION`, `FILMCRAFT_B
 `FILMCRAFT_BUILD_DATE` from the producer run, and writes `...-nightly.unsigned.zip`: the trusted
 signer produces the publishable archive in a separate job. `package.ps1` without `-Nightly` refuses
 an executable whose `ProductName` is `FilmCraft Nightly`, so a nightly build cannot be shipped as
-the stable MSI or portable ZIP. `sign.ps1 -CheckBuildEnvironment` fails if any signing variable
+the stable MSI or portable ZIP. `nightly.ps1` fails if any signing variable
 reaches compilation.

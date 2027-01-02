@@ -26,7 +26,6 @@ User-facing names say **FilmCraft**. Files, binaries and ids stay lowercase
    - every transitive reusable workflow/action pin. The nightly signer no longer rides this sync:
      it runs on the dedicated `nightly-signer` branch (see below), but the `release` environment
      trusts both branches, so this review still covers everything that can reach it;
-   - `packaging/windows/sign.ps1`, its signing configuration, tool installers and imports;
    - the macOS nightly signing scripts (`packaging/macos/nightly-sign.sh`, `nightly-verify.sh`,
      `nightly-lib.sh`, `import-cert.sh`) and entitlements, and the Linux public key
      `.github/nightly-linux-signing-key.asc`;
@@ -120,7 +119,7 @@ nor the portable zip needs the Visual C++ redistributable.
 - The ARM64 build is cross-compiled on the x64 runner. `.github/workflows/windows-arm64.yml`
   installs that MSI on a Windows 11 ARM64 runner, runs `filmcraft-cli --version` natively and
   uninstalls.
-- **Signing:** `packaging/windows/sign.ps1` signs the executables and then the `.msi` with
+- **Signing:** the shared craft-common-actions script (`actions/setup-windows-signing/sign.ps1`) signs the executables and then the `.msi` with
   `signtool`, using whichever material is present: a `.pfx` certificate (`WINDOWS_CERTIFICATE`,
   base64, and `WINDOWS_CERTIFICATE_PASSWORD`) or Azure Trusted Signing (the `AZURE_*` secrets). With
   neither, it warns and leaves the files unsigned, so test builds still produce installers.
@@ -219,7 +218,7 @@ are unchanged.
 `nightly-build.yml` is the secret-free hosted check (Windows and Linux always, macOS only behind
 the `full-ci` label). The real Nightly is built by the shared producer and signed on `release` by
 the shared signer, which calls this app's `packaging/macos/nightly-sign.sh` and
-`packaging/windows/sign.ps1 -Required`.
+its own `actions/setup-windows-signing/sign.ps1 -Required`.
 
 Activation (the policy, the `release` promotion, any signing or environment setup) is a separate
 reviewed change and needs the project owner's ok.

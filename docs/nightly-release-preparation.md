@@ -93,11 +93,12 @@ This is not a hosted no-key test, a native signing result or a working nightly f
   callee job must narrow them independently.
   Shared code owns attestation validation, candidate quality, archive bounds, native signing,
   role-separated receipts and publication. App code must not duplicate those parsers.
-- The existing `packaging/windows/sign.ps1 -Required` is the app-owned Windows adapter.
+- The shared craft-common-actions `actions/setup-windows-signing/sign.ps1 -Required` is the Windows
+  signer; this repository has no signing script of its own.
   Invoke it only from the immutable **release execution SHA** checkout, never the producer's
   main source or extracted archive. Shared Windows tooling must own the flat GUI-only ZIP,
   PE/inventory checks and post-sign verification; do not execute `nightly.ps1`, `package.ps1`
-  or the payload beside keys. No new wrapper is needed. `sign.ps1` is unchanged here.
+  or the payload beside keys. No new wrapper is needed.
 
 ## Missing real configuration (all activation blockers)
 
