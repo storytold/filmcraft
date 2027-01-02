@@ -305,6 +305,7 @@ fn check_candidate_with(
         match opened {
             Err(_) if deferred => return Err(still_loading()),
             Ok(src) => {
+                let src = crate::media_pool::with_saved_audio(src, &m.info);
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
                 if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
@@ -330,7 +331,14 @@ fn check_candidate_with(
                     if info.video.is_some() != m.info.video.is_some() {
                         c.problems.push("video stream presence differs".into());
                     }
-                    if let (Some(a), Some(b)) = (info.audio(), m.info.audio())
+                    // an item that describes no audio has no clip that could lose a stream
+                    if !m.info.audio_streams.is_empty() && (m.info.container.starts_with("MXF ") || info.container.starts_with("MXF ")) {
+                        let layout = |i: &MediaInfo| i.audio_streams.iter().map(|s| s.channels).collect::<Vec<_>>();
+                        let (actual, expected) = (layout(&info), layout(&m.info));
+                        if actual != expected {
+                            c.problems.push(format!("audio channels differ ({actual:?} vs {expected:?})"));
+                        }
+                    } else if let (Some(a), Some(b)) = (info.audio(), m.info.audio())
                         && a.channels != b.channels
                     {
                         c.problems.push(format!("audio channels differ ({} vs {})", a.channels, b.channels));
@@ -477,7 +485,8 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     s.edit(label, |proj, _| {
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             let old_size = proj.source_size(p.item);
-            let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
+            let Some(it) = proj.item_mut(p.item) else { continue };
+            let Some(m) = it.as_media_mut() else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
             m.media = MediaRef::File { path: p.cand.path.clone() };
@@ -505,7 +514,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                     // timecode in its own file's frames (an EDL item's are at the list's rate)
                     shift = info.frame_rate().tick_of(b) - rate.tick_of(a);
                 }
-                m.info = info.clone();
+                crate::clip_ops::take_file_info(it, info.clone());
             }
             proj.shift_media_time(p.item, shift);
             for item in proj.items.values_mut() {
@@ -619,6 +628,10 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             Err(_) if deferred => return Err(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING))),
             Err(e) => return Err(EngineError::Other(format!("{path} can't be opened: {e}"))),
             Ok((src, record)) => (crate::dolby_vision::showable(src).map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?, record),
+        };
+        let src = match s.project.item(item).and_then(|i| i.as_media()) {
+            Some(m) => crate::media_pool::with_saved_audio(src, &m.info),
+            None => src,
         };
         c.info = Some(src.info().clone());
         c.source = Some(src);

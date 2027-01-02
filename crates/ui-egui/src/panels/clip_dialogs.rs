@@ -166,11 +166,14 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             let item = s.state.project_selection.iter().find_map(|i| s.project.item(*i).and_then(|it| it.as_media()).filter(|m| m.info.has_audio()));
             match item {
                 Some(m) => {
-                    let n = m.info.audio().map_or(2, |a| a.channels) as u16;
-                    let map = m.interpret.audio_channels.clone().unwrap_or_else(|| AudioChannelMap::for_format(AudioChannels::Stereo, n));
+                    let (n, unset) = filmcraft_engine::clip_ops::item_audio_channels(m);
+                    let map = m.interpret.audio_channels.clone().unwrap_or(unset);
                     (json!({"format": format_name(map.format), "count": map.clips.len(), "clips": map.clips}), json!({"channels": n, "items": true}))
                 }
-                None => (json!({"channels": [0, 1]}), json!({"channels": 2, "items": false})),
+                None => {
+                    let (n, played) = filmcraft_engine::clip_ops::selected_clip_channels(s).unwrap_or((2, vec![0, 1]));
+                    (json!({"channels": played}), json!({"channels": n, "items": false}))
+                }
             }
         }
         "clip.modifyTimecode" => {

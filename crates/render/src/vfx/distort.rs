@@ -47,19 +47,44 @@ pub(crate) fn h_apply(m: &H3, x: f64, y: f64) -> Option<(f64, f64)> {
     Some(((m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w))
 }
 
+/// The map from the pinned picture back to the unit square. An identity pin or a singular matrix
+/// returns `None` and skips the warp. A non-finite inverse produces no samples.
+fn corner_pin_inverse(q: [Vec2; 4], w: f64, h: f64) -> Option<H3> {
+    let ident = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(w, h), Vec2::new(0.0, h)];
+    if q.iter().zip(&ident).all(|(a, b)| (*a - *b).length() < 1e-6) {
+        return None;
+    }
+    h_inverse(&square_to_quad(q))
+}
+
+/// Maps an output point to the source sample, allowing the renderer's tolerance at the pin edges.
+fn corner_pin_sample(inv: &H3, x: f64, y: f64, w: f64, h: f64) -> Option<(f64, f64)> {
+    let (u, v) = h_apply(inv, x, y)?;
+    let edge = -1e-3..=1.0 + 1e-3;
+    (edge.contains(&u) && edge.contains(&v)).then_some((u * w, v * h))
+}
+
+/// The source point Corner Pin draws at `at`, within the clip's own bounds. The pins go from upper
+/// left clockwise. Identity and degenerate pins that skip the warp leave the point in place.
+/// Degenerate pins that clear the layer return `None`, as do points outside the drawn picture.
+pub fn corner_pin_source(pins: [Vec2; 4], size: (u32, u32), at: Vec2) -> Option<Vec2> {
+    let (w, h) = (f64::from(size.0), f64::from(size.1));
+    if !(0.0..w).contains(&at.x) || !(0.0..h).contains(&at.y) {
+        return None;
+    }
+    let Some(inv) = corner_pin_inverse(pins, w, h) else { return Some(at) };
+    let (x, y) = corner_pin_sample(&inv, at.x, at.y, w, h)?;
+    // A bilinear sample at least half a pixel past the source is transparent.
+    let (sx, sy) = (x as f32 - 0.5, y as f32 - 0.5);
+    (sx > -1.0 && sx < w as f32 && sy > -1.0 && sy < h as f32).then_some(Vec2::new(x, y))
+}
+
 /// Corner Pin: the layer's corners moved to four points (a projective warp).
 pub fn corner_pin(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (w, h) = (img.w as f64, img.h as f64);
     let q = [pv(e, "upper_left", cx, img), pv(e, "upper_right", cx, img), pv(e, "lower_right", cx, img), pv(e, "lower_left", cx, img)];
-    let ident = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(w, h), Vec2::new(0.0, h)];
-    if q.iter().zip(&ident).all(|(a, b)| (*a - *b).length() < 1e-6) {
-        return;
-    }
-    let Some(inv) = h_inverse(&square_to_quad(q)) else { return };
-    warp_opt(img, |x, y| {
-        let (u, v) = h_apply(&inv, x, y)?;
-        (u >= -1e-3 && v >= -1e-3 && u <= 1.0 + 1e-3 && v <= 1.0 + 1e-3).then_some((u * w, v * h))
-    });
+    let Some(inv) = corner_pin_inverse(q, w, h) else { return };
+    warp_opt(img, |x, y| corner_pin_sample(&inv, x, y, w, h));
 }
 
 /// Magnify (and Magnify (Legacy)): a circular or square loupe.

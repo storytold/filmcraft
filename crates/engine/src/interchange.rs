@@ -240,7 +240,9 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
                         // the token of the file the record names: the retained check asks for it by that
                         // spelling (symbolic links and Windows short names resolved), not the one followed
                         let token = s.services.file_token(&record.file).ok().flatten();
-                        Opened::File(src, record, token)
+                        // Number the channels now, while the source has one owner: the clones taken from
+                        // `opened` later can't be reshaped.
+                        Opened::File(crate::media_pool::with_file_channels(src), record, token)
                     }
                     Err(_) => Opened::Unopened,
                 }
@@ -293,7 +295,9 @@ fn import_prepared_into(s: &mut Session, path: &str, prepared: PreparedImport, b
         match s.media.open_file_recorded(&written_path, &*s.services, crate::media_pool::Identify::IfReadable) {
             Ok((src, record)) => {
                 let token = s.services.file_token(&record.file).ok().flatten();
-                opened.insert(written_path, Opened::File(src, record, token));
+                // Number the channels now, while the source has one owner: the clones taken from
+                // `opened` later can't be reshaped.
+                opened.insert(written_path, Opened::File(crate::media_pool::with_file_channels(src), record, token));
             }
             Err(e) => {
                 log::warn!("{written_path} is not opened: {e}");
@@ -329,6 +333,11 @@ fn import_prepared_into(s: &mut Session, path: &str, prepared: PreparedImport, b
         // Link media: each new file-backed item that opened, through the host's reader as a direct
         // import does (only the container index is read now, not the whole file: #461).
         for (id, mpath) in new_media {
+            // Media a document describes is read with each sound track to its own end, also when it
+            // is linked later: only a saved project is cut to the shortest.
+            if let Some(m) = proj.item_mut(id).and_then(|i| i.as_media_mut()) {
+                filmcraft_codecs::mxf::mark_all_tracks(&mut m.info);
+            }
             let (src, record) = match opened.get(&mpath) {
                 Some(Opened::File(src, record, _)) => (src.clone(), record.clone()),
                 Some(Opened::NotFollowed(why)) => {
@@ -352,6 +361,8 @@ fn import_prepared_into(s: &mut Session, path: &str, prepared: PreparedImport, b
                     pair
                 }
             };
+            // A timeline document numbers a file's channels through all its sound tracks.
+            let src = crate::media_pool::with_file_channels(src);
             let info = src.info().clone();
             let rebase = (format == Format::Edl).then_some(info.start_timecode).flatten();
             let rate = info.video.as_ref().map(|v| v.frame_rate);

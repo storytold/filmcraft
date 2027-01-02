@@ -301,6 +301,9 @@ pub struct FilmcraftApp {
     pub(crate) os_requests: Option<std::rc::Rc<craft::platform::open::FileIntake>>,
     /// The files of each request to open some, waiting for the save prompt's answer.
     pub(crate) os_files: std::collections::VecDeque<Vec<std::path::PathBuf>>,
+    /// While a pass imports the files the OS asked to open: each caption file those imports read and its
+    /// warnings, listed once the pass is done (`panels::caption_import::collect_documents`).
+    pub(crate) caption_import_drain: Option<Vec<(String, Vec<String>)>>,
     /// The last frame of a Quit the OS asked for: the one its close request arrives in.
     pub(crate) quit_frame: Option<u64>,
     /// Where the app colour editor gets its system panel from.
@@ -317,6 +320,9 @@ pub struct FilmcraftApp {
     pub(crate) forms: panels::command_forms::OpenForms,
     /// The mask pen in progress.
     pub(crate) mask_pen: Option<panels::masks::MaskPen>,
+    /// The second press of a double click on the Program picture, while the transform box that the first click let go
+    /// of holds it.
+    pub(crate) second_press: Option<panels::transform_handles::SecondPress>,
     /// The armed eyedropper.
     pub(crate) eyedropper: panels::eyedropper::EyedropperSession,
     /// The graphics tools' state.
