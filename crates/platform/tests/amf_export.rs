@@ -103,6 +103,7 @@ fn test_amf_hevc_hdr_export_signals_its_colour_in_the_stream() {
         };
         let report = export(&p, seq, &settings, &m, &Progress::default()).expect("AMF HEVC HDR export failed");
         assert_eq!(report.encoder.as_deref(), Some("AMD AMF"), "{name}");
+        assert_eq!(report.encoder_id, "amf", "{name}");
         let file = std::fs::read(&out_path).unwrap();
         let hvcc = filmcraft_isobmff::HevcConfig::parse(box_payload(&file, b"hvcC").expect("an hvcC")).unwrap();
         let sps = hvcc.arrays.iter().flat_map(|a| &a.nalus).find(|n| n.first().is_some_and(|h| (h >> 1) & 0x3f == 33)).expect("an SPS");
@@ -154,6 +155,7 @@ fn test_amf_hevc_export_and_decode() {
     let report = export(&p, seq, &settings, &m, &Progress::default()).expect("AMF HEVC export failed");
     let after = hw_encode_stats();
     assert_eq!(report.encoder.as_deref(), Some("AMD AMF"), "the report names the encoder that ran");
+    assert_eq!(report.encoder_id, "amf");
     assert!(report.warnings.is_empty(), "no software-fallback warning: {:?}", report.warnings);
 
     assert!(after.sessions > before.sessions, "AMF session was not recorded");
@@ -204,6 +206,7 @@ fn test_amf_h264_export_and_decode() {
     let report = export(&p, seq, &settings, &m, &Progress::default()).expect("AMF H.264 export failed");
     let after = hw_encode_stats();
     assert_eq!(report.encoder.as_deref(), Some("AMD AMF"), "the report names the encoder that ran");
+    assert_eq!(report.encoder_id, "amf");
     assert!(report.warnings.is_empty(), "no software-fallback warning: {:?}", report.warnings);
 
     assert!(after.sessions > before.sessions, "AMF session was not recorded");
@@ -247,6 +250,7 @@ fn test_amf_av1_export_and_decode() {
     let after = hw_encode_stats();
     assert_eq!(report.frames, 72);
     assert_eq!(report.encoder.as_deref(), Some("AMD AMF"), "the report names the encoder that ran");
+    assert_eq!(report.encoder_id, "amf");
     assert!(report.warnings.is_empty(), "no software-fallback warning: {:?}", report.warnings);
     assert_eq!(after.sessions - before.sessions, 1, "AV1 must use one AMF session");
     assert_eq!(after.frames - before.frames, 72, "Every AV1 picture must go through AMF");
