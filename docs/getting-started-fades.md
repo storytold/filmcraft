@@ -99,6 +99,12 @@ In **Effect Controls**, increase **Dot Spacing** for fewer, larger dots, or incr
 to soften their edges. Both controls use sequence pixels. The wipe runs on the GPU during
 GPU-composited preview and export.
 
+For turning blinds, drag **Louver** from **Video Transitions ▸ Transformers** onto a cut.
+New transitions start with 12 slats. With **Orientation** set to **Custom**, change **Custom Angle**
+to tilt them. The angle follows the direction the slats turn in sequence. At 0° they run
+vertically and at 90° they run horizontally. The 104° default tilts them slightly.
+**Horizontal** and **Vertical** ignore the custom angle and keep the look of older projects.
+
 ## Fade audio in and out with Volume keyframes
 
 Each audio clip already has a **Volume** effect; you do not need to add another effect.

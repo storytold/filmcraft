@@ -54,6 +54,35 @@ fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
 }
 
 #[test]
+fn louver_slants_the_gaps_and_keeps_saved_axes() {
+    let a = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);
+    let mut e = filmcraft_project::find_effect("louver").unwrap().instance();
+    let slanted = apply(&e, &a, &b, 0.5);
+    let gap = |x, y| slanted.get(x, y) == [0.0, 0.0, 0.0, 1.0];
+    assert!((0..H).any(|y| gap(0, y) != gap(W - 1, y)));
+    assert!((0..W).any(|x| (1..H).any(|y| gap(x, y) != gap(x, y - 1))));
+
+    let (a, b) = (frame_a(), frame_b());
+    e.param_mut("slats").unwrap().value = ParamValue::Float(8.0);
+    for (orientation, angle) in [(0, 90.0), (1, 0.0)] {
+        let mut saved = e.clone();
+        saved.param_mut("orientation").unwrap().value = ParamValue::Choice(orientation);
+        saved.params.remove("angle");
+        e.param_mut("angle").unwrap().value = ParamValue::Float(angle);
+        let mut sparse = saved.clone();
+        sparse.params.clear();
+        for p in [0.25, 0.5, 0.75] {
+            let old = apply(&saved, &a, &b, p);
+            assert_eq!(apply(&e, &a, &b, p), old);
+            if orientation == 0 {
+                assert_eq!(apply(&sparse, &a, &b, p), old);
+            }
+        }
+    }
+}
+
+#[test]
 fn camera_dissolve_can_move_without_retiming_either_shot() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();

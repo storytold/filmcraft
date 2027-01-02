@@ -421,7 +421,17 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 range("scale", "Scale", 60.0, 10.0, 95.0, "%"),
             ],
         ),
-        tr("louver", "Louver", TRANSFORMERS, m, vec![range("slats", "Slats", 8.0, 1.0, 64.0, ""), ch("orientation", "Orientation", AXIS_OPTS, 0)]),
+        tr(
+            "louver",
+            "Louver",
+            TRANSFORMERS,
+            m,
+            vec![
+                range("slats", "Slats", 12.0, 1.0, 64.0, ""),
+                ch("orientation", "Orientation", &["Horizontal", "Vertical", "Custom"], 2),
+                angle("angle", "Custom Angle", 104.0),
+            ],
+        ),
         tr("mirror_transition", "Mirror", TRANSFORMERS, m, vec![direction()]),
         tr(
             "page_peel",
