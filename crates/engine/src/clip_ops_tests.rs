@@ -1580,6 +1580,26 @@ fn extract_audio_writes_a_wav_and_imports_it() {
 }
 
 #[test]
+fn extracted_audio_is_as_fine_as_its_source() {
+    use filmcraft_export::{SampleFormat, write_wav};
+    use filmcraft_media::MediaSource;
+    // below the last bit of 16-bit audio, and above full scale
+    for (format, bits, level) in [(SampleFormat::Int16, 16, 0.5), (SampleFormat::Int24, 24, 0.000_01), (SampleFormat::Float32, 32, 1.5f32)] {
+        let mut s = demo();
+        let dir = tmp_dir(&format!("extract-audio-{bits}"));
+        let source = dir.join("take.wav");
+        std::fs::write(&source, write_wav(&[level; 4800], 1, 48_000, format).unwrap()).unwrap();
+        let item = s.execute("file.import", json!({"paths": [source.to_string_lossy()]})).unwrap()["items"][0].clone();
+        let r = s.execute("clip.extractAudio", json!({"items": [item], "dir": dir.to_string_lossy()})).unwrap();
+        let bytes = std::fs::read(r["extracted"][0]["path"].as_str().unwrap()).unwrap();
+        let extracted = filmcraft_media::wav::WavSource::parse("extracted.wav", bytes.into()).unwrap();
+        assert_eq!(extracted.info().audio().unwrap().bits_per_sample, Some(bits));
+        let heard = extracted.audio(100, 1, 48_000).unwrap().channels[0][0];
+        assert!((heard - level).abs() < level * 0.02, "{bits} bits: {heard} for {level}");
+    }
+}
+
+#[test]
 fn replace_with_clip_from_source_match_frame_and_bin() {
     let mut s = demo();
     let rate = s.sequence_rate();

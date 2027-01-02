@@ -1,3 +1,5 @@
+use filmcraft_export::{SampleFormat, write_wav};
+
 use super::common::{items_p, media_root};
 use super::enabled::extract_items;
 use super::{AudioChannelMap, AudioChannels, EngineError, ItemId, ItemKind, MediaRef, Result, Session, Tick, TimeRange, Value, bad, json, str_p};
@@ -96,7 +98,13 @@ fn extract_each(s: &mut Session, p: &Value) -> Result<Value> {
                 inter.push(buf.channels.get(c).and_then(|x| x.get(i)).copied().unwrap_or(0.0));
             }
         }
-        let bytes = filmcraft_media::wav::write_wav16(&inter, ch as u16, sr);
+        // as fine as the source: 16 bits would lose the quiet end of a 24-bit recording and clip a float one
+        let format = match a.bits_per_sample {
+            Some(25..) => SampleFormat::Float32,
+            Some(17..=24) => SampleFormat::Int24,
+            _ => SampleFormat::Int16,
+        };
+        let bytes = write_wav(&inter, ch as u16, sr, format).map_err(|e| EngineError::Other(format!("{name}: {e}")))?;
         let mut path = std::path::Path::new(&dir).join(format!("{stem} Audio Extracted.wav"));
         let mut k = 2;
         while s.services.file_size(&path.to_string_lossy()).is_ok() {
