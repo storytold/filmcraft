@@ -341,6 +341,31 @@ pub fn label_preset_name_error<'a>(name: &str, taken: impl IntoIterator<Item = &
     }
 }
 
+/// Whether the paths `a` and `b` name the same file: the same directory entry where the platform tells
+/// (the file system may match names regardless of case or Unicode normalization), otherwise names equal
+/// but for case.
+fn same_preset_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if let (Ok(x), Ok(y)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    a.parent() == b.parent() && a.file_name().zip(b.file_name()).is_some_and(|(x, y)| x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase())
+}
+
+/// Write `preset` to `target` without ever following a link there ([`filmcraft_format::atomic_replace_entry`]):
+/// a link at `target` is replaced by the new file, the file it points to is never touched, and if the
+/// write fails whatever was at `target`, a link included, stays as it was.
+fn publish_preset(preset: &LabelPreset, target: &Path) -> std::result::Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(preset).map_err(|e| e.to_string())?;
+    filmcraft_format::atomic_replace_entry(target, &bytes).map_err(|e| format!("{}: {e}", target.display()))
+}
+
 /// The file name (without `.json`) of a preset named `name` in the presets folder: letters, digits, spaces and
 /// `-_()`, every other character `_`, so a name never leaves the folder.
 fn preset_file_stem(name: &str) -> String {
@@ -378,8 +403,23 @@ impl Session {
         out
     }
 
-    /// Copy the preset file at `path` into the presets folder, replacing a preset of the same
-    /// name, and return it. One named like a built-in preset becomes "`<name>` (imported)".
+    /// Every preset file in the folder whose preset is named `name` (any case), also the ones
+    /// [`Self::label_presets`] hides because an earlier file has that name.
+    fn label_preset_files_named(&self, name: &str) -> Vec<PathBuf> {
+        self.label_presets_dir()
+            .and_then(|d| std::fs::read_dir(d).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(LABEL_PRESETS_MAX)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")))
+            .filter(|p| LabelPreset::read(p).is_ok_and(|preset| preset.name.eq_ignore_ascii_case(name)))
+            .collect()
+    }
+
+    /// Copy the preset file at `path` into the presets folder, replacing every preset file of the
+    /// same name, and return it. One named like a built-in preset becomes "`<name>` (imported)".
     pub fn import_label_preset(&self, path: &Path) -> std::result::Result<LabelPreset, String> {
         let mut p = LabelPreset::read(path)?;
         if is_builtin_label_preset(&p.name) {
@@ -387,12 +427,20 @@ impl Session {
         }
         let dir = self.label_presets_dir().ok_or("there is no presets folder in this session")?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for (old, file) in self.label_presets() {
-            if let Some(file) = file.filter(|_| old.name.eq_ignore_ascii_case(&p.name)) {
-                std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            }
+        // Every file of that name, not only the one listed: a second one left by an earlier failed
+        // removal would otherwise come back when the listed one is deleted.
+        let old = self.label_preset_files_named(&p.name);
+        // The saved preset goes only once the new one is written, so a failed write keeps it. A saved file the
+        // new name also reaches (case or Unicode normalization on a disk that ignores them) is the same file:
+        // write over it, and never remove it afterwards under its other name.
+        let new = dir.join(format!("{}.json", preset_file_stem(&p.name)));
+        let target = old.iter().find(|file| same_preset_file(file, &new)).cloned().unwrap_or(new);
+        // Published without following any link at the final name, so neither a saved preset that is a
+        // link nor one raced in later can make the import write outside the folder.
+        publish_preset(&p, &target)?;
+        for file in old.iter().filter(|file| **file != target && !same_preset_file(file, &target)) {
+            std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
         }
-        p.write(&dir.join(format!("{}.json", preset_file_stem(&p.name))))?;
         Ok(p)
     }
 
