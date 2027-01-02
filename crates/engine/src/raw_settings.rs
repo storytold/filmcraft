@@ -37,7 +37,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Source Settings…",
             menu: &["Clip"],
             shortcut: None,
-            params: r#"{"items":[id]?,"item":id?,"whiteBalance":"asShot"|"custom"?,"temperature":kelvin?,"tint":n?,"exposure":stops?,"highlights":"clip"?,"demosaic":"fast"|"high"?,"output":"sceneLinearRec709"?,"reset":bool?}"#,
+            params: r#"{"items":[id]?,"item":id?,"whiteBalance":"asShot"|"custom"?,"temperature":kelvin?,"tint":n?,"exposure":stops?,"highlights":"clip"|"recover"?,"demosaic":"fast"|"high"?,"output":"sceneLinearRec709"?,"reset":bool?}"#,
             enabled: has_footage,
             run: source_settings,
             journal: true,
@@ -155,10 +155,8 @@ fn apply(cur: RawSettings, p: &Value) -> Result<RawSettings> {
     match str_p(p, "highlights") {
         None => {}
         Some("clip") => r.highlights = Highlights::Clip,
-        // the decoder accepts Recover but does not reconstruct highlights yet: refuse it rather
-        // than store a setting that changes nothing
-        Some("recover") => return Err(bad(CMD, "highlight recovery is not available yet (highlights are clipped)")),
-        Some(o) => return Err(bad(CMD, format!("highlights must be \"clip\", got `{o}`"))),
+        Some("recover") => r.highlights = Highlights::Recover,
+        Some(o) => return Err(bad(CMD, format!("highlights must be \"clip\" or \"recover\", got `{o}`"))),
     }
     match str_p(p, "demosaic") {
         None => {}

@@ -26,8 +26,10 @@ pub enum Highlights {
     /// neutral (no magenta or cyan casts).
     #[default]
     Clip,
-    /// Reconstruct clipped channels from the unclipped ones. **Not implemented yet: develops
-    /// exactly like [`Highlights::Clip`]**, so the setting can already be stored and offered.
+    /// Rebuild what the sensor clipped: where one or two channels are at its white level and
+    /// another is not, they are taken from the unclipped ones by the white balance ratios; where
+    /// all are clipped the result is neutral. Values above the white of [`Highlights::Clip`] are
+    /// kept, so lowering the exposure shows them.
     Recover,
 }
 

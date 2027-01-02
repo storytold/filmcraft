@@ -265,7 +265,7 @@ fn source_settings_params(info: &Value) -> Value {
 }
 
 /// The Source Settings rows of camera raw footage: white balance (As Shot or a custom temperature and tint), exposure,
-/// demosaic quality, notes on highlights and the output colour space, and Reset to As Shot.
+/// highlights, demosaic quality, a note on the output colour space, and Reset to As Shot.
 fn source_settings_rows(info: &Value) -> Vec<Param> {
     let range = |k: &str, lo: f64, hi: f64| (info["ranges"][k][0].as_f64().unwrap_or(lo), info["ranges"][k][1].as_f64().unwrap_or(hi));
     let (t_lo, t_hi) = range("temperature", 2000.0, 15000.0);
@@ -289,7 +289,7 @@ fn source_settings_rows(info: &Value) -> Vec<Param> {
     rows.extend([
         Param::section(tl!("Tone")),
         Param::number("exposure", tl!("Exposure (stops)"), 0.0, 0.05, 2).bounds(Some(e_lo), Some(e_hi)),
-        Param::read_only_text("highlightsNote", "", tl!("Highlights: clipped (highlight recovery is not available yet)")).full_width(),
+        choice("highlights", tl!("Highlights"), &[("clip", tl!("Clip")), ("recover", tl!("Recover"))], true),
         Param::section(tl!("Decode Quality")),
         choice("demosaic", tl!("Demosaic"), &[("high", tl!("High (gradient-corrected)")), ("fast", tl!("Fast (bilinear)"))], true),
         Param::read_only_text("outputNote", "", tl!("Output color space: scene-linear Rec. 709")).full_width(),
