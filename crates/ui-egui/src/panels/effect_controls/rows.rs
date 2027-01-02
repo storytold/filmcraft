@@ -147,6 +147,11 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     let graph = graph_key(clip, idx, &pkey);
     let graphable = is_graphable(&param.value);
     let enabled = mask.is_some() || !super::keys::param_disabled(it, e, pd.id, mt);
+    // Uniform Scale drives both axes. Omit the width row and its graph together,
+    // leaving the independent value and keys intact for when the axes are unlinked.
+    if pd.id == "scale_width" && !enabled {
+        return;
+    }
     let animated = param.is_animated();
     let open = app.ui.expanded_fx.contains(&graph);
     let navigator = (pd.animatable && animated)
@@ -370,6 +375,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uniform_scale_hides_width_and_brings_back_its_keyframes() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        session.execute("effects.addKeyframe", json!({"clip":clip.0,"effect":"motion","param":"scale_width"})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        for uniform in [false, true, false] {
+            app.session.execute("effects.setParam", json!({"clip":clip.0,"effect":"motion","param":"uniform_scale","value":uniform})).unwrap();
+            let (_, item, _) = super::super::selected_clips(&app).remove(0);
+            let mut rows = RowsBuild::default();
+            effect_rows(&mut app, &mut rows, clip, &item, Tick::ZERO);
+            let lane = |id| rows.content.iter().position(|r| matches!(r, RowContent::Param { param, .. } if *param == id));
+            assert!(lane("scale").is_some() && lane("uniform_scale").is_some());
+            assert_eq!(lane("scale_width").map(|i| rows.lanes[i].marks.len()), (!uniform).then_some(1));
+        }
+    }
+
+    #[test]
     fn old_vr_gradients_keep_inactive_points_visible_and_protect_their_keys() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
@@ -438,7 +462,12 @@ mod tests {
         let mut item = session.active_sequence().unwrap().video_tracks[0].items[0].clone();
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
         for def in filmcraft_project::effect_defs().iter().filter(|d| d.params.iter().any(|p| p.group.is_some())) {
-            item.effects = vec![def.instance()];
+            let mut effect = def.instance();
+            // This test enumerates every property, so expose independent width before folding.
+            if let Some(uniform) = effect.param_mut("uniform_scale") {
+                uniform.value = ParamValue::Bool(false);
+            }
+            item.effects = vec![effect];
             let build = |app: &mut FilmcraftApp| {
                 let mut rows = RowsBuild::default();
                 effect_rows(app, &mut rows, item.id, &item, Tick::ZERO);

@@ -892,7 +892,7 @@ mod frame_hold_tests {
 #[cfg(test)]
 mod uniform_scale_tests {
     //! #4381: with Uniform Scale on, Scale Width does nothing (Motion and Transform scale both
-    //! axes by Scale / Scale Height), so its row is greyed out and its value can't be changed.
+    //! axes by Scale / Scale Height), so its row is hidden and its value can't be changed.
     use super::*;
 
     /// Scale Width keyframes selected while Uniform Scale was off (Select All) leave the selection
@@ -1002,7 +1002,7 @@ mod uniform_scale_tests {
         with(50.0) == with(200.0)
     }
 
-    /// Uniform Scale is read as the render reads it, so Scale Width is greyed out exactly when the
+    /// Uniform Scale is read as the render reads it, so Scale Width is hidden exactly when the
     /// render ignores it: Motion and Transform read the stored value even when `effects.addKeyframe`
     /// gave Uniform Scale a keyframe that differs from it, graphic layers read the keyframe; a
     /// missing or non-boolean Uniform Scale (an older or damaged project) counts as each reads it.
