@@ -161,9 +161,11 @@ fn legacy(id: &str, e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
             let col = if id == "dip_to_black" { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 1.0, 1.0, 1.0] };
             let mut out = Image::filled(a.w, a.h, col);
             let (src, k) = if p < 0.5 { (a, 1.0 - p * 2.0) } else { (b, (p - 0.5) * 2.0) };
-            let mut s = src.clone();
-            s.scale_alpha(k);
-            over(&mut out, &s);
+            // Apply the fade during source-over, keeping scale_alpha's near-opaque shortcut.
+            if k > 0.0 {
+                let opacity = if (k - 1.0).abs() < 1e-6 { 1.0 } else { k };
+                crate::blend::composite(&mut out, src, opacity, crate::blend::Blend::Normal);
+            }
             out
         }
         "wipe" => {
