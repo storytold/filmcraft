@@ -3752,3 +3752,484 @@
 	{added} added to the export queue	{added}개를 내보내기 대기열에 추가함
 	{added} added to the export queue, {skipped} skipped: {details}	{added}개를 내보내기 대기열에 추가함, {skipped}개 건너뜀: {details}
 	bin must be a Project bin id, not {value}	빈에는 프로젝트 빈 ID를 지정해야 합니다({value}은(는) 사용할 수 없음)
+	Couldn't open {path}: {error}	{path}을(를) 열 수 없습니다: {error}
+	Couldn't show {path} in the file manager: {error}	파일 관리자에서 {path}을(를) 표시할 수 없습니다: {error}
+	Link address	링크 주소
+	Update check is not supported in the web browser.	웹 브라우저에서는 업데이트 확인을 지원하지 않습니다.
+	{n} bins	빈 {n}개
+	video + audio	비디오 + 오디오
+	video	비디오
+	audio	오디오
+	{name} · {mode} · {secs} s	{name} · {mode} · {secs}초
+	{name}: open or create a project first	{name}: 먼저 프로젝트를 열거나 만드세요
+	no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged	이 시스템에 힌디어 글꼴이 설치되어 있지 않아(예: Nirmala UI, Noto Sans Devanagari) 인터페이스 언어를 변경하지 않았습니다
+	{status} The language preference could not be saved: {e}	{status} 언어 환경 설정을 저장할 수 없습니다: {e}
+	Open a project clip in Source to insert or overwrite.	삽입하거나 덮어쓰려면 프로젝트 클립을 소스에서 여세요.
+	Open or start a project first.	먼저 프로젝트를 열거나 시작하세요.
+	No file service is available	사용할 수 있는 파일 서비스가 없습니다
+	All files	모든 파일
+	Loading language font…	언어 글꼴을 불러오는 중…
+	no Hindi font is installed on this system; the interface stays in English	이 시스템에 힌디어 글꼴이 설치되어 있지 않아 인터페이스는 영어로 유지됩니다
+	the installed fonts cannot draw this language; the interface stays in English	설치된 글꼴로 이 언어를 표시할 수 없어 인터페이스는 영어로 유지됩니다
+	Could not load the language font. Please try again.	언어 글꼴을 불러올 수 없습니다. 다시 시도하세요.
+	Drag the tab to move the panel	탭을 드래그하여 패널을 이동하세요
+	Downloading natural voices	자연스러운 음성 다운로드 중
+	Synthesizing speech	음성 합성 중
+	No audio output device found: playing without sound (check Settings > Audio Hardware)	오디오 출력 장치를 찾을 수 없어 소리 없이 재생합니다(설정 > 오디오 하드웨어 확인)
+	Audio hardware: the default output device cannot be opened; using '{device}'	오디오 하드웨어: 기본 출력 장치를 열 수 없어 ‘{device}’을(를) 사용합니다
+	track is locked	트랙이 잠겨 있습니다
+	Files can't be imported here	여기에는 파일을 가져올 수 없습니다
+	Downloading	다운로드 중
+	Transcribing	받아쓰는 중
+	The control server can't listen on 127.0.0.1:{port}: {error}	제어 서버가 127.0.0.1:{port}에서 수신 대기할 수 없습니다: {error}
+	Natural voices	자연스러운 음성
+	Basic voices (built in)	기본 음성(내장)
+	{voice} (download)	{voice}(다운로드)
+	Synthesizing…	합성 중…
+	Add to timeline	타임라인에 추가
+	Editing the selected narration	선택한 내레이션 편집 중
+	New narration	새 내레이션
+	Natural voices are not included in this build.	이 빌드에는 자연스러운 음성이 포함되어 있지 않습니다.
+	Download the natural voices? {mb} MB, once.	자연스러운 음성을 다운로드하시겠습니까? {mb} MB, 한 번만 받으면 됩니다.
+	From {source} and github.com/cmusphinx/cmudict (pronunciations). Licence: {licence}. Every file is checked against a pinned SHA-256.	출처: {source} 및 github.com/cmusphinx/cmudict(발음). 라이선스: {licence}. 모든 파일은 고정된 SHA-256으로 검증합니다.
+	Download	다운로드
+	Download natural voices ({mb} MB)…	자연스러운 음성 다운로드({mb} MB)…
+	Natural voices need a one-time download.	자연스러운 음성은 한 번 다운로드해야 합니다.
+	Hear this voice	이 음성 들어보기
+	Vocal pitch	음성 높낮이
+	Pace	말하기 속도
+	Add pause	쉼 추가
+	Add pause inserts [pause 1s]. Change the number for a longer or shorter pause, e.g. [pause 500ms] or [pause 2s].	“쉼 추가”는 [pause 1s]를 삽입합니다. 숫자를 바꾸면 쉼을 늘리거나 줄일 수 있습니다. 예: [pause 500ms], [pause 2s].
+	Type what you want the voice to say	음성으로 읽을 내용을 입력하세요
+	Offset Audio by	오디오 오프셋
+	Reference track	기준 트랙
+	Enabled	사용
+	Camera	카메라
+	Drag Video Only	비디오만 드래그
+	Drag Audio Only	오디오만 드래그
+	Drag Video and Audio	비디오 및 오디오 드래그
+	No file dialog is available here; type the path instead.	여기에서는 파일 대화 상자를 사용할 수 없습니다. 대신 경로를 입력하세요.
+	Files	파일
+	Color Picker	색상 선택기
+	Cube LUT	Cube LUT
+	Exported {path}; not in the LUT: {effects}	{path}을(를) 내보냈습니다. LUT에 포함되지 않음: {effects}
+	Move down	아래로 이동
+	Move up	위로 이동
+	Grid spacing	격자 간격
+	Default clip size	기본 클립 크기
+	Target Duration	목표 지속 시간
+	Variations	변형
+	Unchanged: {source} — {reason}	변경 안 됨: {source} — {reason}
+	Unused proxy: {path}	사용되지 않은 프록시: {path}
+	Attached proxies to {count} of {total} clips	프록시를 연결한 클립: {count}/{total}개
+	No proxies attached	연결된 프록시 없음
+	Attach Proxies	프록시 연결
+	File Path: {value}	파일 경로: {value}
+	Type: {value}	유형: {value}
+	File Size: {value}	파일 크기: {value}
+	Total Duration: {value}	총 지속 시간: {value}
+	Average Data Rate: {value}	평균 데이터 전송률: {value}
+	Video: {value}	비디오: {value}
+	Colour: {value}	색상: {value}
+	Dolby Vision: {value}	Dolby Vision: {value}
+	Audio: {value}	오디오: {value}
+	Passed	통과
+	Resize folders	폴더 영역 크기 조정
+	Auto (Full on GPU)	자동(GPU에서 전체 해상도)
+	Monitor {n}	모니터 {n}
+	{name} — {width} × {height} (Primary)	{name} — {width} × {height}(기본)
+	{name} — {width} × {height}	{name} — {width} × {height}
+	Choose the display for the full screen preview.	전체 화면 미리 보기에 사용할 디스플레이를 선택하세요.
+	Display	디스플레이
+	Full Screen	전체 화면
+	Choose a display	디스플레이 선택
+	The connected displays changed. Choose again.	연결된 디스플레이가 변경되었습니다. 다시 선택하세요.
+	Slip Monitor	슬립 모니터
+	Close {name}	{name} 닫기
+	Remove {name} from Recent Files	최근 파일에서 {name} 제거
+	Remove from Recent Files	최근 파일에서 제거
+	Hide Demo Project	데모 프로젝트 숨기기
+	New Project	새 프로젝트
+	Start a project	프로젝트 시작
+	This project is open	이 프로젝트는 열려 있습니다
+	Demo project hidden for this session only	이번 세션에서만 데모 프로젝트를 숨겼습니다
+	Demo project hidden	데모 프로젝트를 숨겼습니다
+	{name} removed from Recent Files	최근 파일에서 {name}을(를) 제거했습니다
+	That session was already recovered or discarded.	해당 세션은 이미 복구되었거나 삭제되었습니다.
+	Rulers	눈금자
+	Picture	화면
+	Input	입력
+	Pre-roll	프리롤
+	{field} (metadata)	{field}(메타데이터)
+	Keyboard shortcuts	키보드 단축키
+	FilmCraft shortcuts	FilmCraft 단축키
+	{set}: {keys} now runs {runs}, not {command}.	{set}: 이제 {keys}은(는) {command} 대신 {runs}을(를) 실행합니다.
+	And {count} more.	외 {count}개.
+	Keyboard shortcuts changed	키보드 단축키가 변경되었습니다
+	{label}: the proxy was made from another file than the clip uses now, so the original plays. Create Proxies makes a new one.	{label}: 이 프록시는 클립이 현재 사용하는 파일이 아닌 다른 파일로 만들어져 원본을 재생합니다. “프록시 만들기”로 새로 만들 수 있습니다.
+	Edit Metadata	메타데이터 편집
+	Select clips in the Project panel.	프로젝트 패널에서 클립을 선택하세요.
+	Select only media clips or subclips in Project.	프로젝트에서 미디어 클립이나 하위 클립만 선택하세요.
+	Find in	찾을 위치
+	Names and Comments	이름 및 주석
+	Names	이름
+	Comments	주석
+	Any Kind	모든 종류
+	Segmentation	세그멘테이션
+	Flash Cue	플래시 큐
+	Kind	종류
+	Match	일치 조건
+	Operator	연산자
+	Media Name	미디어 이름
+	Shot/Take	샷/테이크
+	Editing {count} selected clips. Leave fields blank to keep existing values.	선택한 클립 {count}개를 편집 중입니다. 기존 값을 유지하려면 필드를 비워 두세요.
+	{name} (mixed)	{name}(혼합)
+	Clear {name}	{name} 지우기
+	Ordering	순서
+	Clip Overlap	클립 겹침
+	Frames per Still	스틸당 프레임
+	Normalize Mix Track to	믹스 트랙 정규화 기준
+	Keep	유지
+	Audio analysis	오디오 분석
+	Template Name	템플릿 이름
+	Any Color	모든 색상
+	Eyedropper	스포이드
+	Pick center color	중심 색상 선택
+	Click a color in the Program monitor, or press Esc to cancel picking.	프로그램 모니터에서 색상을 클릭하거나, Esc를 눌러 선택을 취소하세요.
+	Leave Full Screen Program Monitor to sample a color.	색상을 샘플링하려면 전체 화면 프로그램 모니터를 종료하세요.
+	Finish the slip edit to sample a color.	색상을 샘플링하려면 슬립 편집을 끝내세요.
+	Clear the edit point selection to sample a color.	색상을 샘플링하려면 편집 지점 선택을 해제하세요.
+	Show the Program picture to sample a color.	색상을 샘플링하려면 프로그램 화면을 표시하세요.
+	Color picking stopped. {reason}	색상 선택이 중지되었습니다. {reason}
+	Color picking stopped.	색상 선택이 중지되었습니다.
+	Sampled color {color}	색상 {color}을(를) 샘플링했습니다
+	Transcribing in the background (see the Text panel or Progress)	백그라운드에서 받아쓰는 중입니다(텍스트 패널 또는 진행 상황 참조)
+	The project changed. Reopen the Color Matte form to continue.	프로젝트가 변경되었습니다. 계속하려면 색상 매트 양식을 다시 여세요.
+	The project changed. Reopen Edit Metadata to review the current values.	프로젝트가 변경되었습니다. 현재 값을 확인하려면 “메타데이터 편집”을 다시 여세요.
+	Attributes pasted with the last choice. Copy a clip to choose again.	마지막 선택으로 속성을 붙여넣었습니다. 다시 선택하려면 클립을 복사하세요.
+	Subclip:	하위 클립:
+	Transport	재생 컨트롤
+	Enter a project name	프로젝트 이름을 입력하세요
+	A project name can't contain {characters}	프로젝트 이름에는 {characters}을(를) 사용할 수 없습니다
+	There is no folder at this location	이 위치에 폴더가 없습니다
+	“{name}” already exists in this folder	이 폴더에 “{name}”이(가) 이미 있습니다
+	Project Name	프로젝트 이름
+	Create	만들기
+	Effects menu	효과 메뉴
+	Scope settings	스코프 설정
+	Signal scale	신호 눈금
+	Yl	Yl
+	Cy	Cy
+	Mg	Mg
+	The frame rate changed. Reopen the marker to continue.	프레임 속도가 변경되었습니다. 계속하려면 마커를 다시 여세요.
+	In the browser, attach a proxy to one clip at a time	브라우저에서는 한 번에 클립 하나에만 프록시를 연결하세요
+	Nothing attached: another project opened meanwhile	연결하지 않았습니다. 그동안 다른 프로젝트가 열렸습니다
+	Include Handles	핸들 포함
+	Disk space	디스크 공간
+	All media is online. {n} proxy file(s) are missing: attach them with Clip > Proxy > Attach Proxies… or make them again with Clip > Proxy > Create Proxies…	모든 미디어가 온라인입니다. 프록시 파일 {n}개가 없습니다. 연결하려면: 클립 > 프록시 > 프록시 연결…, 다시 만들려면: 클립 > 프록시 > 프록시 만들기…
+	All media is online. {n} proxy file(s) are out of date: make them again with Clip > Proxy > Create Proxies…	모든 미디어가 온라인입니다. 프록시 파일 {n}개가 오래되었습니다. 다시 만들려면: 클립 > 프록시 > 프록시 만들기…
+	All media is online. {missing} proxy file(s) are missing and {stale} out of date: attach the missing ones with Clip > Proxy > Attach Proxies…, or make any of them again with Clip > Proxy > Create Proxies…	모든 미디어가 온라인입니다. 프록시 파일 {missing}개가 없고 {stale}개가 오래되었습니다. 없는 파일을 연결하려면: 클립 > 프록시 > 프록시 연결…, 파일을 다시 만들려면: 클립 > 프록시 > 프록시 만들기…
+	FilmCraft cannot confirm this is the same footage used by linked Lined Script takes.	FilmCraft에서 이 파일이 Lined Script에 연결된 테이크가 사용하는 것과 같은 푸티지인지 확인할 수 없습니다.
+	If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Lined Script.	같은 푸티지라면 다시 연결을 확인하여 마크를 유지하세요. 아니라면 취소하고 Lined Script에서 테이크를 바꾸세요.
+	no clip	클립 없음
+	no sequence	시퀀스 없음
+	Presets can't be renamed here.	여기에서는 사전 설정의 이름을 바꿀 수 없습니다.
+	Display Format	표시 형식
+	Templates	템플릿
+	Category	범주
+	Off Screen	화면 밖
+	{name} on/off	{name} 켜기/끄기
+	Save {n}	저장본 {n}
+	Save {n} · moved sequence {seq}	저장본 {n} · 이동된 시퀀스 {seq}
+	Older saves…	이전 저장본…
+	Saved version	저장된 버전
+	Newest first. Select a save to browse its sequences.	최신순입니다. 저장본을 선택하면 시퀀스를 찾아볼 수 있습니다.
+	Sequence Recovery	시퀀스 복구
+	This save contains no sequences.	이 저장본에는 시퀀스가 없습니다.
+	Adds a recovered copy. Save the project to keep it.	복구된 사본을 추가합니다. 유지하려면 프로젝트를 저장하세요.
+	Recover Sequence	시퀀스 복구
+	Restore Copy	사본 복원
+	Allow backup cleanup	백업 정리 허용
+	Backups across all bins	모든 빈의 백업 수
+	Versions per bin	빈당 버전 수
+	Applying limits keeps all backups. Use Preview Backup Cleanup to remove old saves.	제한을 적용해도 모든 백업이 유지됩니다. 이전 저장본을 제거하려면 “백업 정리 미리 보기”를 사용하세요.
+	Bin Backup Limits	빈 백업 제한
+	Checking saved versions…	저장된 버전 확인 중…
+	I understand this cannot be undone	이 작업은 실행 취소할 수 없음을 이해합니다
+	Preview Backup Cleanup	백업 정리 미리 보기
+	Clean Up	정리
+	Older saves to retire: {versions}. Unused records to delete: {records}.	정리할 이전 저장본: {versions}개. 삭제할 미사용 레코드: {records}개.
+	No cleanup is due. Check Bin Backup Limits to change the policy.	정리할 항목이 없습니다. 정책을 변경하려면 “빈 백업 제한”을 확인하세요.
+	Could not preview backup cleanup.	백업 정리를 미리 볼 수 없습니다.
+	The project changed. Reopen this dialog.	프로젝트가 변경되었습니다. 이 대화 상자를 다시 여세요.
+	Confirm cleanup first.	먼저 정리를 확인하세요.
+	Cleaning up backups in Background Tasks	백그라운드 작업에서 백업을 정리하는 중
+	Sequence recovered. Save to keep the copy.	시퀀스를 복구했습니다. 사본을 유지하려면 저장하세요.
+	Show: Search fields	표시: 검색 필드
+	A search bin lists its matches under its disclosure; it does not open in place, in a tab or in a window	검색 빈은 펼침 목록에 일치 항목을 표시하며, 제자리, 탭 또는 창으로 열리지 않습니다
+	No Project bin {bin}	프로젝트 빈 {bin}이(가) 없습니다
+	{format} export requires picture	{format} 내보내기에는 화면이 필요합니다
+	{format} export requires sound	{format} 내보내기에는 소리가 필요합니다
+	{name} ({reason})	{name}({reason})
+	Marker menu	마커 메뉴
+	Peak Amplitude:	피크 진폭:
+	Trim Monitor	트림 모니터
+	CPU Preview	CPU 미리 보기
+	Centering Grid	가운데 맞춤 격자
+	Select Zoom Level	확대/축소 수준 선택
+	Select Playback Resolution	재생 해상도 선택
+	Dropping frames	프레임 누락 중
+	Playing in time	실시간 재생 중
+	Monitor controls	모니터 컨트롤
+	Save changes to “{name}” before closing?	닫기 전에 “{name}”의 변경 사항을 저장하시겠습니까?
+	A save dialog is unavailable	저장 대화 상자를 사용할 수 없습니다
+	The clip or the sequence changed while the Clip Mismatch question was open; the edit was not made.	클립 불일치 질문이 열려 있는 동안 클립이나 시퀀스가 변경되어 편집을 적용하지 않았습니다.
+	A Packet on Every Frame	모든 프레임에 패킷 포함
+	For SDI and frame-wrapped MXF: a packet on every frame of a 29.97 fps sequence, not only on the frames with captions	SDI 및 프레임 래핑 MXF용: 자막이 있는 프레임뿐만 아니라 29.97 fps 시퀀스의 모든 프레임에 패킷을 넣습니다
+	Not every caption fits this format	일부 자막이 이 형식에 맞지 않습니다
+	{name} was exported with these changes:	{name}을(를) 다음과 같이 변경하여 내보냈습니다:
+	Codec	코덱
+	Video {n}	비디오 {n}
+	Audio {n}	오디오 {n}
+	UI	UI
+	Stop the running take before marking another candle.	다른 테이크 막대에 마크를 추가하기 전에 실행 중인 테이크를 중지하세요.
+	Get started with Lined Script	Lined Script 시작하기
+	Read the Lined Script guide	Lined Script 가이드 읽기
+	To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop.	재생 중에 마크를 추가하려면 테이크 막대를 선택하고 녹화를 선택하세요. 각 대사가 들릴 때 해당 행을 클릭하세요. 중지하려면 녹화를 다시 클릭하세요.
+	This updates matching candles in Help.	도움말에서 일치하는 테이크 막대가 업데이트됩니다.
+	Effect slot {n}	효과 슬롯 {n}
+	Bypassed	바이패스됨
+	Effect slot	효과 슬롯
+	Send slot {n}	전송 슬롯 {n}
+	Send slot	전송 슬롯
+	Send level	전송 레벨
+	Source and sequence	소스 및 시퀀스
+	Effect properties	효과 속성
+	Captured and Generated	캡처 및 생성
+	Audio Previews	오디오 미리 보기
+	Project Auto Save	프로젝트 자동 저장
+	Renderer	렌더러
+	FilmCraft GPU Acceleration (wgpu)	FilmCraft GPU 가속(wgpu)
+	FilmCraft Software Only (CPU)	FilmCraft 소프트웨어 전용(CPU)
+	Capture Format	캡처 형식
+	DV	DV
+	HDV	HDV
+	{label}:	{label}:
+	Action	작업
+	The project changed. Cancel and open Project Settings again.	프로젝트가 변경되었습니다. 취소하고 프로젝트 설정을 다시 여세요.
+	The active sequence changed. Cancel and open Project Settings again.	활성 시퀀스가 변경되었습니다. 취소하고 프로젝트 설정을 다시 여세요.
+	This format does not support 16 bit	이 형식은 16비트를 지원하지 않습니다
+	Import into project	프로젝트로 가져오기
+	Enter a name and path	이름과 경로를 입력하세요
+	Times	시간
+	These tracks belong to a sequence that is no longer active. Make it active again, or cancel.	이 트랙은 더 이상 활성 상태가 아닌 시퀀스에 속합니다. 해당 시퀀스를 다시 활성화하거나 취소하세요.
+	Part of the file was not imported as it is	파일의 일부를 그대로 가져오지 못했습니다
+	{name} was imported with these changes:	{name}을(를) 다음과 같이 변경하여 가져왔습니다:
+	Only you can change AI Integrations: control input can't set its values.	AI 연동은 사용자만 변경할 수 있습니다. 제어 입력으로는 값을 설정할 수 없습니다.
+	This preference is not available yet.	이 환경 설정은 아직 사용할 수 없습니다.
+	the presets folder is not available in this session	이 세션에서는 사전 설정 폴더를 사용할 수 없습니다
+	{model} is not downloaded. Transcribe asks before downloading it.	{model}이(가) 다운로드되지 않았습니다. 받아쓰기를 실행하면 다운로드하기 전에 확인합니다.
+	{model} is downloaded ({size}).	{model}이(가) 다운로드되었습니다({size}).
+	Part of {model} is downloaded ({size}).	{model}의 일부가 다운로드되었습니다({size}).
+	Downloaded speech model	다운로드한 음성 모델
+	Remove {model}, {size}	{model} 제거, {size}
+	Remove…	제거…
+	Removed {model}, {size}.	{model}을(를) 제거했습니다({size}).
+	This Nightly window can't take AI agents. Use the stable FilmCraft for them, or plain filmcraft-cli mcp --headless, which works without a window.	이 Nightly 창은 AI 에이전트를 받을 수 없습니다. 안정 버전 FilmCraft를 사용하거나, 창 없이 작동하는 일반 filmcraft-cli mcp --headless를 사용하세요.
+	Let AI agents use this window	AI 에이전트가 이 창을 사용하도록 허용
+	AI apps on this computer can then open, edit and save projects in this window through plain filmcraft-cli mcp, which finds the window by itself.	그러면 이 컴퓨터의 AI 앱이 일반 filmcraft-cli mcp를 통해 이 창에서 프로젝트를 열고, 편집하고, 저장할 수 있습니다. 창은 자동으로 찾습니다.
+	AI apps work with the desktop app; the web version has no connection for them.	AI 앱은 데스크톱 앱에서 작동합니다. 웹 버전에는 연결 기능이 없습니다.
+	Only you can change AI Integrations: these values were changed by an agent or a script, so they were put back. Set them yourself and click OK.	AI 연동은 사용자만 변경할 수 있습니다. 에이전트나 스크립트가 이 값을 변경하여 원래대로 되돌렸습니다. 직접 설정한 다음 “확인”을 클릭하세요.
+	Mask path	마스크 패스
+	Delete Mask Vertices	마스크 꼭짓점 삭제
+	Expansion	확장
+	Mask offsets	마스크 오프셋
+	Mask roundness	마스크 둥글기
+	The mask could not be placed on the clip	클립에 마스크를 배치할 수 없습니다
+	Create rectangle mask	사각형 마스크 만들기
+	Free draw mask	마스크 자유롭게 그리기
+	Mask mode	마스크 모드
+	Tracking method	추적 방식
+	HLG to SDR conversion:	HLG에서 SDR로 변환:
+	Label Color	레이블 색상
+	{n} clips	클립 {n}개
+	From:	원본:
+	To:	대상:
+	Maintain Timing	타이밍 유지
+	Stretch to Fit	길이에 맞게 늘이기
+	Keyframes:	키프레임:
+	Don't show until next copy	다음에 복사할 때까지 표시 안 함
+	The speech model is still downloading. Transcribe again when it has finished.	음성 모델을 아직 다운로드하는 중입니다. 완료되면 다시 받아쓰기를 실행하세요.
+	The speech model is downloaded. Another project was opened meanwhile, so nothing was transcribed.	음성 모델을 다운로드했습니다. 그동안 다른 프로젝트가 열려 받아쓰기를 하지 않았습니다.
+	Downloading {model}: {done} of {total}	{model} 다운로드 중: {done}/{total}
+	Downloading {model}: checking the files already here…	{model} 다운로드 중: 이미 있는 파일 확인 중…
+	Another download of this model is still running or stopping…	이 모델의 다른 다운로드가 아직 실행 중이거나 중지되는 중입니다…
+	The download failed. Check your connection and try again.	다운로드하지 못했습니다. 연결을 확인하고 다시 시도하세요.
+	The other download has ended. You can download the model now.	다른 다운로드가 끝났습니다. 이제 모델을 다운로드할 수 있습니다.
+	Transcription runs on this computer; the audio is not sent anywhere.	받아쓰기는 이 컴퓨터에서 실행되며, 오디오는 어디에도 전송되지 않습니다.
+	Source: {author} ({source})	출처: {author}({source})
+	Download {model} ({size}) to transcribe	받아쓰려면 {model}({size})을(를) 다운로드하세요
+	Weights licence: 	가중치 라이선스: 
+	Files licence: 	파일 라이선스: 
+	Licence: 	라이선스: 
+	These are the terms each publisher states. Read them before you download.	각 게시자가 밝힌 조건입니다. 다운로드하기 전에 읽어 보세요.
+	Download and Transcribe	다운로드하고 받아쓰기
+	Try Again	다시 시도
+	These are the settings of “{name}”, which is no longer the active sequence. Cancel and open Sequence Settings again.	이 설정은 더 이상 활성 시퀀스가 아닌 “{name}”의 설정입니다. 취소하고 시퀀스 설정을 다시 여세요.
+	Editing Mode	편집 모드
+	Timebase	시간 기준
+	Pixel Aspect Ratio	픽셀 가로세로 비율
+	Fields	필드
+	Channel Format	채널 형식
+	Number of Channels	채널 수
+	Preview File Format	미리 보기 파일 형식
+	HLG to SDR	HLG에서 SDR로
+	Projection	투영
+	Layout	레이아웃
+	Captured View	캡처 화각
+	Transfer curve	전달 곡선
+	Crossover 1	크로스오버 1
+	Crossover 2	크로스오버 2
+	Crossover 3	크로스오버 3
+	Response	응답
+	Reset Tile Count	타일 수 재설정
+	Randomize Colors	색상 무작위 변경
+	Scope	범위
+	{ext} Project	{ext} 프로젝트
+	Recent Projects	최근 프로젝트
+	No recent projects yet. Projects you open or save are listed here.	아직 최근 프로젝트가 없습니다. 열거나 저장한 프로젝트가 여기에 표시됩니다.
+	This project is open. Saved: {modified}	이 프로젝트는 열려 있습니다. 저장: {modified}
+	Editable properties	편집 가능한 속성
+	Property	속성
+	Property name	속성 이름
+	Include {row}	{row} 포함
+	Fonts used in the project	프로젝트에 사용된 글꼴
+	Family	글꼴 패밀리
+	Uses	사용 횟수
+	With	새 글꼴
+	(none)	(없음)
+	Folders	폴더
+	Entry	항목
+	Column	열
+	Step #1: Import a script	1단계: 스크립트 가져오기
+	How do I get my script in?	스크립트는 어떻게 불러오나요?
+	Choose “Import” and open a UTF-8 plain-text file. Or choose “Blank” and paste script text inside.	“가져오기”를 선택하고 UTF-8 일반 텍스트 파일을 여세요. 또는 “빈 스크립트”를 선택하고 그 안에 스크립트 텍스트를 붙여넣으세요.
+	Step #2: Add clips	2단계: 클립 추가
+	How do I add a take?	테이크는 어떻게 추가하나요?
+	Select the rows the take covers. Drag a clip or group from the Project panel onto that selection.	테이크가 포함하는 행을 선택하세요. 프로젝트 패널에서 클립이나 그룹을 그 선택 영역으로 드래그하세요.
+	Step #3: Follow candles	3단계: 테이크 막대 따라가기
+	What’s the vertical line?	세로선은 무엇인가요?
+	That’s the candle. It shows which rows the take covers. Double-click the candle or its thumbnail to open the take in Source. Press Space to play.	테이크 막대입니다. 테이크가 어느 행을 포함하는지 보여 줍니다. 테이크 막대나 썸네일을 두 번 클릭하면 테이크가 소스에서 열립니다. 스페이스바를 누르면 재생됩니다.
+	Step #4: Add marks	4단계: 마크 추가
+	How do I get back to a line?	대사로 다시 돌아가려면 어떻게 하나요?
+	Select the candle row, find the frame in Source, and click “Add script mark”. Click the mark to cue Source half a second early by default.	테이크 막대 행을 선택하고 소스에서 프레임을 찾은 다음 “스크립트 마크 추가”를 클릭하세요. 마크를 클릭하면 기본적으로 0.5초 앞에서 소스가 준비됩니다.
+	Help script unavailable	도움말 스크립트를 사용할 수 없습니다
+	Example clip unavailable	예제 클립을 사용할 수 없습니다
+	INT. CUTTING ROOM - DAY	실내. 편집실 - 낮
+	USER	사용자
+	What’s a lined script for?	라인드 스크립트는 어디에 쓰나요?
+	HELP	도움말
+	In scripted film and TV, editors use it to see which takes cover each line and compare readings of the same dialogue. These clips are examples. Usually you’d see actors delivering these lines.	대본이 있는 영화와 TV에서 편집자는 어느 테이크가 각 대사를 포함하는지 확인하고 같은 대사의 연기를 비교하는 데 사용합니다. 이 클립은 예제입니다. 실제로는 배우가 이 대사를 연기하는 모습이 나옵니다.
+	Step #{number}: {answer}	{number}단계: {answer}
+	Open Help first	먼저 도움말을 여세요
+	Reconnect matching practice candles. Changes reset when you leave Help.	일치하는 연습용 테이크 막대를 다시 연결합니다. 도움말을 나가면 변경 사항이 초기화됩니다.
+	Open scripts	열려 있는 스크립트
+	Select a candle first.	먼저 테이크 막대를 선택하세요.
+	Reconnect the candle’s source first.	먼저 테이크 막대의 소스를 다시 연결하세요.
+	Drop clip on these script lines	이 스크립트 줄에 클립 놓기
+	Add candle to this setup	이 셋업에 테이크 막대 추가
+	Reconnect matching candles	일치하는 테이크 막대 다시 연결
+	Script line	스크립트 줄
+	Script mark	스크립트 마크
+	Setup	셋업
+	Candle	테이크 막대
+	Script toolbar	스크립트 도구 모음
+	Mark this line at the Source playhead	소스 재생 헤드 위치로 이 줄에 마크 추가
+	Toggle off-screen passage	화면 밖 구간 전환
+	Play take	테이크 재생
+	Play the selected take in Source.	선택한 테이크를 소스에서 재생합니다.
+	Record script marks	스크립트 마크 기록
+	Play the take and click candle rows to time script marks.	테이크를 재생하면서 테이크 막대 행을 클릭해 스크립트 마크의 시간을 지정합니다.
+	Stop take playback	테이크 재생 중지
+	Row spacing	행 간격
+	{points} pt	{points} pt
+	{width} px	{width} px
+	Thumbnail width; picture keeps a 16:9 aspect ratio	썸네일 너비. 화면은 16:9 가로세로 비율을 유지합니다
+	Candle width	테이크 막대 너비
+	Candle distance	테이크 막대 간격
+	Space between the outer edges of script marks on adjacent takes.	인접한 테이크의 스크립트 마크 바깥쪽 가장자리 사이의 간격입니다.
+	Pre-Roll Playback	프리롤 재생
+	{seconds} s	{seconds}초
+	Cue Source this many seconds before a script mark or candle row.	스크립트 마크나 테이크 막대 행보다 이 시간(초)만큼 앞에서 소스를 준비합니다.
+	Keep setup thumbnails visible while scrolling	스크롤할 때 셋업 썸네일 계속 표시
+	Show page controls	페이지 컨트롤 표시
+	Hide page numbers in the right margin	오른쪽 여백의 페이지 번호 숨기기
+	Show Help script	도움말 스크립트 표시
+	Previous match	이전 일치 항목
+	Next match	다음 일치 항목
+	Loading the speech model	음성 모델 불러오는 중
+	Reading the audio of {name}	{name}의 오디오 읽는 중
+	Analysing audio	오디오 분석 중
+	Labelling speakers	화자 레이블 지정 중
+	{name}: Transcribing {percent}%	{name}: 받아쓰는 중 {percent}%
+	{name}: {action}	{name}: {action}
+	Transcribing…	받아쓰는 중…
+	Stopping…	중지하는 중…
+	Search transcript	대본 검색
+	Transcript words	대본 단어
+	Search graphics text	그래픽 텍스트 검색
+	Graphic text	그래픽 텍스트
+	Selected graphic on {track} at {timecode}	{track}의 {timecode} 위치에 있는 그래픽을 선택했습니다
+	Caption font	자막 글꼴
+	Caption tools	자막 도구
+	Search captions	자막 검색
+	Caption track	자막 트랙
+	Caption in	자막 시작
+	Caption out	자막 끝
+	Caption text	자막 텍스트
+	Name the preset	사전 설정 이름을 입력하세요
+	Save Caption Style Preset	자막 스타일 사전 설정 저장
+	Caption style actions and presets	자막 스타일 작업 및 사전 설정
+	Copy Track Style	트랙 스타일 복사
+	Paste Track Style	트랙 스타일 붙여넣기
+	Save Current Style as Preset…	현재 스타일을 사전 설정으로 저장…
+	Caption style	자막 스타일
+	Caption font style	자막 글꼴 스타일
+	Caption size	자막 크기
+	Text colour	텍스트 색상
+	Outline	윤곽선
+	Outline Width	윤곽선 너비
+	Outline Color	윤곽선 색상
+	Searching…	검색 중…
+	Text layer	텍스트 레이어
+	Gradient Position	그레이디언트 위치
+	Corner radius	모서리 반지름
+	Vertical text cannot wrap in a box	세로 텍스트는 상자 안에서 줄 바꿈할 수 없습니다
+	{db} dB	{db} dB
+	Graphics template	그래픽 템플릿
+	The drop destination or import settings changed. Drop the file again.	놓을 위치나 가져오기 설정이 변경되었습니다. 파일을 다시 놓으세요.
+	Import {file} as part of an image sequence?	{file}을(를) 이미지 시퀀스의 일부로 가져오시겠습니까?
+	Import Image Sequence	이미지 시퀀스 가져오기
+	Import Still	스틸 가져오기
+	Keyframe	키프레임
+	Clip {clip} ({reason})	클립 {clip}({reason})
+	and {count} more	외 {count}개
+	Skipped {clips}	건너뜀: {clips}
+	Mask	마스크
+	Apply Preset	사전 설정 적용
+	No Presets for This Effect	이 효과의 사전 설정 없음
+	Captions in this range will be omitted.	이 범위의 자막은 생략됩니다.
+	Caption burning is enabled.	자막 번인을 사용합니다.
+	Start	시작
+	End	끝
+	Export filename	내보내기 파일 이름
+	Will save as {name}	{name}(으)로 저장됩니다
+	Choose folder	폴더 선택
+	Hardware encoders support neither two-pass encoding nor constant quality mode	하드웨어 인코더는 2패스 인코딩과 고정 품질 모드를 지원하지 않습니다
+	Constant QP needs a hardware encoder that takes these settings	고정 QP를 사용하려면 이 설정을 지원하는 하드웨어 인코더가 필요합니다
+	Quantizer	양자화기
+	Target	목표
+	Max	최대
+	Pixel Format	픽셀 형식
+	Min	최소
+	True Peak	트루 피크
