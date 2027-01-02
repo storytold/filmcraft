@@ -48,6 +48,9 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
     }
     let mut names = OutputNames::new(s, &dir, None, COMMAND)?;
     let mut project = s.project.clone();
+    if project.next_id <= s.export_queue.snapshot_ids {
+        Arc::make_mut(&mut project).next_id = s.export_queue.snapshot_ids + 1;
+    }
     let mut items = Vec::new();
     let mut warnings = Vec::new();
     let mut skipped = Vec::new();
@@ -73,6 +76,7 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
         let details = skipped.iter().map(|item| item["reason"].as_str().unwrap_or_default()).collect::<Vec<_>>().join(", ");
         return Err(bad(COMMAND, format!("the bin `{}` contains no exportable clips or sequences ({details})", bin.name)));
     }
+    s.export_queue.snapshot_ids = s.export_queue.snapshot_ids.max(project.next_id.saturating_sub(1));
     let added = enqueue(s, params, project, preset.as_ref(), items);
     Ok(json!({"added": added, "items": queue_list_json(s), "warnings": warnings, "skipped": skipped}))
 }
