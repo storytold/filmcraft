@@ -13,7 +13,8 @@
 //! `compositing.flatten.format|profile|width|height|alpha|start|duration|fps|audio`,
 //! `compositing.mask.tangent.<i>.in|out` and `compositing.mask.feather.<i>.point|handle`
 //! (Bézier and variable feather handles on the selected mask), `compositing.mask.track` controls,
-//! `compositing.expr.<uid>` expression fields, and the keyframe graph editor
+//! `compositing.expr.<uid>` expression fields (`compositing.expr.<uid>.preset` and its options),
+//! and the keyframe graph editor
 //! (`compositing.graph`, `compositing.graph.handle.in|out.<uid>.<time>`, `compositing.key.copy|paste`).
 
 use std::cell::RefCell;
@@ -26,11 +27,12 @@ use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::{Completer, Completion};
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{FieldLook, NumberField, NumberFit, TextField};
 use egui::{Color32, ColorImage, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2};
-use filmcraft_engine::compositing::{ViewOverride, ViewPreset};
+use filmcraft_engine::compositing::{EXPRESSION_PRESETS, ExpressionCompletion, ViewOverride, ViewPreset, complete_expression, preset_expression};
 use filmcraft_engine::time::TICKS_PER_SECOND;
 use serde_json::{Value, json};
 
@@ -768,7 +770,35 @@ fn numeric_field(ui: &mut Ui, app: &mut FilmcraftApp, target: &Value, layer: u64
     }
 }
 
-fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, target: &Value, layer: u64, time_seconds: f64, prop: &Value) {
+struct ExpressionCompleter {
+    layers: Vec<String>,
+    exposed: Vec<String>,
+    paths: Vec<String>,
+}
+
+impl ExpressionCompleter {
+    fn from_context(ctx: &TargetCtx) -> Self {
+        let layers = ctx.layers.iter().filter_map(|layer| layer["name"].as_str().map(str::to_owned)).collect();
+        let exposed = ctx.exposed.iter().filter_map(|control| control["name"].as_str().map(str::to_owned)).collect();
+        let paths = ctx.props.iter().filter_map(|prop| prop["path"].as_str().map(str::to_owned)).collect();
+        Self { layers, exposed, paths }
+    }
+}
+
+impl Completer for ExpressionCompleter {
+    fn complete(&self, text: &str, caret: usize, out: &mut Vec<Completion>) -> Option<std::ops::Range<usize>> {
+        let (range, items): (std::ops::Range<usize>, Vec<ExpressionCompletion>) = complete_expression(text, caret, &self.layers, &self.exposed, &self.paths)?;
+        out.extend(items.into_iter().map(|item| {
+            let completion = Completion::new(item.label, item.insert);
+            if item.is_function { completion.mark("ƒ") } else { completion.mark("•") }
+        }));
+        Some(range)
+    }
+}
+
+fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, ctx: &TargetCtx, layer: u64, prop: &Value) {
+    let target = &ctx.target;
+    let time_seconds = ctx.time_seconds;
     let uid = prop["uid"].as_u64().unwrap_or(0);
     let name = prop["name"].as_str().unwrap_or("");
     let current = prop.get("value").cloned().unwrap_or(Value::Null);
@@ -834,8 +864,11 @@ fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, target: &Value, layer: u64, 
     });
     if prop["animatable"].as_bool().unwrap_or(false) {
         let expression = prop["expression"].as_str().unwrap_or("").to_string();
+        let is_color = prop["kind"] == json!("color");
         Row::new().fill_width().wrap(true).show(ui, |ui, _| {
             let out = TextField::new(tl!("Expression"), Bind::given(expression.clone()).policy(EditPolicy::OnCommit))
+                .complete(ExpressionCompleter::from_context(ctx))
+                .complete_on_enter()
                 .automation_key(format!("compositing.expr.{uid}"))
                 .show(ui);
             if let Some(text) = out.events.committed() {
@@ -844,6 +877,21 @@ fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, target: &Value, layer: u64, 
                     let value = if next.is_empty() { Value::Null } else { json!(next) };
                     run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": value})));
                 }
+            }
+            let mut preset_entries = vec![Entry::new(String::new(), tl!("Presets").to_string())];
+            let preset_entry =
+                |id: &str, label: String| Entry::new(id.to_string(), label).key(id).full_key(format!("compositing.expr.{uid}.preset.option.{id}"));
+            for preset in EXPRESSION_PRESETS.iter().filter(|preset| !preset.color_only || is_color) {
+                preset_entries.push(preset_entry(preset.id, crate::i18n::t(preset.label).to_string()));
+            }
+            if let Some(pick) = Select::new(tl!("Preset"), Bind::given(String::new()), &preset_entries)
+                .automation_key(format!("compositing.expr.{uid}.preset"))
+                .show(ui)
+                .value()
+                .cloned()
+                && let Some(preset) = preset_expression(&pick, is_color)
+            {
+                run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": preset})));
             }
             if Button::new(tl!("Example")).variant(craft::theme::Variant::GHOST).automation_key(format!("compositing.expr.{uid}.example")).show(ui).clicked() {
                 run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": "value + sin(time * 2) * 10"})));
@@ -3616,7 +3664,7 @@ pub fn controls(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
                     Divider::horizontal().show(ui);
                 }
                 for prop in &bucket.props {
-                    property_ui(ui, app, &ctx.target, layer_id, ctx.time_seconds, prop);
+                    property_ui(ui, app, &ctx, layer_id, prop);
                 }
             });
             if open {
@@ -5117,7 +5165,7 @@ pub fn tracker_panel(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
             let mut open = !app.ui.collapsed_fx.contains(&state_key);
             Section::new(tl!("Track Points")).automation_key("compositing.section.trackPoints").open(Bind::bound(&mut open)).show(ui, |ui, _| {
                 for prop in &tracker_props {
-                    property_ui(ui, app, &ctx.target, layer_id, ctx.time_seconds, prop);
+                    property_ui(ui, app, &ctx, layer_id, prop);
                 }
             });
             if open {

@@ -339,7 +339,8 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `compositing.exposed.list` / `.add` / `.set` / `.remove` | list, expose a layer property as a simplified control, rename or remove an exposed control |
 | `compositing.tracker.list` / `.add` / `.track` / `.apply` / `.stabilize` | list, create (`rotation`/`scale` options for Transform/Stabilize), track preview frames into feature-center/confidence keys, apply the solved motion to a target layer (Position/Rotation/Scale for Transform/Stabilize, or a keyed Corner Pin effect for Affine/Perspective), or add the stabilization effect |
 | `compositing.properties` | flattened editable properties of a layer with paths, values, UI hints, key counts |
-| `compositing.prop.set` | set `path` or `uid`; with `time` and `key: true` keys it; animated properties key at `time`; `expression` sets or clears (`null`/empty) a simple expression, validated against the property |
+| `compositing.expression.presets` | the expression preset catalogue (`id`, `label`, `expression`, `colorOnly`) offered by the expression field |
+| `compositing.prop.set` | set `path` or `uid`; with `time` and `key: true` keys it; animated properties key at `time`; `expression` sets or clears (`null`/empty) a simple expression, validated against the property including recursive references and cycles |
 | `compositing.key.add` / `.remove` / `.move` / `.interp` / `.ease` | add or replace, remove, retime, set interpolation (`linear`, `hold`, `bezier`, `ease`, optional `side`: `both`, `in`, `out`) or edit separate in/out Bezier easing handles (`side`, `speed`, `influence`, optional `dimension`) |
 | `compositing.key.paste` | paste copied keys on a layer in one edit (`keys`: `[{path?|uid?, time, value, inInterp?, outInterp?, inEase?, outEase?}]`); used by the graph editor clipboard |
 | `compositing.key.moveMany` / `.removeMany` | move selected keys in time (`moves`: `[{uid, fromTicks, toTicks}]`) or delete them (`keys`: `[{uid, timeTicks}]`) in one undo step |
@@ -540,16 +541,27 @@ Current limits (stated rather than hidden):
   panel; per-instance overrides on nested composition layers remain unavailable because those
   layers are host-resolved footage layers.
 - Numeric layer properties accept expressions (`compositing.expr.<uid>` field in each property
-  with **Example**, **Clear** and **?** help buttons, or `compositing.prop.set {expression}`):
-  `value` (the keyframed/base value, scalar or vector), `time` (comp seconds), `layerTime`,
-  `compWidth`, `compHeight`, `compDuration`, `frameRate`, `pi`, `e`, quoted strings and
-  `layer("Layer","path")`/`exposed("Control")` references (read from the referenced layer's
-  keyframed/base value or exposed control at the same time; `thisLayer` names the current layer),
-  arithmetic `+ - * / % ^` with parentheses and unary signs, indices such as `value[0]`, and
+  with autocomplete, a **Preset** picker, **Example**, **Clear** and **?** help buttons, or
+  `compositing.prop.set {expression}`): `value` (the keyframed/base value, scalar or vector),
+  `time` (comp seconds), `layerTime`, `compWidth`, `compHeight`, `compDuration`, `frameRate`,
+  `pi`, `e`, quoted strings and `layer("Layer","path")`/`exposed("Control")` references (read
+  from the referenced layer's property or exposed control at the same time; `thisLayer` names
+  the current layer). A referenced property's own expression is evaluated recursively, with
+  cycle detection (self, mutual or through exposed controls) and a 32-level depth limit;
+  invalid recursive references and cycles are refused when setting. Arithmetic is
+  `+ - * / % ^` with parentheses and unary signs, indices such as `value[0]`, and functions
   `abs`, `sin`, `cos`, `tan`, `sqrt`, `floor`, `ceil`, `round`, `sign`, `exp`, `ln`, `min`, `max`,
   `pow`, `atan2`, `clamp`, `lerp`/`mix`, `vec`/`vec2`/`vec3`/`vec4`/`point`, `length`, `dot`,
   `distance`, `normalize`, `rgb`, `rgba` and `hsv` (rgb fills a four-channel color with alpha 1).
-  Expressions are validated on set in the property's project context (syntax, unknown names,
-  missing layers/controls, result dimension and finiteness) and rendered through the host;
-  empty or `null` clears one. Strings as results, footage, loops, random values and the rest of
-  the EffectCraft expression language are not implemented.
+  The expression field completes variables and constants, functions (inserting `(`), layer
+  names and property paths inside `layer("…","…")`, and exposed control names inside
+  `exposed("…")`; Tab or Enter accepts the highlighted suggestion. Presets
+  (`compositing.expression.presets`) are **Oscillate** (`value + sin(time * 2) * 10`),
+  **Fade In** (`value * clamp(time, 0, 1)`), **Fade Out**
+  (`value * clamp(compDuration - time, 0, 1)`), **Pulse** (`value * (0.5 + 0.5 * sin(time * 6))`),
+  **Time ramp** (`value + time * 10`) and, on color properties, **Hue cycle**
+  (`hsv(time * 60, 1, 1)`). Expressions are validated on set in the property's project context
+  (syntax, unknown names, missing layers/controls, recursive references, result dimension and
+  finiteness) and rendered through the host; empty or `null` clears one. Strings as results,
+  footage, loops, random values and the rest of the EffectCraft expression language are not
+  implemented.

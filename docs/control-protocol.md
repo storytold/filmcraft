@@ -196,12 +196,14 @@ needs a clip with media),
 `compositing.effect.add {effect}` / `.remove {uid}` / `.set {uid, enabled}` /
 `.reset {uid}` / `.move {uid, to}` / `.catalog`,
 `compositing.properties {layer}` (properties carry `group`, `effectUid` and keyframe
-interpolation fields), `compositing.prop.set {layer, path?|uid?, value?, time?, key?, expression?}` (`expression`
+interpolation fields), `compositing.expression.presets` (the preset catalogue: `id`, `label`,
+`expression`, `colorOnly`), `compositing.prop.set {layer, path?|uid?, value?, time?, key?, expression?}` (`expression`
 sets/clears a validated expression on numeric properties: `value`, `time`, `layerTime`,
 `compWidth`, `compHeight`, `compDuration`, `frameRate`, `pi`, `e`, strings, `layer("Layer","path")`,
 `exposed("Control")`, `+ - * / % ^`, `value[i]`, and functions `abs sin cos tan sqrt floor ceil
 round sign exp ln min max pow atan2 clamp lerp mix vec vec2 vec3 vec4 point length dot distance
-normalize rgb rgba hsv`), `compositing.key.paste {layer, keys:[{path?|uid?, time, value,
+normalize rgb rgba hsv`; referenced layer/exposed properties evaluate their own expressions
+recursively and cycles or chains deeper than 32 levels are refused), `compositing.key.paste {layer, keys:[{path?|uid?, time, value,
 inInterp?, outInterp?, inEase?, outEase?}]}`, `compositing.key.moveMany {layer,
 moves:[{uid, fromTicks, toTicks}]}` and `compositing.key.removeMany {layer, keys:[{uid,
 timeTicks}]}` (batch edits in one undo step),

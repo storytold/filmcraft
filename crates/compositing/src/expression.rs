@@ -2,10 +2,14 @@
 //!
 //! Expressions are arithmetic over the property's own keyframed value (`value`) and time in
 //! seconds (`time` comp time, `layerTime` layer time), with parentheses, unary signs, `+ - * / %`,
-//! `^`, indexing of multi-dimensional values (`value[0]`) and a small set of functions. There is
-//! no I/O, state or code execution: the parser builds an expression tree and evaluates numbers
-//! only. [After Effects' full language](https://helpx.adobe.com/after-effects/using/expression-language-reference.html)
-//! is not implemented (no strings, layers, footage, loops or random state).
+//! `^`, indexing of multi-dimensional values (`value[0]`), quoted strings for `layer()` and
+//! `exposed()` references and a small set of functions. Referenced layer properties may carry
+//! their own expressions, evaluated recursively with cycle and depth checks. There is no I/O,
+//! state or code execution: the parser builds an expression tree and evaluates numbers only.
+//! Strings as results, footage, loops, random values and the rest of EffectCraft's expression
+//! language are not implemented.
+
+use std::cell::RefCell;
 
 use effectcraft_keyframe::Value;
 use effectcraft_project::{ItemId, Layer, Project, Property};
@@ -18,12 +22,22 @@ pub const MAX_EXPRESSION_CHARS: usize = 4096;
 /// The expression host installed on every FilmCraft compositing render.
 pub(crate) struct SimpleExpressions;
 
+/// Deepest chain of referenced property expressions accepted before evaluation stops.
+const MAX_EXPRESSION_DEPTH: usize = 32;
+
 struct HostResolver<'a, 'b> {
     ctx: &'a EvalCtx<'b>,
     layer: &'a Layer,
+    /// Properties currently being evaluated, so a reference back to one is reported as a cycle
+    /// instead of recursing forever.
+    stack: RefCell<Vec<(u64, u64)>>,
 }
 
-impl HostResolver<'_, '_> {
+impl<'a, 'b> HostResolver<'a, 'b> {
+    fn new(ctx: &'a EvalCtx<'b>, layer: &'a Layer, uid: u64) -> Self {
+        Self { ctx, layer, stack: RefCell::new(vec![(layer.id.0, uid)]) }
+    }
+
     fn property_value(&self, layer: &Layer, path: &str) -> Result<Vec<f64>, String> {
         let prop = layer
             .props
@@ -33,10 +47,34 @@ impl HostResolver<'_, '_> {
                 layer.props.find(uid)
             })
             .ok_or_else(|| format!("no property `{path}` on layer `{}`", layer.name))?;
-        let value = prop.value_at(layer.layer_time(self.ctx.time));
+        self.evaluate_property(layer, prop)
+    }
+
+    /// Evaluate `prop` on `layer`, following its own enabled expression recursively; cycles back
+    /// to a property already on the stack and chains deeper than the limit are errors.
+    fn evaluate_property(&self, layer: &Layer, prop: &Property) -> Result<Vec<f64>, String> {
+        let key = (layer.id.0, prop.uid);
+        if self.stack.borrow().contains(&key) {
+            return Err(format!("expression cycle through `{}` on layer `{}`", prop.name, layer.name));
+        }
+        if self.stack.borrow().len() >= MAX_EXPRESSION_DEPTH {
+            return Err(format!("expression references are nested deeper than {MAX_EXPRESSION_DEPTH} levels"));
+        }
+        let layer_time = layer.layer_time(self.ctx.time);
+        let base = prop.value_at(layer_time);
+        let value = match prop.expr.as_ref().filter(|expr| expr.enabled) {
+            Some(expr) if !expr.text.trim().is_empty() => {
+                self.stack.borrow_mut().push(key);
+                let result =
+                    evaluate_value_with(&expr.text, self.ctx.time.seconds(), layer_time.seconds(), Some(CompMetrics::of(self.ctx.comp)), &base, Some(self));
+                self.stack.borrow_mut().pop();
+                result?
+            }
+            _ => base,
+        };
         let components = value.components();
         if components.is_empty() {
-            return Err(format!("property `{path}` on layer `{}` is not numeric", layer.name));
+            return Err(format!("property `{}` on layer `{}` is not numeric", prop.name, layer.name));
         }
         Ok(components)
     }
@@ -61,12 +99,7 @@ impl References for HostResolver<'_, '_> {
             .ok_or_else(|| format!("no exposed control named `{name}`"))?;
         let (layer, prop) = effectcraft_project::essential::source_prop(self.ctx.project, self.ctx.comp_id, control)
             .ok_or_else(|| format!("exposed control `{name}` has no property source"))?;
-        let value = prop.value_at(layer.layer_time(self.ctx.time));
-        let components = value.components();
-        if components.is_empty() {
-            return Err(format!("exposed control `{name}` is not numeric"));
-        }
-        Ok(components)
+        self.evaluate_property(layer, prop)
     }
 }
 
@@ -100,7 +133,7 @@ impl ExprHost for SimpleExpressions {
         if text.trim().is_empty() {
             return Ok(value.clone());
         }
-        let resolver = HostResolver { ctx, layer };
+        let resolver = HostResolver::new(ctx, layer, prop.uid);
         evaluate_value_with(text, ctx.time.seconds(), layer.layer_time(ctx.time).seconds(), Some(CompMetrics::of(ctx.comp)), value, Some(&resolver))
     }
 }
@@ -117,7 +150,7 @@ pub fn validate_expression_for_property(project: &Project, comp_id: ItemId, laye
     let comp = project.comp(comp_id).ok_or_else(|| "compositing comp is missing".to_string())?;
     let ctx = EvalCtx::new(project, comp_id, comp, time);
     let base = prop.value_at(layer.layer_time(time));
-    let resolver = HostResolver { ctx: &ctx, layer };
+    let resolver = HostResolver::new(&ctx, layer, prop.uid);
     evaluate_value_with(text, time.seconds(), layer.layer_time(time).seconds(), Some(CompMetrics::of(comp)), &base, Some(&resolver)).map(|_| ())
 }
 
@@ -702,4 +735,245 @@ fn lerp_values(arguments: &[Expr], context: &Context<'_>) -> Result<EvalValue, S
         out.push(av + (bv - av) * tv);
     }
     Ok(if out.len() == 1 { EvalValue::Scalar(out.first().copied().unwrap_or(0.0)) } else { EvalValue::Vector(out) })
+}
+
+/// A canned expression offered by the editor's Preset picker and discoverable through the
+/// `compositing.expression.presets` command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExpressionPreset {
+    /// Stable preset id (also the picker option key).
+    pub id: &'static str,
+    /// English label key, translated by the user interface.
+    pub label: &'static str,
+    /// Expression text written to the property.
+    pub expression: &'static str,
+    /// Whether the preset only applies to color properties.
+    pub color_only: bool,
+}
+
+/// Presets offered for layer-property expression fields; all are validated like typed expressions
+/// before being stored.
+pub const EXPRESSION_PRESETS: &[ExpressionPreset] = &[
+    ExpressionPreset { id: "oscillate", label: "Oscillate", expression: "value + sin(time * 2) * 10", color_only: false },
+    ExpressionPreset { id: "fade_in", label: "Fade In", expression: "value * clamp(time, 0, 1)", color_only: false },
+    ExpressionPreset { id: "fade_out", label: "Fade Out", expression: "value * clamp(compDuration - time, 0, 1)", color_only: false },
+    ExpressionPreset { id: "pulse", label: "Pulse", expression: "value * (0.5 + 0.5 * sin(time * 6))", color_only: false },
+    ExpressionPreset { id: "ramp", label: "Time ramp", expression: "value + time * 10", color_only: false },
+    ExpressionPreset { id: "hue_cycle", label: "Hue cycle", expression: "hsv(time * 60, 1, 1)", color_only: true },
+];
+
+/// The expression for a preset id, filtered by whether the property is a color property.
+pub fn preset_expression(id: &str, is_color: bool) -> Option<&'static str> {
+    EXPRESSION_PRESETS.iter().find(|preset| preset.id == id && (!preset.color_only || is_color)).map(|preset| preset.expression)
+}
+
+/// One candidate offered by [`complete_expression`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpressionCompletion {
+    /// Text shown in the completion list.
+    pub label: String,
+    /// Text that replaces the completed prefix.
+    pub insert: String,
+    /// Function candidates insert an opening parenthesis.
+    pub is_function: bool,
+}
+
+const EXPRESSION_VARIABLES: &[&str] = &["value", "time", "layerTime", "compWidth", "compHeight", "compDuration", "frameRate", "pi", "e"];
+
+const EXPRESSION_FUNCTIONS: &[&str] = &[
+    "abs",
+    "sin",
+    "cos",
+    "tan",
+    "sqrt",
+    "floor",
+    "ceil",
+    "round",
+    "sign",
+    "exp",
+    "ln",
+    "min",
+    "max",
+    "pow",
+    "atan2",
+    "clamp",
+    "lerp",
+    "mix",
+    "length",
+    "dot",
+    "distance",
+    "normalize",
+    "rgb",
+    "rgba",
+    "hsv",
+    "vec",
+    "vec2",
+    "vec3",
+    "vec4",
+    "point",
+    "layer",
+    "layerProperty",
+    "exposed",
+    "control",
+];
+
+const COMMON_LAYER_PATHS: &[&str] = &[
+    "transform/opacity",
+    "transform/position",
+    "transform/scale",
+    "transform/rotation",
+    "transform/anchorPoint",
+    "transform/orientation",
+    "transform/xRotation",
+    "transform/yRotation",
+    "transform/zRotation",
+];
+
+/// Completion candidates for an expression at `caret` (a byte offset into `text`), with the byte
+/// range they replace. Identifier prefixes complete variables, constants and functions (functions
+/// insert `(`); inside `layer("…", "…")` and `exposed("…")` strings, matching layer names, property
+/// paths and exposed control names are offered from the supplied composition context.
+pub fn complete_expression(
+    text: &str,
+    caret: usize,
+    layers: &[String],
+    exposed: &[String],
+    paths: &[String],
+) -> Option<(std::ops::Range<usize>, Vec<ExpressionCompletion>)> {
+    let before = text.get(..caret)?;
+    let mut out = Vec::new();
+    if let Some((quote_start, quote)) = open_string_at(before) {
+        let (call, argument) = call_context_before(&text[..quote_start])?;
+        let call = call.to_ascii_lowercase();
+        let content_start = quote_start + quote.len_utf8();
+        let prefix = text.get(content_start..caret)?;
+        if matches!(call.as_str(), "layer" | "layerproperty") && argument == 0 {
+            let mut seen = std::collections::HashSet::new();
+            for name in std::iter::once("thisLayer".to_string()).chain(layers.iter().cloned()) {
+                if seen.insert(name.clone()) && name.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) {
+                    out.push(ExpressionCompletion { label: name.clone(), insert: escape_for_quote(&name, quote), is_function: false });
+                }
+            }
+            return (!out.is_empty()).then_some((content_start..caret, out));
+        }
+        if matches!(call.as_str(), "layer" | "layerproperty") && argument == 1 {
+            let mut seen = std::collections::HashSet::new();
+            let candidates = COMMON_LAYER_PATHS.iter().copied().map(str::to_owned).chain(paths.iter().cloned());
+            for path in candidates {
+                if seen.insert(path.clone()) && path.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) {
+                    out.push(ExpressionCompletion { label: path.clone(), insert: escape_for_quote(&path, quote), is_function: false });
+                }
+            }
+            return (!out.is_empty()).then_some((content_start..caret, out));
+        }
+        if matches!(call.as_str(), "exposed" | "control") && argument == 0 {
+            let mut seen = std::collections::HashSet::new();
+            for name in exposed {
+                if seen.insert(name.clone()) && name.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) {
+                    out.push(ExpressionCompletion { label: name.clone(), insert: escape_for_quote(name, quote), is_function: false });
+                }
+            }
+            return (!out.is_empty()).then_some((content_start..caret, out));
+        }
+        return None;
+    }
+    let start = identifier_start(before);
+    let prefix = text.get(start..caret)?;
+    if prefix.is_empty() {
+        return None;
+    }
+    let lower = prefix.to_ascii_lowercase();
+    for name in EXPRESSION_VARIABLES {
+        if name.to_ascii_lowercase().starts_with(&lower) {
+            out.push(ExpressionCompletion { label: (*name).to_string(), insert: (*name).to_string(), is_function: false });
+        }
+    }
+    for name in EXPRESSION_FUNCTIONS {
+        if name.to_ascii_lowercase().starts_with(&lower) {
+            out.push(ExpressionCompletion { label: (*name).to_string(), insert: format!("{name}("), is_function: true });
+        }
+    }
+    (!out.is_empty()).then_some((start..caret, out))
+}
+
+fn identifier_start(before: &str) -> usize {
+    let mut start = before.len();
+    while start > 0 {
+        let Some(ch) = before.get(..start).and_then(|part| part.chars().next_back()) else { break };
+        if ch.is_alphanumeric() || ch == '_' {
+            start -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    start
+}
+
+fn open_string_at(before: &str) -> Option<(usize, char)> {
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, ch) in before.char_indices() {
+        if let Some((_, open)) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some((index, ch));
+            escaped = false;
+        }
+    }
+    quote
+}
+
+fn call_context_before(prefix: &str) -> Option<(String, usize)> {
+    let mut stack: Vec<(String, usize)> = Vec::new();
+    let mut chars = prefix.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if ch == '"' || ch == '\'' {
+            let closed = ch;
+            let mut escaped = false;
+            for (_, inner) in chars.by_ref() {
+                if escaped {
+                    escaped = false;
+                } else if inner == '\\' {
+                    escaped = true;
+                } else if inner == closed {
+                    break;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '(' => {
+                let name: String =
+                    prefix[..index].trim_end().chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>().chars().rev().collect();
+                stack.push((name, 0));
+            }
+            ',' => {
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
+                }
+            }
+            ')' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    stack.pop()
+}
+
+fn escape_for_quote(value: &str, quote: char) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch == '\\' || ch == quote {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }

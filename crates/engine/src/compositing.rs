@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use crate::commands::{CommandSpec, NamedKeys, always};
 use crate::{EngineError, Result, Session, commands::bad};
 
+pub use filmcraft_compositing::{EXPRESSION_PRESETS, ExpressionCompletion, ExpressionPreset, complete_expression, preset_expression};
+
 fn err(msg: impl Into<String>) -> EngineError {
     EngineError::Other(msg.into())
 }
@@ -457,6 +459,15 @@ fn properties_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = layer_id(p)?;
     let doc = doc_ref(&s.project, target)?;
     Ok(json!({"layer": layer, "properties": filmcraft_compositing::properties(doc, layer).map_err(err)?}))
+}
+
+fn expression_presets_cmd(_s: &mut Session, _p: &Value) -> Result<Value> {
+    Ok(json!({
+        "presets": EXPRESSION_PRESETS
+            .iter()
+            .map(|preset| json!({"id": preset.id, "label": preset.label, "expression": preset.expression, "colorOnly": preset.color_only}))
+            .collect::<Vec<_>>(),
+    }))
 }
 
 fn prop_set_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -3015,6 +3026,7 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("compositing.properties", "Compositing Layer Properties", r#"{"clip":id?,"composition":id?,"item":id?,"layer":n}"#, always, properties_cmd, false),
+        spec("compositing.expression.presets", "Compositing Expression Presets", r#"{}"#, always, expression_presets_cmd, false),
         spec(
             "compositing.prop.set",
             "Set Compositing Property",
@@ -4738,6 +4750,10 @@ mod tests {
         assert_eq!(opacity["expression"], json!("value + time * 200"));
         let evaluated = preview_composition_rgba8(&s, comp, at, 64, 36).unwrap();
         assert_eq!(evaluated, expected, "the expression renders like the static value at the same time");
+        let presets = s.execute("compositing.expression.presets", json!({})).unwrap();
+        let oscillate = presets["presets"].as_array().unwrap().iter().find(|preset| preset["id"] == json!("oscillate")).unwrap().clone();
+        assert_eq!(oscillate["expression"], json!("value + sin(time * 2) * 10"));
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": solid, "uid": uid, "expression": oscillate["expression"]})).unwrap();
         assert!(
             s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": solid, "uid": uid, "expression": "value +"}),).is_err(),
             "invalid syntax is refused"
@@ -4746,6 +4762,75 @@ mod tests {
         let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": solid})).unwrap();
         let opacity = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap();
         assert!(opacity["expression"].is_null());
+    }
+
+    #[test]
+    fn compositing_expression_references_evaluate_recursively_and_reject_cycles() {
+        let mut s = Session::default();
+        let created = s
+            .execute(
+                "composition.create",
+                json!({"name": "Expression Refs", "width": 64, "height": 36, "durationSeconds": 0.5, "fps": 24, "background": "#0000FF"}),
+            )
+            .unwrap();
+        let comp = ItemId(created["item"].as_u64().unwrap());
+        let red =
+            s.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [1.0, 0.0, 0.0, 1.0], "size": 0.5})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let other =
+            s.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [0.0, 1.0, 0.0, 1.0], "size": 0.25})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let status = s.execute("compositing.status", json!({"composition": comp.0})).unwrap();
+        let name_of =
+            |id: u64| status["layers"].as_array().unwrap().iter().find(|layer| layer["id"] == json!(id)).unwrap()["name"].as_str().unwrap().to_string();
+        let (red_name, other_name) = (name_of(red), name_of(other));
+        let uid_of = |s: &mut Session, layer: u64| {
+            let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+            props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap()
+        };
+        let red_uid = uid_of(&mut s, red);
+        let other_uid = uid_of(&mut s, other);
+        let at = Tick::from_seconds_f64(0.25);
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": other, "uid": other_uid, "value": 30.0})).unwrap();
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": other, "uid": other_uid, "expression": "value * 2"})).unwrap();
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": red, "uid": red_uid, "value": 0.0})).unwrap();
+        s.execute(
+            "compositing.prop.set",
+            json!({"composition": comp.0, "layer": red, "uid": red_uid, "expression": format!("layer(\"{other_name}\", \"transform/opacity\")")}),
+        )
+        .unwrap();
+        let recursive = preview_composition_rgba8(&s, comp, at, 64, 36).unwrap();
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": red, "uid": red_uid, "expression": null})).unwrap();
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": red, "uid": red_uid, "value": 60.0})).unwrap();
+        let expected = preview_composition_rgba8(&s, comp, at, 64, 36).unwrap();
+        assert_eq!(recursive, expected, "a referenced layer expression evaluates recursively like the same static value");
+        s.execute("compositing.prop.set", json!({"composition": comp.0, "layer": red, "uid": red_uid, "value": 0.0})).unwrap();
+        s.execute(
+            "compositing.prop.set",
+            json!({"composition": comp.0, "layer": red, "uid": red_uid, "expression": format!("layer(\"{other_name}\", \"transform/opacity\")")}),
+        )
+        .unwrap();
+        assert!(
+            s.execute(
+                "compositing.prop.set",
+                json!({"composition": comp.0, "layer": red, "uid": red_uid, "expression": "layer(\"thisLayer\", \"transform/opacity\")"}),
+            )
+            .is_err(),
+            "self references are refused"
+        );
+        assert!(
+            s.execute(
+                "compositing.prop.set",
+                json!({"composition": comp.0, "layer": other, "uid": other_uid, "expression": format!("layer(\"{red_name}\", \"transform/opacity\")")}),
+            )
+            .is_err(),
+            "reference cycles through existing expressions are refused"
+        );
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": other})).unwrap();
+        let other_expr = props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(other_uid)).unwrap();
+        assert_eq!(other_expr["expression"], json!("value * 2"), "a refused cycle keeps the previous expression");
     }
 
     fn track_texture(u: f64, v: f64) -> f64 {

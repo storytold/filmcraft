@@ -749,6 +749,50 @@ fn compositing_property_expressions_are_editable_and_cleared() {
 }
 
 #[test]
+fn expression_field_completes_and_applies_presets() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#0000FF", "seconds": 2})).unwrap();
+    let item = matte["item"].as_u64().expect("color matte item");
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let seq = s.state.active_sequence.expect("sequence open");
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.ensure");
+    d.frames(4);
+    d.click("compositing.add.solid");
+    d.frames(3);
+    let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    let opacity = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap().clone();
+    let uid = opacity["uid"].as_u64().unwrap();
+    let key = format!("compositing.expr.{uid}");
+    assert!(d.has(&key), "animatable properties show their expression field");
+    assert!(d.has(&format!("{key}.preset")), "the expression field offers presets");
+    d.click(&format!("{key}.preset"));
+    d.click(&format!("{key}.preset.option.oscillate"));
+    d.frames(4);
+    let preset = d.exec("compositing.properties", json!({"layer": layer}));
+    let opacity = preset["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap();
+    assert_eq!(opacity["expression"], json!("value + sin(time * 2) * 10"));
+    d.click(&key);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "si"}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.frames(2);
+    d.ok("ui.type", json!({"text": "value)"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(4);
+    let completed = d.exec("compositing.properties", json!({"layer": layer}));
+    let opacity = completed["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap();
+    assert_eq!(opacity["expression"], json!("sin(value)"), "completion inserts the function call: {}", d.app().ui.status);
+}
+
+#[test]
 fn graph_editor_drags_easing_handles_selects_keys_and_copies_them() {
     let mut s = Session::default();
     s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 24})).unwrap();

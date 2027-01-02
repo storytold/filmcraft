@@ -24,7 +24,9 @@ use effectcraft_time::Tick;
 use filmcraft_color::{linear_to_srgb, srgb_to_linear};
 
 mod expression;
-pub use expression::{MAX_EXPRESSION_CHARS, validate_expression};
+pub use expression::{
+    EXPRESSION_PRESETS, ExpressionCompletion, ExpressionPreset, MAX_EXPRESSION_CHARS, complete_expression, preset_expression, validate_expression,
+};
 use serde_json::{Value, json};
 
 /// The single composition item every clip compositing document contains.
@@ -3159,6 +3161,35 @@ mod tests {
     }
 
     #[test]
+    fn expression_completions_cover_variables_functions_and_references() {
+        let layers = vec!["Cards".to_string()];
+        let exposed = vec!["Fade Amount".to_string()];
+        let paths = vec!["effects/1/Gaussian Blur/Blurriness".to_string()];
+        let (range, items) = complete_expression("si", 2, &layers, &exposed, &paths).unwrap();
+        assert_eq!(range, 0..2);
+        assert!(items.iter().any(|item| item.label == "sin" && item.insert == "sin(" && item.is_function));
+        let (range, items) = complete_expression("value + la", 10, &layers, &exposed, &paths).unwrap();
+        assert_eq!(range, 8..10);
+        assert!(items.iter().any(|item| item.label == "layer" && item.insert == "layer("));
+        assert!(items.iter().any(|item| item.label == "layerProperty"));
+        assert!(complete_expression("", 0, &layers, &exposed, &paths).is_none(), "no candidates without a prefix");
+        let text = "layer('Ca";
+        let (range, items) = complete_expression(text, text.len(), &layers, &exposed, &paths).unwrap();
+        assert_eq!(range, 7..9);
+        assert_eq!(items.iter().map(|item| (item.label.as_str(), item.insert.as_str())).collect::<Vec<_>>(), vec![("Cards", "Cards")]);
+        let text = "layer(\"Cards\", \"transform/o";
+        let (_, items) = complete_expression(text, text.len(), &layers, &exposed, &paths).unwrap();
+        assert!(items.iter().any(|item| item.label == "transform/opacity" && item.insert == "transform/opacity"));
+        let text = "layer(\"Cards\", \"effects/";
+        let (_, items) = complete_expression(text, text.len(), &layers, &exposed, &paths).unwrap();
+        assert!(items.iter().any(|item| item.label == "effects/1/Gaussian Blur/Blurriness"));
+        let text = "exposed(\"Fa";
+        let (_, items) = complete_expression(text, text.len(), &layers, &exposed, &paths).unwrap();
+        assert_eq!(items.iter().map(|item| item.label.as_str()).collect::<Vec<_>>(), vec!["Fade Amount"]);
+        assert!(complete_expression("\"plain", 6, &layers, &exposed, &paths).is_none(), "plain strings offer no completion");
+    }
+
+    #[test]
     fn expressions_evaluate_arithmetic_time_value_functions_and_render() {
         use effectcraft_keyframe::Value as KV;
         assert!(validate_expression("value * 2 + time", 1.5, 0.0, &KV::Scalar(10.0)).is_ok());
@@ -3195,23 +3226,40 @@ mod tests {
         let props = properties(&doc, solid).unwrap();
         let opacity = props.iter().find(|p| p["path"] == "transform/opacity").unwrap();
         assert_eq!(opacity["expression"], json!("value + time * 100"));
-        let opacity_uid = opacity["uid"].as_u64().unwrap();
         let evaluated = render_rgba8(&doc, Tick::from_seconds_f64(0.5), 1.0, None).unwrap();
         assert_eq!(evaluated.2, expected.2, "the expression result renders like the same static value");
         // Layer, exposed control and composition references resolve in the property context.
         let other = add_layer(&mut doc, "solid", &json!({"color": [0.0, 1.0, 0.0, 1.0], "size": 0.25})).unwrap()["id"].as_u64().unwrap();
         let other_name = layers(&doc).unwrap().into_iter().find(|l| l["id"] == json!(other)).unwrap()["name"].as_str().unwrap().to_string();
+        let solid_name = layers(&doc).unwrap().into_iter().find(|l| l["id"] == json!(solid)).unwrap()["name"].as_str().unwrap().to_string();
+        let other_uid = properties(&doc, other).unwrap().into_iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap();
         set_property(&mut doc, solid, &json!({"path": "transform/opacity", "value": 20.0})).unwrap();
         set_property(&mut doc, other, &json!({"path": "transform/opacity", "value": 30.0})).unwrap();
-        add_exposed_control(&mut doc, &json!({"layer": solid, "uid": opacity_uid, "name": "Base Fade"})).unwrap();
+        set_property(&mut doc, other, &json!({"path": "transform/opacity", "expression": "value * 2"})).unwrap();
+        add_exposed_control(&mut doc, &json!({"layer": other, "uid": other_uid, "name": "Base Fade"})).unwrap();
         let formula = format!("exposed(\"Base Fade\") + layer(\"{other_name}\", \"transform/opacity\") * 0 + compWidth * 0");
         set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": formula})).unwrap();
         let props = properties(&doc, solid).unwrap();
         assert_eq!(props.iter().find(|p| p["path"] == "transform/opacity").unwrap()["expression"], json!(formula));
         let with_refs = render_rgba8(&doc, Tick::from_seconds_f64(0.5), 1.0, None).unwrap();
         set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": null})).unwrap();
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "value": 60.0})).unwrap();
+        assert_eq!(
+            with_refs.2,
+            render_rgba8(&doc, Tick::from_seconds_f64(0.5), 1.0, None).unwrap().2,
+            "referenced layer and exposed expressions evaluate recursively"
+        );
         set_property(&mut doc, solid, &json!({"path": "transform/opacity", "value": 20.0})).unwrap();
-        assert_eq!(with_refs.2, render_rgba8(&doc, Tick::from_seconds_f64(0.5), 1.0, None).unwrap().2);
+        assert!(
+            set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": "layer(\"thisLayer\", \"transform/opacity\")"})).is_err(),
+            "a property cannot reference itself"
+        );
+        set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": format!("layer(\"{other_name}\", \"transform/opacity\")")})).unwrap();
+        assert!(
+            set_property(&mut doc, other, &json!({"path": "transform/opacity", "expression": format!("layer(\"{solid_name}\", \"transform/opacity\")")}))
+                .is_err(),
+            "a reference cycle through an existing expression is refused"
+        );
         set_property(&mut doc, solid, &json!({"path": "transform/opacity", "expression": null})).unwrap();
         assert!(properties(&doc, solid).unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["expression"].is_null());
     }

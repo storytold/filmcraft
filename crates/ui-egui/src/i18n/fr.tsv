@@ -4132,3 +4132,6 @@
 	{n} keyframe(s) pasted	{n} image(s) clé collée(s)
 	Delete keys	Supprimer les images clés
 	{n} keyframe(s) deleted	{n} image(s) clé supprimée(s)
+	Oscillate	Oscillation
+	Time ramp	Rampe temporelle
+	Hue cycle	Cycle de teinte
