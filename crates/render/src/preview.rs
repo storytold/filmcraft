@@ -31,6 +31,9 @@
 //!   fast path and pays 10 ms (1080p) for linear conversion, transform and compositing;
 //! * **effects**: per enabled standard effect, a measured tier cost at 1080p (6 / 20 / 50 ms, see
 //!   [`effect_cost_ms`]), scaled by sequence pixels / 1080p pixels;
+//! * **Frame Blending and Optical Flow**, where the clip's frames do not fall one on each of the sequence's: the CPU
+//!   layer path, the decode twice, [`IN_BETWEEN_MS`] plus [`IN_BETWEEN_MP_MS`] a megapixel of the picture made, and
+//!   for Optical Flow [`FLOW_MS`] plus [`FLOW_WORK_MS`] a megapixel it looks for the movement on;
 //! * **transitions**: dissolves/dips 1 ms (GPU), any other transition renders both sides on the
 //!   CPU: 12 ms plus the CPU path of both layers;
 //! * **adjustment layers**: whole-frame CPU render (10 ms) plus their effects.
@@ -41,7 +44,7 @@
 //! size and rate match the sequence. Green (a valid preview exists) is decided by the preview
 //! store, which knows which hashes have files.
 
-use filmcraft_project::{ClipId, ItemId, ItemKind, Project, Sequence, TrackItem, TrackKind, Transition};
+use filmcraft_project::{ClipId, ItemId, ItemKind, Project, Sequence, TimeInterpolation, TrackItem, TrackKind, Transition};
 use filmcraft_time::{FrameRate, Tick};
 use serde::Serialize;
 
@@ -436,7 +439,8 @@ pub fn effect_cost_ms(id: &str) -> f64 {
 /// Source references [`decode_cost_ms`] follows before giving up (nested sequences stop at 8).
 const MAX_COST_DEPTH: u32 = 64;
 
-fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
+/// `pace` is the seconds of `id` that pass for each frame shown, which a nested sequence hands on to its clips.
+fn decode_cost_ms(project: &Project, id: ItemId, depth: u32, pace: f64) -> f64 {
     // every source kind, not only sequences: subclip parents can form a cycle in a damaged project
     if depth > MAX_COST_DEPTH {
         return 0.0;
@@ -463,7 +467,7 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
             };
             base * px
         }
-        ItemKind::Subclip { parent, .. } => decode_cost_ms(project, *parent, depth + 1),
+        ItemKind::Subclip { parent, .. } => decode_cost_ms(project, *parent, depth + 1, pace),
         ItemKind::AdjustmentLayer { .. } => 0.0,
         ItemKind::Script(_) => 0.0,
         // vector layers are drawn on the CPU (cached while static)
@@ -478,7 +482,12 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
                 .iter()
                 .filter(|t| t.enabled)
                 .flat_map(|t| t.items.iter())
-                .map(|it| decode_cost_ms(project, it.item, depth + 1) + item_fx_cost(it, 1.0))
+                .filter(|it| it.enabled)
+                .map(|it| {
+                    let inner = pace * it.speed.abs();
+                    let decode = decode_cost_ms(project, it.item, depth + 1, inner);
+                    decode + in_between_cost(project, s, it, inner).map_or(0.0, |mix| decode + mix) + item_fx_cost(it, 1.0)
+                })
                 .fold(0.0, f64::max);
             10.0 + id_cost
         }
@@ -496,13 +505,65 @@ fn cpu_layer(project: &Project, it: &TrackItem) -> bool {
     fx || blend || nested
 }
 
-fn layer_cost(project: &Project, it: &TrackItem, px: f64, force_cpu: bool) -> f64 {
+/// What it costs to make an in-between frame on the processor (both source frames converted, mixed, and the result
+/// placed), in ms: a fixed part and a part per megapixel of the picture made. Set by playing one 30 fps clip in a
+/// 1080p25 sequence on an M5 Pro: Frame Blending dropped frames at full resolution from 720p up, much the same at
+/// every size, though not in every run.
+const IN_BETWEEN_MS: f64 = 40.0;
+const IN_BETWEEN_MP_MS: f64 = 12.0;
+/// What Optical Flow adds to that, in ms: a fixed part and a part per megapixel of the reduced copy it finds the
+/// movement on ([`crate::flow::WORK_W`]). From `interpolation_times` on the same machine.
+const FLOW_MS: f64 = 35.0;
+const FLOW_WORK_MS: f64 = 130.0;
+
+/// What making the in-between frames of `it` adds to the decode of one frame and the CPU layer path, in ms. `None`
+/// for a clip that shows whole frames: Frame Sampling, a held frame, a still, a nested sequence, 100 % at its
+/// sequence's rate, or a whole number of clip frames for each frame shown when it plays forward. `pace` is the seconds
+/// of the clip's source that pass for each frame shown. Decided once a segment, from the rates and the speed; a file with uneven
+/// picture times counts by its stated rate.
+fn in_between_cost(project: &Project, seq: &Sequence, it: &TrackItem, pace: f64) -> Option<f64> {
+    if it.time_interpolation == TimeInterpolation::FrameSampling || it.frame_hold.is_some() {
+        return None;
+    }
+    let (_, media, _) = project.resolve_media(it.item)?;
+    // as `interpolation_blend` has it: 100 % at the rate of the clip's own sequence mixes nothing
+    let exempt = (it.speed.abs() - 1.0).abs() < 1e-9 && media.frame_rate().frame_duration() == seq.settings.frame_rate.frame_duration();
+    // source frames passed for each frame shown
+    let step = media.frame_rate().as_f64() * pace;
+    let whole = step.round() >= 1.0 && (step - step.round()).abs() < 1e-9;
+    // a reversed clip is read a tick before each frame, so it mixes even on whole steps
+    if media.info.kind == filmcraft_media::MediaKind::Still || exempt || (whole && !it.reverse) || !step.is_finite() {
+        return None;
+    }
+    // the size the two frames are converted and mixed at: the source's, halved while it stays at least as large as
+    // the clip is drawn (`media_frame`), as it is at its start
+    let (w, h) = crate::source_size(project, it.item)?;
+    let m = crate::motion_matrix(seq, it, (w, h), crate::source_par(project, it.item), it.effect_time_at(it.start));
+    let drawn = m.a.hypot(m.b).max(m.c.hypot(m.d)).clamp(1.0 / 64.0, 1.0) as f32;
+    let n = crate::decimation(w as f32, w as f32 * drawn);
+    let (w, h) = ((w as usize / n).max(1), (h as usize / n).max(1));
+    let made = (w * h) as f64 / 1e6;
+    // on whole steps the weight is all but one, and no movement is looked for
+    let flow = if it.time_interpolation == TimeInterpolation::OpticalFlow && !whole {
+        let by = w.div_ceil(crate::flow::WORK_W).max(1);
+        FLOW_MS + FLOW_WORK_MS * (w.div_ceil(by) * h.div_ceil(by)) as f64 / 1e6
+    } else {
+        0.0
+    };
+    Some(IN_BETWEEN_MS + IN_BETWEEN_MP_MS * made + flow)
+}
+
+fn layer_cost(project: &Project, seq: &Sequence, it: &TrackItem, px: f64, force_cpu: bool) -> f64 {
     if project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. })) {
         return 10.0 * px + item_fx_cost(it, px);
     }
-    let decode = decode_cost_ms(project, it.item, 0);
-    let path = if force_cpu || cpu_layer(project, it) { 10.0 * px } else { 0.5 };
-    decode + path + item_fx_cost(it, px)
+    let pace = it.speed.abs() / seq.settings.frame_rate.as_f64();
+    let decode = decode_cost_ms(project, it.item, 0, pace);
+    let mix = in_between_cost(project, seq, it, pace);
+    let path = if force_cpu || mix.is_some() || cpu_layer(project, it) { 10.0 * px } else { 0.5 };
+    // an in-between frame needs a second source frame
+    let second = mix.map_or(0.0, |mix| decode + mix);
+    decode + second + path + item_fx_cost(it, px)
 }
 
 fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {
@@ -510,10 +571,10 @@ fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {
     let mut total = 0.0;
     for l in layers {
         total += match l {
-            Layer::Item(_, it) => layer_cost(project, it, px, false),
+            Layer::Item(_, it) => layer_cost(project, seq, it, px, false),
             Layer::Transition(_, x, a, b) => {
                 let simple = matches!(x.effect.effect.as_str(), "cross_dissolve" | "dip_to_black" | "dip_to_white" | "non_additive_dissolve");
-                let sides: f64 = [a, b].iter().filter_map(|s| s.map(|it| layer_cost(project, it, px, !simple))).sum();
+                let sides: f64 = [a, b].iter().filter_map(|s| s.map(|it| layer_cost(project, seq, it, px, !simple))).sum();
                 sides + if simple { 1.0 } else { 12.0 * px }
             }
         };
