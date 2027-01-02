@@ -20,8 +20,17 @@ pub trait VideoDecoder: Send {
     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>>;
     /// Drain pictures held for reordering (end of stream / before a seek).
     fn flush(&mut self) -> Vec<DecodedFrame>;
-    /// Forget all state (called after seeking to a sync sample).
+    /// Forget all state (called after seeking to a sync sample). Parameter sets accepted
+    /// in band are forgotten too: decoding after the seek starts from the configured sets,
+    /// exactly like a fresh decoder, so a hybrid tracker can drop its adopted sets at the
+    /// same moment.
     fn reset(&mut self);
+    /// Whether `flush` also drops the parameter sets accepted in band (the next decode
+    /// prepends the configured sets again, as NVDEC and Media Foundation sessions do), so
+    /// a hybrid tracker must drop its adopted sets at a flush too.
+    fn flush_reloads_headers(&self) -> bool {
+        false
+    }
     fn name(&self) -> &str;
     /// Every picture is coded independently (no reordering, no references), so frames can be
     /// decoded in any order and in parallel by separate decoder instances.
