@@ -72,6 +72,49 @@ fn effects_list_reports_folders_and_badges() {
 }
 
 #[test]
+fn directional_blur_starts_visible_only_on_new_current_effects() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let apply = |s: &mut Session, effect: &str| {
+        let r = s.execute("effects.apply", json!({"clips": [clip], "effect": effect})).unwrap();
+        r["applied"][0]["index"].as_u64().unwrap() as usize
+    };
+    let value = |s: &Session, index: usize, id: &str| {
+        let item = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+        item.effects[index].f64_at(id, item.source_in)
+    };
+
+    let legacy = apply(&mut s, "directional_blur_legacy");
+    assert_eq!(value(&s, legacy, "length"), 0.0);
+    let old = apply(&mut s, "directional_blur");
+    assert_eq!(value(&s, old, "length"), 35.0);
+    for length in [0.0, 12.0] {
+        s.execute("effects.setParam", json!({"clip": clip, "effect": old, "param": "length", "value": length})).unwrap();
+        let before = s.project.to_json();
+        let fresh = apply(&mut s, "Directional Blur");
+        assert_eq!(value(&s, fresh, "direction"), 0.0);
+        assert_eq!(value(&s, fresh, "length"), 35.0);
+        assert_eq!(value(&s, old, "length"), length);
+
+        let back = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap().project;
+        let saved = back.sequence(s.state.active_sequence.unwrap()).unwrap().find_item(ClipId(clip)).unwrap().1;
+        assert_eq!(saved.effects[old].f64_at("length", saved.source_in), length);
+        assert_eq!(saved.effects[fresh].f64_at("length", saved.source_in), 35.0);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.to_json(), before);
+    }
+    s.execute("effects.resetParam", json!({"clip": clip, "effect": old, "param": "length"})).unwrap();
+    assert_eq!(value(&s, old, "length"), 0.0);
+
+    // Reapplying a saved zero is different from adding a new effect from the Effects panel.
+    s.execute("presets.save", json!({"clip": clip, "effects": [old], "name": "No blur"})).unwrap();
+    let target = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("presets.apply", json!({"clips": [target.0], "preset": "No blur"})).unwrap();
+    let item = s.active_sequence().unwrap().find_item(target).unwrap().1;
+    assert_eq!(item.effect("directional_blur").unwrap().f64_at("length", item.source_in), 0.0);
+}
+
+#[test]
 fn every_video_effect_applies_by_id_and_name_and_renders() {
     let mut s = demo();
     let clip = first_v1_clip(&s);

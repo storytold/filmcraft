@@ -150,6 +150,8 @@ EffectInstance
 - **Effect definitions are data.** `project::effect::effect_defs()` lists every video effect,
   audio effect and transition with its parameter schema. The Effects panel tree, the Effect
   Controls rows and the parameter docs agents see are all generated from it.
+  For a new Directional Blur clip effect, `effects.apply` sets Blur Length to 35 at 0°.
+  The catalog, Reset and Legacy keep zero length. Saved projects and presets keep their values.
 - **Project files** (`.fcproj`) are the project serialised as JSON. Saves are atomic: write a
   temporary sibling file, then rename it over the target.
 
