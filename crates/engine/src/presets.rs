@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{ClipId, EffectInstance, Keyframe, Mask, MaskPath, Param, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Keyframe, Mask, MaskPath, Param, ParamValue, Project, TrackItem, TrackKind};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -77,6 +77,10 @@ pub struct EffectPreset {
     /// Frame size (clip pixels) of the clip the preset was saved from.
     #[serde(default = "hd")]
     pub source_size: (u32, u32),
+    /// Frame size of the sequence the preset was saved in, where Motion's Position is a place. None in a file that does
+    /// not say it: the position then scales with the clip's picture, as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_size: Option<(u32, u32)>,
     pub effects: Vec<EffectInstance>,
     /// Built-in (not saved, cannot be deleted).
     #[serde(skip)]
@@ -98,7 +102,7 @@ struct PresetFile {
 /// One preset file loaded by the native library scan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct LibraryFile {
-    /// Modification time (nanoseconds since the epoch) and length: cheap change detection.
+    /// Modification time (nanoseconds since the epoch), length and [`READ_AS`]: cheap change detection.
     stamp: String,
     /// The (unique) preset names this file contributed, so a changed or removed file can be
     /// replaced without touching presets the user saved or imported by hand.
@@ -191,7 +195,7 @@ impl PresetLibrary {
         // Only rewrite the (possibly multi-megabyte) user file when the library actually
         // contributed or removed presets; a plain start-up must not touch it.
         if (report.imported > 0 || report.removed > 0)
-            && let Err(e) = self.persist()
+            && let Err(e) = self.persist_scan()
         {
             log::warn!("{e}");
         }
@@ -211,7 +215,7 @@ impl PresetLibrary {
         let report = self.scan_library();
         let mut errors = report.errors.clone();
         if (report.imported > 0 || report.removed > 0)
-            && let Err(e) = self.persist()
+            && let Err(e) = self.persist_scan()
         {
             errors.push(e);
         }
@@ -221,6 +225,11 @@ impl PresetLibrary {
             errors.push(e);
         }
         ScanReport { errors, ..report }
+    }
+
+    /// [`Self::persist`] for the presets a scan has read. If it fails, the next scan reads their files again.
+    fn persist_scan(&mut self) -> std::result::Result<(), String> {
+        self.persist().inspect_err(|_| self.library.values_mut().for_each(|f| f.stamp.clear()))
     }
 
     fn persist(&self) -> std::result::Result<(), String> {
@@ -460,12 +469,16 @@ fn unique_preset_name(existing: &[EffectPreset], base: &str) -> String {
     format!("{base} ({})", existing.len() + 2)
 }
 
+/// Goes up when the same file gives another preset than before: the next scan then reads the files it knows once more.
+/// 2: [`EffectPreset::frame_size`].
+const READ_AS: u32 = 2;
+
 /// Compute a fingerprint based on file modification timestamp and size.
 fn file_stamp(path: &Path) -> Option<String> {
     let md = std::fs::metadata(path).ok()?;
     let len = md.len();
     let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-    Some(format!("{mtime}-{len}"))
+    Some(format!("{mtime}-{len}-{READ_AS}"))
 }
 
 /// Recursively discover preset files within a directory, collecting unreadable folders.
@@ -619,6 +632,7 @@ fn preset(name: &str, description: &str, keyframes: KeyframeMode, secs: f64, eff
         keyframes,
         source_duration: Tick((secs * TICKS_PER_SECOND as f64) as i64),
         source_size: hd(),
+        frame_size: Some(hd()),
         effects,
         builtin: true,
     }
@@ -709,6 +723,7 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
         keyframes: mode.unwrap_or_default(),
         source_duration: media_len(it),
         source_size: size,
+        frame_size: None,
         effects,
         builtin: false,
     }
@@ -740,61 +755,91 @@ fn scale_value(v: &mut ParamValue, sx: f64, sy: f64) {
     }
 }
 
-/// The preset's effects prepared for `target` (keyframes re-timed, geometry scaled).
-pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Vec<EffectInstance> {
-    let sx = size.0 as f64 / p.source_size.0.max(1) as f64;
-    let sy = size.1 as f64 / p.source_size.1.max(1) as f64;
-    let geometric = (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9;
+/// Scale the points and paths of `prm`, its keyframes' too, from an area of size `from` to one of size `to`.
+fn scale_param(prm: &mut Param, from: (u32, u32), to: (u32, u32)) {
+    let sx = to.0 as f64 / from.0.max(1) as f64;
+    let sy = to.1 as f64 / from.1.max(1) as f64;
+    scale_value(&mut prm.value, sx, sy);
+    for k in &mut prm.keyframes {
+        scale_value(&mut k.value, sx, sy);
+    }
+}
+
+/// Scale what `e` measures in the pixels of its clip's picture from a picture of size `from` to one of size `to`, so it
+/// keeps its place there: the points `of_picture` takes by id, and the masks.
+fn scale_geometry(e: &mut EffectInstance, from: (u32, u32), to: (u32, u32), of_picture: impl Fn(&str) -> bool) {
+    let sx = to.0 as f64 / from.0.max(1) as f64;
+    let sy = to.1 as f64 / from.1.max(1) as f64;
+    if (sx - 1.0).abs() <= 1e-9 && (sy - 1.0).abs() <= 1e-9 {
+        return;
+    }
+    let scale = |prm: &mut Param| scale_param(prm, from, to);
+    // Point params scale only when they are positions (the def kind says so)
+    for q in e.def().into_iter().flat_map(|d| &d.params).filter(|q| matches!(q.kind, filmcraft_project::ParamKind::Point) && of_picture(q.id)) {
+        e.params.get_mut(q.id).into_iter().for_each(scale);
+    }
+    for m in &mut e.masks {
+        scale(&mut m.path);
+        // feather / expansion are lengths: scale by the mean factor
+        let s = (sx * sy).sqrt();
+        for prm in [&mut m.feather, &mut m.expansion] {
+            prm.map_values(|v| match v {
+                ParamValue::Float(v) => ParamValue::Float(v * s),
+                other => other,
+            });
+        }
+    }
+}
+
+/// The sizes in which the effects of a clip measure: its own picture's and that of the picture its effects work on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Picture {
+    own: Option<(u32, u32)>,
+    worked_on: Option<(u32, u32)>,
+}
+
+impl Picture {
+    /// Of a clip of `item` in a sequence with the frame size `frame`.
+    pub(crate) fn of(project: &Project, item: ItemId, frame: (u32, u32)) -> Self {
+        let own = project.source_size(item);
+        // an adjustment layer's effects work on the sequence's picture; only its Motion places the layer itself
+        let layer = project.item(item).is_some_and(|i| matches!(i.kind, ItemKind::AdjustmentLayer { .. }));
+        Self { own, worked_on: if layer { Some(frame) } else { own } }
+    }
+}
+
+/// Fit an effect that was made on a clip with the picture `from` to one with the picture `to`: Motion's Anchor Point, the
+/// points of a standard effect and the masks keep their spot in the picture. Motion's Position is a place in the
+/// sequence, and a graphic's layers are laid out in its own frame.
+pub(crate) fn fit_to_picture(e: &mut EffectInstance, from: Picture, to: Picture) {
+    if filmcraft_project::graphic::is_layer(e) {
+        return;
+    }
+    let size = |p: Picture| if e.effect == "motion" { p.own } else { p.worked_on };
+    if let Some((from, to)) = size(from).zip(size(to)) {
+        let intrinsic = e.def().is_some_and(|d| d.intrinsic);
+        scale_geometry(e, from, to, |id| !intrinsic || id == "anchor");
+    }
+}
+
+/// The preset's effects prepared for `target` (keyframes re-timed, geometry scaled), whose picture has the size `size`, in
+/// a sequence with the frame size `frame`.
+pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32), frame: (u32, u32)) -> Vec<EffectInstance> {
     let mut out = p.effects.clone();
     for e in &mut out {
         // an analysis belongs to the clip it was taken from (a preset file may carry one)
         crate::stabilizer::clear_analysis(e);
-        // Point params scale only when they are positions (the def kind says so)
-        let point_ids: Vec<String> = e
-            .def()
-            .map(|d| d.params.iter().filter(|q| matches!(q.kind, filmcraft_project::ParamKind::Point)).map(|q| q.id.to_string()).collect())
-            .unwrap_or_default();
-        for (id, prm) in e.params.iter_mut() {
+        for prm in params_mut(e) {
             for k in &mut prm.keyframes {
                 k.time = retime(k.time, p.keyframes, p.source_duration, target);
             }
             prm.keyframes.sort_by_key(|k| k.time);
             prm.keyframes.dedup_by_key(|k| k.time);
-            if geometric && point_ids.contains(id) {
-                scale_value(&mut prm.value, sx, sy);
-                for k in &mut prm.keyframes {
-                    scale_value(&mut k.value, sx, sy);
-                }
-            }
         }
-        for m in &mut e.masks {
-            for prm in m.params_mut() {
-                for k in &mut prm.keyframes {
-                    k.time = retime(k.time, p.keyframes, p.source_duration, target);
-                }
-                prm.keyframes.sort_by_key(|k| k.time);
-                prm.keyframes.dedup_by_key(|k| k.time);
-                if geometric {
-                    scale_value(&mut prm.value, sx, sy);
-                    for k in &mut prm.keyframes {
-                        scale_value(&mut k.value, sx, sy);
-                    }
-                }
-            }
-            if geometric {
-                // feather / expansion are lengths: scale by the mean factor
-                let s = (sx * sy).sqrt();
-                for prm in [&mut m.feather, &mut m.expansion] {
-                    if let ParamValue::Float(v) = &mut prm.value {
-                        *v *= s;
-                    }
-                    for k in &mut prm.keyframes {
-                        if let ParamValue::Float(v) = &mut k.value {
-                            *v *= s;
-                        }
-                    }
-                }
-            }
+        let placed_in = p.frame_size.filter(|_| e.effect == "motion");
+        scale_geometry(e, p.source_size, size, |id| placed_in.is_none() || id != "position");
+        if let Some((from, position)) = placed_in.zip(e.params.get_mut("position")) {
+            scale_param(position, from, frame);
         }
     }
     out
@@ -944,7 +989,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mt = it.source_time_at(s.playhead().clamp(it.start, it.end() - Tick(1)));
     let size = clip_size(s, it);
-    let preset = capture(it, &idx, &name, str_p(p, "description").unwrap_or(""), mode, mt, size);
+    let frame_size = Some((seq.settings.width, seq.settings.height));
+    let preset = EffectPreset { frame_size, ..capture(it, &idx, &name, str_p(p, "description").unwrap_or(""), mode, mt, size) };
     let out = preset_json(&preset);
     if s.presets.is_library_preset(&name) {
         return Err(bad("presets.save", format!("`{name}` is part of the preset library and cannot be overwritten")));
@@ -983,7 +1029,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
                 let size = sizes.iter().find(|(c, _)| *c == it.id).map(|x| x.1).unwrap_or(hd());
-                let mut fx: Vec<_> = instantiate(&preset, it, size)
+                let mut fx: Vec<_> = instantiate(&preset, it, size, frame)
                     .into_iter()
                     .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
                     .collect();
@@ -1047,7 +1093,7 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     // the type clicked and let the rest be added like `presets.apply`
     // An imported preset can carry effects of the other kind (audio on a video clip): drop them
     // exactly as `presets.apply` does, so they are neither stored nor counted as extras.
-    let mut effects: Vec<_> = instantiate(&preset, &target, size)
+    let mut effects: Vec<_> = instantiate(&preset, &target, size, frame)
         .into_iter()
         .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
         .collect();
