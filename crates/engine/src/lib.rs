@@ -1200,8 +1200,9 @@ impl Session {
             source_monitor::track_history(self);
         }
         // source graphics: an edited instance updates the shared layers and the other instances;
-        // the clip the command names identifies that instance
-        if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
+        // the clip the command names identifies that instance. Apply Style shares its edits itself.
+        let shares_edit = (id.starts_with("graphics.") && id != graphic_templates::APPLY_STYLE) || id == "presets.applyEffect";
+        if r.is_ok() && journal && shares_edit && !self.project.source_graphics.is_empty() {
             let edited = commands::clip_p(&params, "clip");
             graphic_templates::sync_source_graphics(self, edited);
         }
