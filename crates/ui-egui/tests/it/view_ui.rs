@@ -166,6 +166,30 @@ fn the_monitors_zoom_bar_stands_clear_of_the_ruler() {
     }
 }
 
+/// The bars under the monitors come to rest: a window where nothing happens stops drawing.
+#[test]
+fn fitted_monitor_bars_do_not_keep_the_window_drawing() {
+    // Steps as short as a screen's and animations on, as in the app: the harness turns them off.
+    let (harness, tx) = launch(demo_session(), builder().with_step_dt(1.0 / 60.0));
+    harness.ctx.all_styles_mut(|style| style.animation_time = 1.0 / 12.0);
+    let mut d = start(Driver { harness, tx });
+    let item = first_media_item(&d.exec("project.inspect", json!({}))).expect("a movie in the demo project");
+    d.exec("source.open", json!({"item": item}));
+    d.frames(120);
+    assert!(d.program()["time_zoom"].is_null(), "the bar is fitted");
+    // Background work can still wake the window now and then, so ask for three resting frames in a row.
+    let mut resting = 0;
+    for _ in 0..200 {
+        d.frames(1);
+        let next = d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        resting = if next >= std::time::Duration::from_secs(1) { resting + 1 } else { 0 };
+        if resting == 3 {
+            break;
+        }
+    }
+    assert_eq!(resting, 3, "the window kept drawing");
+}
+
 #[test]
 fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let mut d = Driver::demo();

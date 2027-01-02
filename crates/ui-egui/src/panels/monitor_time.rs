@@ -8,6 +8,8 @@ use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::Menu;
+use craft::ui::runtime::env::Env;
+use craft::ui::style::{ScrollBarKind, StyleCx};
 use filmcraft_engine::{
     clip_ops::source_view,
     source_monitor::{RangeEdge, adjust_range},
@@ -234,8 +236,10 @@ fn time_view(app: &FilmcraftApp, ui: &egui::Ui, which: Which, ctx: &StripCtx, wi
     if zoom.is_none() {
         // The strip's own fit (`TimelineView::fit_origin`), so the view it is handed is the one it keeps: an empty
         // sequence's zero span would otherwise ask for a zoom the strip corrects, and writes back, every pass.
-        let tokens = &craft::ui::runtime::env::Env::of(ui).tokens;
-        return (TimelineView::origin_fit(tokens, ctx.origin, ctx.end, width), true);
+        // The same holds for the gutter a fit leaves at its end, as wide as the docked bar is thick.
+        let env = Env::of(ui);
+        let gutter = StyleCx::of_env(ui.ctx(), &env).scroll_bar_of(ScrollBarKind::Docked).thickness;
+        return (TimelineView::origin_fit(&env.tokens, ctx.origin, ctx.end, (width - gutter).max(0.0)), true);
     }
     let [a, b] = zoom.filter(|[a, b]| a.is_finite() && b.is_finite() && a < b).map(|[a, b]| [a.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]).unwrap_or([0.0, 1.0]);
     let span = (ctx.end - ctx.origin).seconds().max(0.000_001);
