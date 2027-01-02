@@ -256,37 +256,37 @@ pub fn composite_at(dst: &mut Image, src: &Image, x0: usize, y0: usize, opacity:
     let dw = dst.w;
     dst.px.par_chunks_mut(dw * 4).skip(y0).take(ch).zip(src.px.par_chunks(src.w * 4)).enumerate().for_each(|(ry, (d, s))| {
         let y = y0 + ry;
-        for rx in 0..cw {
-            let x = x0 + rx;
-            let (i, j) = (x * 4, rx * 4);
-            let mut sp = [s[j] * opacity, s[j + 1] * opacity, s[j + 2] * opacity, s[j + 3] * opacity];
+        // Zip whole pixels so either row end clips the overlap, with no per-channel bounds checks.
+        let dst = d.as_chunks_mut::<4>().0.iter_mut().skip(x0);
+        for (rx, (d, s)) in dst.zip(s.as_chunks::<4>().0).enumerate() {
+            let mut sp = s.map(|channel| channel * opacity);
             let sa = sp[3];
             if sa <= 0.0 {
                 continue;
             }
             if mode == Blend::Dissolve {
-                if hash2(x, y) >= sa {
+                if hash2(x0 + rx, y) >= sa {
                     continue;
                 }
                 sp = [sp[0] / sa, sp[1] / sa, sp[2] / sa, 1.0];
             }
-            let da = d[i + 3];
+            let da = d[3];
             if mode == Blend::Normal || mode == Blend::Dissolve || da <= 0.0 {
                 let k = 1.0 - sp[3];
                 for c in 0..4 {
-                    d[i + c] = sp[c] + d[i + c] * k;
+                    d[c] = sp[c] + d[c] * k;
                 }
                 continue;
             }
             let sa = sp[3];
             let cs = [linear_to_srgb(sp[0] / sa), linear_to_srgb(sp[1] / sa), linear_to_srgb(sp[2] / sa)];
-            let cb = [linear_to_srgb(d[i] / da), linear_to_srgb(d[i + 1] / da), linear_to_srgb(d[i + 2] / da)];
+            let cb = [linear_to_srgb(d[0] / da), linear_to_srgb(d[1] / da), linear_to_srgb(d[2] / da)];
             let bl = blend_rgb(mode, cb, cs);
             for c in 0..3 {
                 let mixed = srgb_to_linear(bl[c].clamp(0.0, 1.0));
-                d[i + c] = sp[c] * (1.0 - da) + d[i + c] * (1.0 - sa) + sa * da * mixed;
+                d[c] = sp[c] * (1.0 - da) + d[c] * (1.0 - sa) + sa * da * mixed;
             }
-            d[i + 3] = sa + da - sa * da;
+            d[3] = sa + da - sa * da;
         }
     });
 }
