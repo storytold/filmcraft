@@ -682,6 +682,44 @@ fn a_reversed_clip_shows_exactly_its_source_range() {
     // every timeline frame stays inside the clip's source range, each source frame shown once
     let all: Vec<i64> = (0..20).flat_map(|f| shown(&p, f, false)).collect();
     assert_eq!(all, (10..=29).rev().collect::<Vec<_>>());
+
+    // a transition over the clip's end plays on into the media before it: 9, 8, 7, 6, 5. It used
+    // to show 10 once more and then run a frame late
+    let next = p.make_track_item(item, TrackKind::Video, r.tick_of(20), TimeRange::new(r.tick_of(50), r.tick_of(20)), r).unwrap();
+    let transition = filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(900),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: r.tick_of(15),
+        duration: r.tick_of(10),
+        from: Some(id),
+        to: Some(next.id),
+        align: Default::default(),
+        reverse: false,
+    };
+    let track = &mut p.sequence_mut(seq).unwrap().video_tracks[0];
+    track.items.push(next);
+    track.transitions.push(transition);
+    for f in 15..25 {
+        for planned in [false, true] {
+            let mut both = shown(&p, f, planned);
+            both.sort_unstable();
+            assert_eq!(both, [29 - f, 30 + f], "in the transition, timeline frame {f}, planned {planned}");
+        }
+    }
+
+    // a hold keeps the frame that was on screen: 22 at timeline frame 7. Insert Frame Hold Segment
+    // starts the held piece's source at the hold
+    p.sequence_mut(seq).unwrap().video_tracks[0].transitions.clear();
+    for segment in [false, true] {
+        let (_, held) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+        held.frame_hold = Some(held.moving_source_time_at(r.tick_of(7)));
+        if segment {
+            held.source_in = held.frame_hold.unwrap();
+        }
+        for planned in [false, true] {
+            assert_eq!(shown(&p, 12, planned), [22], "held, segment {segment}, planned {planned}");
+        }
+    }
 }
 
 #[test]

@@ -727,10 +727,13 @@ fn media_frame(item: &TrackItem, t: Tick, sources: &dyn SourceProvider, want: f3
 /// start of the `media_rate` frame that contains it, every reader shows that frame.
 pub(crate) fn video_source_time(item: &TrackItem, t: Tick, media_rate: filmcraft_time::FrameRate) -> Tick {
     let ft = item.source_time_at(t);
-    if !item.reverse || item.frame_hold.is_some() || media_rate.frame_duration().0 <= 0 {
+    if !item.reverse || media_rate.frame_duration().0 <= 0 {
         return ft;
     }
-    media_rate.tick_of(media_rate.frame_at(ft)).clamp(item.source_in.min(ft), ft)
+    let start = media_rate.tick_of(media_rate.frame_at(ft)).min(ft);
+    // past the clip's end, in a transition, it plays media from before its source range, and a
+    // held frame can be the one just before its source In
+    if ft < item.source_in || item.frame_hold.is_some() { start } else { start.max(item.source_in) }
 }
 
 /// A decoded media frame with the source it came from and its decode index.
