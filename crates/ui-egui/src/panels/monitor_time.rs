@@ -65,8 +65,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .collect();
     let prefix = monitor_view::prefix(which);
     let width = ui.available_width().max(1.0);
-    let (mut time_view, mut fitted) = time_view(app, ui, which, ctx, width);
-    let mut playhead = ctx.time;
+    let (given, mut fitted) = time_view(app, ui, which, ctx, width);
     let follow = match app.session.prefs.timeline.auto_scroll.as_str() {
         "noScroll" => FollowMode::None,
         "smoothScroll" => FollowMode::Center,
@@ -88,7 +87,16 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     });
     let mut marker_output = None;
     let mut ruler_output = None;
-    TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
+    // A fitted strip gets the view it kept, so it writes back only when its fit changes. The view and the playhead are
+    // bound in the monitor's own state: a binding is known by its address in a pass, and a local of this function has the
+    // same one for both monitors, so an edit by one would rerun the pass for the other.
+    let runtime = monitor::runtime_mut(app, which);
+    let playhead = &mut runtime.strip_playhead;
+    *playhead = ctx.time;
+    let slot = &mut runtime.strip_view;
+    let kept = slot.filter(|_| fitted).unwrap_or(given);
+    let bound = slot.insert(kept);
+    TimelineView::new(tl!("Time"), Bind::bound(&mut *bound), ctx.format, ctx.end)
         .strip()
         .bar()
         .fitted(Bind::bound(&mut fitted))
@@ -98,7 +106,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .show(ui, |ui, _| {
             Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 let strip = MarkerStrip::new(tl!("Markers"), &shown).automation_key(prefix);
-                let ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
+                let ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut *playhead))
                     .look(RulerLook::Monitor)
                     .in_out(marks)
                     .in_out_fixed(fixed)
@@ -115,7 +123,8 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                 Stack::new().fill_width().show(ui, |_, _| {});
             });
         });
-    save_view(app, which, ctx, width, time_view, fitted);
+    let (view, playhead) = (*bound, *playhead);
+    save_view(app, which, ctx, width, view, fitted);
     if let Some(output) = ruler_output {
         // The ruler emits press proposals in its update; each pass sees only its own events.
         if !output.playhead.events.is_empty() {

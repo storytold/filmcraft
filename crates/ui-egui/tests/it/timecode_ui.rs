@@ -312,6 +312,8 @@ fn the_display_format_menu_leaves_the_keyboard_as_it_was() {
     // Keep Space in control of playback even when a slow UI pass would reach the end.
     d.harness.state_mut().audio = Some(super::playback_clock_ui::stepped_audio(800));
     d.set_frame(48);
+    // The opened clip left the Source panel focused, whose clip Space would play.
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
     for id in ["timeline.timecode", "program.timecode"] {
         for pick in [true, false] {
             d.ok("ui.click", json!({"id": id, "button": "right"}));
