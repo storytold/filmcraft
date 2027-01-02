@@ -931,6 +931,10 @@ pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource, Media
 /// slipped clock and snapped by [`snap_to_frame_grid`]; a shorter run keeps its times.
 pub(crate) const MIN_SLIP_RUN: usize = 10;
 
+/// From how many units a frame a single unit after the grid is only rounding ([`snap_to_frame_grid`]): about a hundredth
+/// of a frame, with room for 29.97 over 2997 (99.9999 units). iPhone clips have 10 to 25 (a clock of 600).
+const FINE_CLOCK: i128 = 90;
+
 /// Put the video samples of a constant-rate file whose pictures sit just off its frame grid back
 /// on the grid (#1282). Phone footage stamps frames up to a millisecond after where they belong (a
 /// first frame 34.1 ms long at 30 fps), and the frame shown at a time is the last one that starts at
@@ -939,7 +943,9 @@ pub(crate) const MIN_SLIP_RUN: usize = 10;
 /// The grid starts at the first picture and steps by the nominal frame duration. A file is snapped
 /// only when every picture is less than a quarter of a frame from its own grid point and no two land
 /// on the same one: a frame that far off was placed there (variable frame rate), so a file with one
-/// such picture keeps all its times. A picture one unit off a grid point that falls between two
+/// such picture keeps all its times. On a clock of [`FINE_CLOCK`] units a frame or more, one unit late
+/// is too little to be meant, and comes of times rounded twice: the picture goes on the grid (one
+/// unit early does no harm). Else a picture one unit off a grid point that falls between two
 /// units is left where it is: that can't be told from the timescale's rounding. On a grid point that
 /// is a whole unit (30 fps over 600, iPhone video) nothing was rounded, so a unit off there may be
 /// drift: it is snapped when the same offset is held over at least [`MIN_SLIP_RUN`] whole-unit grid
@@ -982,13 +988,14 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     let period = step_den / gcd_i128(step_num, step_den);
     let runs: Vec<(i128, usize)> = whole.chunk_by(|a, b| a.1 == b.1 && b.0 - a.0 == period).flat_map(|c| c.iter().map(move |w| (w.0, c.len()))).collect();
     let held = |n: i128| runs.binary_search_by_key(&n, |r| r.0).ok().and_then(|i| runs.get(i)).is_some_and(|r| r.1 >= MIN_SLIP_RUN);
+    let fine = step_num >= FINE_CLOCK.saturating_mul(step_den);
     let snapped: Option<Vec<(i128, i64)>> = t
         .samples
         .iter()
         .zip(&placed)
         .map(|(s, &(n, at, rounded))| {
-            let off_grid = (i128::from(s.pts) - at).abs();
-            let keep = off_grid == 0 || (off_grid == 1 && (rounded || !held(n)));
+            let late = i128::from(s.pts) - at;
+            let keep = late == 0 || (late.abs() == 1 && !(fine && late > 0) && (rounded || !held(n)));
             Some((n, if keep { s.pts } else { i64::try_from(at).ok()? }))
         })
         .collect();
