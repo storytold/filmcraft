@@ -85,7 +85,7 @@ SUBCOMMANDS
                                 export the active sequence and wait for it to finish: with an
                                 export preset (`export --list-presets`; built-in or the user's), or
                                 a format (h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
-                                from the extension); --range entire|inOut|workArea, or a custom
+                                from the extension unless --settings names one); --range entire|inOut|workArea, or a custom
                                 range in seconds; --settings is ExportSettings JSON merged over the
                                 preset; --scale renders at a fraction of the frame size (0.5 =
                                 half); --quality 0-100 for the formats that take one; --no-audio
@@ -281,6 +281,16 @@ fn format_for(path: &str) -> Option<&'static str> {
         "mp3" => "mp3",
         _ => return None,
     })
+}
+
+/// What to say when the format in `--settings` is not the one the output's name suggests. A format nothing knows is
+/// left to the export command, which refuses it.
+fn format_note(format: &str, out: &str) -> Option<String> {
+    use filmcraft_export::Format;
+    let (asked, named) = (Format::from_name(format)?, Format::from_name(format_for(out)?)?);
+    let name = std::path::Path::new(out).file_name().and_then(|n| n.to_str()).unwrap_or(out);
+    (asked != named)
+        .then(|| format!("filmcraft-cli: note: --settings says {} and the name {name} says {}: {} was used.", asked.label(), named.label(), asked.label()))
 }
 
 /// OS hardware video decoders (VideoToolbox on macOS, Media Foundation on Windows) in front of our
@@ -582,6 +592,7 @@ async fn cli_export(a: &Args) {
     }
     let out = a.pos(1).unwrap_or_else(|| usage("export <out> [--preset name | --format f]"));
     let mut p = json!({"path": out, "wait": true});
+    let settings = a.opt("--settings").map(|js| serde_json::from_str::<Value>(js).unwrap_or_else(|e| usage(format!("--settings: {e}"))));
     match (a.opt("--preset"), a.opt("--format")) {
         (Some(preset), f) => {
             p["preset"] = json!(preset);
@@ -589,10 +600,16 @@ async fn cli_export(a: &Args) {
                 p["format"] = json!(f);
             }
         }
-        (None, f) => {
-            let format = f.or_else(|| format_for(out)).unwrap_or_else(|| usage("export: give --preset or --format (unknown extension)"));
-            p["format"] = json!(format);
-        }
+        (None, Some(f)) => p["format"] = json!(f),
+        // a format in `--settings` is the format: one guessed from the name would replace it
+        (None, None) => match settings.as_ref().and_then(|s| s.get("format")).and_then(Value::as_str) {
+            Some(format) => {
+                if let Some(note) = format_note(format, out) {
+                    diag(format_args!("{note}"));
+                }
+            }
+            None => p["format"] = json!(format_for(out).unwrap_or_else(|| usage("export: give --preset or --format (unknown extension)"))),
+        },
     }
     for (k, key) in [("--scale", "scale"), ("--quality", "quality")] {
         if let Some(v) = a.opt(k) {
@@ -603,8 +620,8 @@ async fn cli_export(a: &Args) {
         p["range"] = json!(r);
     }
     set_custom_bounds(&mut p, a.opt("--start"), a.opt("--end"));
-    if let Some(js) = a.opt("--settings") {
-        p["settings"] = serde_json::from_str(js).unwrap_or_else(|e| usage(format!("--settings: {e}")));
+    if let Some(settings) = settings {
+        p["settings"] = settings;
     }
     if a.flag("--no-audio") {
         p["audio"] = json!(false);
@@ -726,8 +743,9 @@ fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenApp
     config
 }
 
-/// The files an export wrote, from its result: `path` of a direct export, or the `path` of each
-/// queued item it added (the format may have changed the extension: `out.mp4` exported as APV is `out.mp4.mov`).
+/// The files an export wrote, from its result: `path` of a direct export, or of each queued item it added the path its
+/// report names, else its own (the format may have changed the extension: `out.mp4` exported as APV is `out.mp4.mov`;
+/// a queued image sequence writes numbered stills, never the path asked for).
 /// `requested` when the result names none.
 fn written_paths(result: &Value, requested: &str) -> Vec<String> {
     let paths: Vec<String> = match result.get("path").and_then(Value::as_str) {
@@ -736,7 +754,10 @@ fn written_paths(result: &Value, requested: &str) -> Vec<String> {
             Some(last) => format!("{p} to {last}"),
             None => p.to_string(),
         }],
-        None => added_items(result).into_iter().filter_map(|i| i.get("path").and_then(Value::as_str)).map(str::to_string).collect(),
+        None => {
+            let made = |i: &Value| i["result"]["path"].as_str().or_else(|| i["path"].as_str()).map(str::to_string);
+            added_items(result).into_iter().filter_map(made).collect()
+        }
     };
     if paths.is_empty() { vec![requested.to_string()] } else { paths }
 }
@@ -895,6 +916,9 @@ mod format_tests {
         assert_eq!(super::written_paths(&direct, "out-apv.mp4"), ["out-apv.mp4.mov"]);
         let queued = json!({"added": [1, 2], "items": [{"id": 1, "path": "a.mp4.mov"}, {"id": 2, "path": "b.wav"}]});
         assert_eq!(super::written_paths(&queued, "a.mp4"), ["a.mp4.mov", "b.wav"]);
+        // a queued image sequence has the name of its first still in its report
+        let stills = json!({"added": [1], "items": [{"id": 1, "path": "f.png", "result": {"path": "f000.png"}}]});
+        assert_eq!(super::written_paths(&stills, "f.png"), ["f000.png"]);
         // `export.queue.add` answers with the whole queue: an item queued earlier wrote its own file
         let after_older = json!({"added": [2], "items": [{"id": 1, "path": "older.wav"}, {"id": 2, "path": "b.wav"}]});
         assert_eq!(super::written_paths(&after_older, "b.wav"), ["b.wav"]);
