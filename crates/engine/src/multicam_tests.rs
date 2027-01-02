@@ -339,6 +339,82 @@ fn noise(n: usize, seed: u64) -> Vec<f32> {
         .collect()
 }
 
+/// A quiet stereo camera starts partway through a mono recorder's take. Check the decoded
+/// transients near both ends, so a sample rate error cannot hide behind a good first match.
+#[test]
+fn synchronize_trimmed_camera_and_recorder_at_different_sample_rates() {
+    let Some(ffmpeg) = filmcraft_testkit::ffmpeg_or_skip("camera scratch audio") else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = dir.path().join("recorder.wav");
+    let camera = dir.path().join("camera.mov");
+    // Original seeded noise with two claps, 4 seconds apart. The camera starts between frames.
+    let mut take = noise(8 * SR as usize, 71);
+    for second in [2, 6] {
+        let start = second * SR as usize;
+        take[start..start + 8].fill(0.98);
+    }
+    std::fs::write(&recorder, filmcraft_media::wav::write_wav16(&take, 1, SR as u32)).unwrap();
+    let filter = format!("atrim=start_sample={CAM_IN_REC},asetpts=N/SR/TB,volume=0.1");
+    assert!(ff(
+        &ffmpeg,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x36:r=24:d=5",
+            "-i",
+            &recorder.to_string_lossy(),
+            "-af",
+            &filter,
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-c:v",
+            "mjpeg",
+            "-c:a",
+            "pcm_s16le",
+            "-t",
+            "5",
+            &camera.to_string_lossy(),
+        ],
+    ));
+
+    let mut s = Session::default();
+    let items = import(&mut s, &[&camera, &recorder]);
+    let (cam, rec) = (items[0], items[1]);
+    let rate = FrameRate::FPS_24;
+    for (camera_in, recorder_in) in [(0, 0), (6, 18)] {
+        s.execute("file.newSequence", json!({"fps": 24, "audio": 2})).unwrap();
+        s.execute("timeline.place", json!({"item": cam.0, "frame": 120, "track": "V1", "audioTrack": "A1", "sourceIn": rate.tick_of(camera_in).0})).unwrap();
+        s.execute("timeline.place", json!({"item": rec.0, "frame": 24, "audioTrack": "A2", "sourceIn": rate.tick_of(recorder_in).0})).unwrap();
+        let before = s.active_sequence().unwrap().clone();
+        let clips: Vec<_> = before.all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
+        s.execute("timeline.select", json!({"clips": clips})).unwrap();
+        let report = s.execute("clip.synchronize", json!({"method": "audio", "track": "V1"})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let scratch = find_clip(q, cam, false);
+        assert_eq!(scratch, find_clip(&before, cam, false));
+        let claps = |clip: &TrackItem| {
+            let source = s.source(clip.item).unwrap();
+            let buf = source.audio(clip.source_in.to_units_floor(SR), clip.duration.to_units_floor(SR) as usize, SR as u32).unwrap();
+            let audio = &buf.channels[0];
+            let mid = audio.len() / 2;
+            [(0, &audio[..mid]), (mid, &audio[mid..])].map(|(base, samples)| {
+                let peak = samples.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
+                clip.start + Tick::from_units((base + peak) as i64, SR)
+            })
+        };
+        for (a, b) in claps(scratch).into_iter().zip(claps(find_clip(q, rec, false))) {
+            let error = (a - b).abs();
+            eprintln!("camera in {camera_in}, recorder in {recorder_in}: {} samples apart", error.0 / SAMPLE.0);
+            assert!(error < Tick::from_units(1, 1000), "transients at {a:?} and {b:?} are at least 1 ms apart: {report}");
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active_sequence().unwrap(), &before);
+    }
+}
+
 /// A recorder (10 s), a camera that heard the same thing from [`CAM_IN_REC`] on (5 s) and a piece
 /// of music that has nothing to do with them (5 s), as WAVs on A1, A2 and A3 of a 24 fps sequence
 /// at frames 0, 48 and 72, all selected. Returns (session, [recorder, camera, music] items).
