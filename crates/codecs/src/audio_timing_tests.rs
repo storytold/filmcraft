@@ -22,7 +22,7 @@ use crate::{MkvSource, Mp4Source};
 
 /// A second of a stereo tone (440 Hz left, 660 Hz right) encoded with our AAC encoder: the
 /// AudioSpecificConfig and the access units.
-fn aac(rate: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
+pub(crate) fn aac(rate: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
     let tone = |hz: f32| (0..rate as usize).map(|i| 0.5 * (std::f32::consts::TAU * hz * i as f32 / rate as f32).sin()).collect::<Vec<f32>>();
     let (l, r) = (tone(440.0), tone(660.0));
     let mut enc = craft_audio::aac::Encoder::new(craft_audio::aac::EncoderConfig::cbr(rate, 2, 160_000)).unwrap();
@@ -32,7 +32,7 @@ fn aac(rate: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
 }
 
 /// The access units decoded back to back.
-fn continuous(asc: &[u8], rate: u32, units: &[Vec<u8>]) -> Vec<Vec<f32>> {
+pub(crate) fn continuous(asc: &[u8], rate: u32, units: &[Vec<u8>]) -> Vec<Vec<f32>> {
     let mut dec = PacketDecoder::aac(asc, rate).unwrap();
     let mut out = vec![Vec::new(), Vec::new()];
     for u in units {

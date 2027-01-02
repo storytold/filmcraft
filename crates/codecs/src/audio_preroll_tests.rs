@@ -346,3 +346,19 @@ fn read_preroll_preserves_existing_pending_on_io_error() {
     assert!(matches!(r, Ok(None)));
     assert!(pending::take());
 }
+
+/// A web probe tells a file that keeps loading from a stalled one by what the last deferral
+/// reported, so a read made after an earlier deferral must not wipe that.
+#[test]
+fn read_preroll_keeps_what_the_last_deferral_reported() {
+    let reported = || (pending::is_set(), pending::available_bytes(), pending::requested_chunk());
+    let deferred = |available, chunk| crate::CodecError::Container(pending::would_block_with_request(available, chunk).to_string());
+    let _ = deferred(42, 7);
+    assert!(matches!(crate::audio::read_preroll(|| Ok(1)), Ok(Some(1))));
+    assert_eq!(reported(), (true, Some(42), Some(7)), "a read that worked");
+    assert!(matches!(crate::audio::read_preroll::<()>(|| Err(crate::CodecError::Container("io".into()))), Ok(None)));
+    assert_eq!(reported(), (true, Some(42), Some(7)), "a read that failed");
+    assert!(crate::audio::read_preroll::<()>(|| Err(deferred(50, 9))).is_err());
+    assert_eq!(reported(), (true, Some(50), Some(9)), "a read deferred itself");
+    assert!(pending::take());
+}

@@ -37,6 +37,12 @@ pub fn take() -> bool {
     PENDING.with(|p| p.replace(false))
 }
 
+/// Set the flag again after a [`take`] that set an earlier deferral aside. Unlike [`mark`] it is no
+/// deferral of its own, so what the last one reported ([`available_bytes`], [`requested_chunk`]) stays.
+pub fn restore() {
+    PENDING.with(|p| p.set(true));
+}
+
 /// Bytes the last deferral on this thread reported available, when its reader counts them: a
 /// caller retrying a deferred read can tell a source that keeps reaching new bytes (loading)
 /// from one that never progresses (stalled).
@@ -81,6 +87,16 @@ mod tests {
         assert!(is_set());
         assert!(take());
         assert!(!is_set());
+    }
+
+    #[test]
+    fn restore_keeps_what_the_last_deferral_reported() {
+        let _ = would_block_with_request(42, 7);
+        assert!(take());
+        restore();
+        assert!(is_set());
+        assert_eq!((available_bytes(), requested_chunk()), (Some(42), Some(7)));
+        assert!(take());
     }
 
     #[test]

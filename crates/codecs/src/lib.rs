@@ -14,7 +14,7 @@
 //!   `.vob`, `.mod`) and MPEG-1/2 video elementary streams: MPEG-1/2, H.264 and HEVC video; MPEG
 //!   audio, AAC (ADTS / LATM), AC-3 and LPCM.
 //! - [`AviSource`]: AVI (OpenDML included): Motion JPEG, H.264, HEVC and uncompressed video; PCM,
-//!   MP3 / MP2 and AC-3 audio.
+//!   MP3 / MP2, AC-3 and AAC audio.
 //! - [`AudioFileSource`]: standalone compressed audio files (MP3, FLAC, AIFF, …).
 //! - [`Y4mSource`]: uncompressed YUV4MPEG2 (`.y4m`) video, frames read on demand.
 //! - [`openers`]: the openers to register with the engine's media pool.
@@ -247,6 +247,8 @@ mod audio_preroll_tests;
 mod aac_pce_tests;
 #[cfg(test)]
 mod audio_timing_tests;
+#[cfg(test)]
+mod avi_aac_tests;
 #[cfg(test)]
 mod avi_tests;
 #[cfg(test)]
