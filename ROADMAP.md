@@ -80,12 +80,13 @@ Evidence for every row: [docs/target-app-parity.md](docs/target-app-parity.md#by
 
 ## Languages
 
-Premiere ships 10 interface languages. Measured from our catalogs (3,593 strings, last measured 2026-10-19):
+Premiere ships 10 interface languages. Measured from our catalogs (3,593 strings, last measured 2026-10-19; Traditional Chinese 2026-12-14):
 
 | Language | Status | Strings |
 |---|---|---|
 | English | full | 100% |
 | Simplified Chinese | partial (whole interface; engine errors English) | 99.6% |
+| Traditional Chinese | partial (whole interface; needs an installed CJK font; native review welcome) | 99.9% |
 | Spanish | partial (whole interface) | 99.9% |
 | Hindi | partial (whole interface; native review welcome) | ~100% |
 | Arabic | none (no RTL interface) | 0% |
