@@ -4293,11 +4293,11 @@ fn build() -> Vec<CommandSpec> {
                     if matches!(eff_id.as_str(), "opacity" | "motion") {
                         e.enabled = true;
                     }
-                    // instances saved before a parameter existed get it from the definition
+                    // start from the value the saved effect currently renders
                     if !e.params.contains_key(&pid)
                         && let Some(d) = e.def().and_then(|d| d.param(&pid))
                     {
-                        e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                        e.params.insert(pid.clone(), filmcraft_project::Param::new(e.missing_value(d).clone()));
                     }
                     let (keyframes, v, old) = {
                         let prm = crate::masks::target_param(e, &pq, &pid).ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))?;
