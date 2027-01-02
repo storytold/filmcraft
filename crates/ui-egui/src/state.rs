@@ -775,6 +775,9 @@ pub struct UiState {
     /// Text panel ▸ Captions: the caption clip the panel last followed.
     #[serde(skip)]
     pub caption_followed: Option<filmcraft_project::ClipId>,
+    /// The Captions toolbar just added this row. Focus its text once when the list draws.
+    #[serde(skip)]
+    pub caption_to_edit: Option<filmcraft_project::ClipId>,
     /// Essential Graphics ▸ Browse: the search text.
     #[serde(skip)]
     pub graphics_search: String,
@@ -964,6 +967,7 @@ impl Default for UiState {
             lumetri: LumetriView::default(),
             caption_track: None,
             caption_followed: None,
+            caption_to_edit: None,
             graphics_search: String::new(),
             transcript_search: String::new(),
             project_transcript_query: String::new(),

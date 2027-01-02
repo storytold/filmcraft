@@ -5,6 +5,50 @@ use super::caption_option_drag_ui::Driver;
 use crate::support::{Drive, Launch};
 use serde_json::json;
 
+#[test]
+fn add_at_playhead_is_ready_for_typing() {
+    let mut d = Driver::demo_snap_off();
+    d.exec("captions.add", json!({"seconds": 0, "durationSeconds": 1, "text": "First"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.ok("ui.panel.show", json!({"panel": "Text"}));
+    d.click("text.tab.Captions");
+    d.click("text.captions.add");
+    d.frames(3);
+    d.ok("ui.type", json!({"text": "Second"}));
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.frames(3);
+    let captions = d.captions();
+    assert_eq!(captions.len(), 2);
+    assert_eq!(captions[0].2, "First");
+    assert_eq!(captions[1].2, "Second");
+}
+
+/// A script that adds a caption leaves the keyboard where the user has it.
+#[test]
+fn a_scripted_caption_does_not_take_the_keyboard() {
+    for (method, tab) in [("engine.execute", "Captions"), ("ui.menu.invoke", "Captions"), ("ui.menu.invoke", "Graphics")] {
+        let mut d = Driver::demo_snap_off();
+        d.exec("captions.add", json!({"seconds": 0, "durationSeconds": 1, "text": "First"}));
+        d.exec("playhead.set", json!({"seconds": 2}));
+        d.ok("ui.panel.show", json!({"panel": "Text"}));
+        d.click(&format!("text.tab.{tab}"));
+        d.ok("ui.panel.show", json!({"panel": "Effects"}));
+        d.click("effects.search");
+        d.ok(method, json!({"command": "captions.add", "params": {"track": "C1"}}));
+        d.frames(3);
+        if tab != "Captions" {
+            d.ok("ui.set", json!({"focused": "Text"}));
+            d.click("text.tab.Captions");
+            d.frames(3);
+        } else {
+            let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+            assert_eq!(focus, json!(["effects.search"]), "{method}: the search keeps the keyboard");
+        }
+        let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].to_string();
+        assert!(!focus.contains("text.captions."), "{method}, {tab}: no caption field took the keyboard: {focus}");
+    }
+}
+
 /// The Captions list keeps the caption under the playhead in view as the playhead moves on.
 #[test]
 fn captions_list_follows_the_playhead() {
