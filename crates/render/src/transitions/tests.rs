@@ -349,6 +349,36 @@ fn midpoint_is_a_real_transition_and_sane() {
 }
 
 #[test]
+fn pull_motion_keeps_saved_slides_and_can_zoom_then_bounce() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("pull_motion").unwrap().instance();
+    let mut saved = e.clone();
+    saved.params.retain(|id, _| matches!(id.as_str(), "direction" | "motion_blur"));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&saved, &a, &b, p), apply(&e, &a, &b, p));
+    }
+
+    // A style-only edit of the saved slide uses the new controls' defaults.
+    e.param_mut("style").unwrap().value = ParamValue::Choice(1);
+    saved.params.insert("style".into(), e.params["style"].clone());
+    let blurred = apply(&e, &a, &b, 0.35);
+    assert_eq!(apply(&saved, &a, &b, 0.35), blurred);
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    assert!(mean_abs(&apply(&e, &a, &b, 0.35), &blurred) > 1e-4);
+
+    // On B's vertical blue ramp, a zoom brings both edges closer to the
+    // centre colour. A bounce briefly enlarges the settled picture again.
+    let span = |img: &Image| img.get(W / 2, H - 1)[2] - img.get(W / 2, 0)[2];
+    let at = |e: &EffectInstance, p| span(&apply(e, &a, &b, p));
+    assert!(at(&e, 0.25) < at(&e, 0.5));
+    assert!(at(&e, 0.83) < at(&e, 0.67));
+    assert!(at(&e, 0.83) < at(&e, 1.0));
+    e.param_mut("bounce").unwrap().value = ParamValue::Float(0.0);
+    assert!(at(&e, 0.67) <= at(&e, 0.83));
+    assert!(at(&e, 0.83) <= span(&b));
+}
+
+#[test]
 fn roll_3d_revisits_both_shots_and_keeps_the_old_cube() {
     let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
     let (a, b) = (frame_a(), frame_b());
@@ -703,6 +733,9 @@ fn every_parameter_changes_the_picture() {
             }
             if d.id == "stretch_wipe" && pd.id == "angle" {
                 base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+            }
+            if d.id == "pull_motion" && matches!(pd.id, "start_scale" | "bounce" | "easing") {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(1);
             }
             if d.id == "roll_3d" && filmcraft_project::vtransition::cube_field(pd.id) {
                 base.param_mut("style").unwrap().value = ParamValue::Choice(0);

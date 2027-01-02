@@ -178,6 +178,31 @@ fn rolling(t: &Tx) -> Image {
     }
 }
 
+/// Reveal the enlarged incoming picture, then let it settle. Keep the rebound
+/// above full frame so it never exposes the outgoing picture around the edges.
+fn pull_zoom(t: &Tx) -> Image {
+    let extra = t.frac("start_scale").clamp(1.0, 4.0) - 1.0;
+    let bounce = t.frac("bounce").clamp(0.0, 1.0);
+    let easing = t.choice("easing");
+    let scale = |p: f32| {
+        let pull = crate::vfx::ease(easing, f64::from(p) * 1.5) as f32;
+        let rebound = bell((3.0 * p - 2.0).clamp(0.0, 1.0));
+        1.0 + extra * (1.0 - pull + 0.2 * bounce * rebound)
+    };
+    // Integrate the radial distance travelled during the shutter. Include
+    // the current scale so the turn at the peak also gets a short streak.
+    let half = t.frac("motion_blur").clamp(0.0, 1.0) * 0.05 * bell(t.p);
+    let (before, now, after) = (scale(t.p - half), scale(t.p), scale(t.p + half));
+    let lo = before.min(now).min(after);
+    let hi = before.max(now).max(after);
+    let (cx, cy) = (t.wf * 0.5, t.hf * 0.5);
+    let blur = 1.0 - lo / hi;
+    let samples = (cx.hypot(cy) * blur / lo).ceil() as usize + 1;
+    let incoming = zoom_frame(t.b, cx, cy, blur, samples, |x, y| (cx + (x - cx) / lo, cy + (y - cy) / lo));
+    let reveal = smoothstep(0.0, 0.2, t.p);
+    mix_frames(t.w, t.h, (reveal < 1.0).then(|| t.a.clone()), Some(incoming), reveal)
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let c = center3(t);
     let (w, h) = (t.wf, t.hf);
@@ -432,6 +457,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 vec![la, lb]
             })
         }
+        "pull_motion" if t.choice("style") == 1 => pull_zoom(t),
         "pull_motion" => scene(t, far, shutter(t, 0.1), move |q| {
             let e = ease_in_out(q);
             let s = 1.0 - 0.25 * bell(q);
