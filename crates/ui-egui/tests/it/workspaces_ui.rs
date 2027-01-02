@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::dock::PanelKind;
+use filmcraft_ui_egui::dock::{LayoutExt, PanelKind};
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -216,7 +216,8 @@ fn save_switch_reset_rename_delete_and_restart() {
             "Reset to Saved Layout",
             "Save Changes to this Workspace",
             "Save as New Workspace…",
-            "Edit Workspaces…"
+            "Edit Workspaces…",
+            "Import Workspace from Projects"
         ],
         "one alphabetical list, then the layout commands"
     );
@@ -654,5 +655,97 @@ fn new_workspace_does_not_replace_a_workspace_saved_after_it_opened() {
     d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
     d.frames(3);
     assert_ne!(saved_file(&data)["saved"], before, "OK in the dialog that knows of it replaces it");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// The workspace a project file stores, by name.
+fn stored_name(path: &Path) -> Value {
+    let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    file["view"]["workspace"]["name"].clone()
+}
+
+/// #2258: a saved project carries the panel layout, its active tabs included. With Window ▸ Workspaces ▸ Import
+/// Workspace from Projects on, opening it shows that layout; off (the default) the layout stays, as it does when the
+/// stored one can't be read.
+#[test]
+fn a_project_reopens_in_its_saved_workspace_when_importing_is_on() {
+    let data = data_dir("import");
+    let path = data.join("layout.fcproj");
+    let open = json!({"path": path});
+    let import = |d: &mut Driver| {
+        let menu = d.workspaces_menu();
+        menu.iter().find(|(name, _)| name == "Import Workspace from Projects").expect("the toggle is in the menu").1
+    };
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.color", json!({}));
+    // a tab in front of the Timeline: opening the project's sequence activates the Timeline first
+    d.menu("window.dockPanel", json!({"panel": "Info", "anchor": "Timeline"}));
+    let color = d.app().ui.dock.clone();
+    assert!(color.is_visible(PanelKind::Info) && !color.is_visible(PanelKind::Timeline));
+    d.exec("file.saveAs", open.clone());
+
+    d.menu("window.workspace.editing", json!({}));
+    let editing = d.app().ui.dock.clone();
+    assert_ne!(editing, color);
+    assert!(!import(&mut d), "off by default");
+    d.exec("file.open", open.clone());
+    d.frames(3);
+    assert_eq!((d.workspace().as_str(), &d.app().ui.dock), ("Editing", &editing));
+    d.exec("file.saveCopy", json!({"path": data.join("copy.fcproj")}));
+    assert_eq!(stored_name(&data.join("copy.fcproj")), "Editing", "a save stores the layout on screen, not the opened file's");
+
+    d.menu("window.workspace.importFromProjects", json!({}));
+    assert!(import(&mut d));
+    d.exec("file.open", open.clone());
+    d.frames(3);
+    assert_eq!((d.workspace().as_str(), &d.app().ui.dock), ("Color", &color));
+
+    d.menu("window.workspace.editing", json!({}));
+    let editing = d.app().ui.dock.clone();
+    let mut broken: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    broken["view"]["workspace"]["workspace"] = json!(42);
+    std::fs::write(&path, serde_json::to_vec(&broken).unwrap()).unwrap();
+    d.exec("file.open", open);
+    d.frames(3);
+    assert_eq!(d.workspace(), "Editing");
+    // the Timeline tab opening a sequence activates is in front already
+    assert_eq!(d.app().ui.dock, editing, "a layout that can't be read leaves the current one");
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert!(import(&mut d), "the toggle is remembered");
+    drop(d);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// #2456 review: the control channel runs queued requests between two frames, so a save straight after a layout change
+/// stores the new layout, and a save straight after opening a project keeps the layout still to be shown.
+#[test]
+fn a_save_stores_the_layout_in_use_without_a_frame_in_between() {
+    use filmcraft_ui_egui::menus;
+    let data = data_dir("save-order");
+    let (first, second) = (data.join("first.fcproj"), data.join("second.fcproj"));
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.editing", json!({}));
+    d.frames(3);
+    let ctx = d.harness.ctx.clone();
+    let mut run = |id: &str, params: Value| menus::invoke(d.app(), &ctx, id, params).unwrap();
+    run("window.workspace.color", json!({}));
+    run("file.saveAs", json!({"path": first}));
+    assert_eq!(stored_name(&first), "Color");
+    run("window.workspace.audio", json!({}));
+    run("file.save", json!({}));
+    assert_eq!(stored_name(&first), "Audio");
+
+    run("window.workspace.editing", json!({}));
+    run("window.workspace.importFromProjects", json!({"on": true}));
+    run("file.open", json!({"path": first}));
+    run("file.saveCopy", json!({"path": second}));
+    assert_eq!(stored_name(&second), "Audio", "the opened project's layout is about to be shown");
+    run("window.workspace.importFromProjects", json!({"on": false}));
+    run("file.saveCopy", json!({"path": second}));
+    assert_eq!(stored_name(&second), "Editing", "with importing off the layout in use stays");
+    drop(d);
     let _ = std::fs::remove_dir_all(&data);
 }

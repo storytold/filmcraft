@@ -156,7 +156,7 @@ impl FilmcraftApp {
                     PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).file_name(suggested).suggested_extension("fcproj").save_as(true);
                 self.pick_save(ctx, request, "/projects", move |app, picked| {
                     let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-                    let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());
+                    let r = panels::workspaces::save_project(app, cmd, json!({"path": path})).map_err(|e| e.to_string());
                     match &r {
                         Ok(_) => crate::menus::saved_status(app, cmd, &path),
                         Err(e) => app.ui.status = e.clone(),

@@ -9,19 +9,21 @@ use craft::behavior::dock::{WorkspaceChrome, WorkspaceError, WorkspaceKeeps};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::dock::{EditWorkspacesAction, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace, WorkspaceRemoval};
 use craft::ui::patterns::form_dialogs::ListManagerLayout;
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::dock::{self, PanelKind, is_builtin, slug};
+use crate::dock::{self, PanelKind, SavedWorkspace, is_builtin, slug};
 
 /// Command ids under `window.workspace.` that are not workspace names.
-const ACTIONS: [&str; 6] = ["reset", "saveChanges", "saveAs", "edit", "rename", "delete"];
+const ACTIONS: [&str; 7] = ["reset", "saveChanges", "saveAs", "edit", "importFromProjects", "rename", "delete"];
 
 /// The key of the Edit Workspaces dialog on the host.
 const EDIT_KEY: &str = "workspace.edit";
 
 /// `window.workspace.*`: switch (`window.workspace.<name>`), `reset`, `saveChanges`,
-/// `saveAs {name?}` (no name: open the dialog), `edit`, `rename {from, to}`, `delete {name}`.
+/// `saveAs {name?}` (no name: open the dialog), `edit`, `importFromProjects {on?}` (no `on`: toggle),
+/// `rename {from, to}`, `delete {name}`.
 // `ctx` is needed to open a dialog.
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let ws = id.strip_prefix("window.workspace.")?;
@@ -37,6 +39,15 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             None => open_new(app, ctx),
         },
         "edit" => open_edit(app, ctx),
+        "importFromProjects" => {
+            let before = app.import_workspaces;
+            app.import_workspaces = params.get("on").and_then(Value::as_bool).unwrap_or(!before);
+            let saved = app.set_workspaces();
+            if saved.is_err() {
+                app.import_workspaces = before;
+            }
+            saved.map(|()| json!({"importFromProjects": app.import_workspaces}))
+        }
         "rename" => match dock::workspace_id(&app.workspaces, &arg("from").unwrap_or_default()) {
             Some(id) => rename(app, &id, &arg("to").unwrap_or_default()),
             None => Err(format!("unknown workspace `{}`", arg("from").unwrap_or_default())),
@@ -157,6 +168,45 @@ fn remove(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
     }
     app.set_workspaces()?;
     Ok(if builtin { json!({"restored": name}) } else { json!({"deleted": name}) })
+}
+
+/// The layout a project file was saved with, read and checked like a saved workspace: its workspace's name and the
+/// layout. `None` when this app can't show it.
+fn read_project_layout(raw: &Value) -> Option<(String, dock::Layout)> {
+    let saved = SavedWorkspace::deserialize(raw).ok()?;
+    let layout = dock::read_saved(&saved)?.layout().clone();
+    Some((saved.name, layout))
+}
+
+/// Once a pass (#2258): a project that was just opened shows the layout it was saved with, when Import Workspace from
+/// Projects is on. Waits for the workspace in use to come back at launch, which would replace that layout.
+pub(crate) fn import_project_layout(app: &mut FilmcraftApp) {
+    if !app.layout_in_use() {
+        return;
+    }
+    let Some(raw) = app.session.state.opened_workspace_layout.take() else { return };
+    if !app.import_workspaces {
+        return;
+    }
+    match read_project_layout(&raw) {
+        Some((name, layout)) => app.show_project_layout(&name, layout),
+        None => app.ui.status = tl!("The project's saved workspace can't be shown; the current layout stays.").into(),
+    }
+}
+
+/// Runs the save command `id` with the layout in use as the one the file stores (#2258). Every save the window starts
+/// goes through here, so it stores a layout changed since the last pass too (#2456 review). A project whose own layout
+/// is still to be shown (opened since the last pass) keeps that one, as does a save before the window's first pass.
+pub(crate) fn save_project(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, filmcraft_engine::EngineError> {
+    let opened = app.session.state.opened_workspace_layout.as_ref();
+    let to_show = app.import_workspaces && opened.is_some_and(|raw| read_project_layout(raw).is_some());
+    if app.layout_in_use()
+        && !to_show
+        && let Ok(live) = SavedWorkspace::new(&app.ui.workspace, &dock::without_bins(&app.ui.dock))
+    {
+        app.session.state.workspace_layout = serde_json::to_value(live).ok();
+    }
+    app.session.execute(id, params)
 }
 
 /// Open New Workspace on the window's dialog host.

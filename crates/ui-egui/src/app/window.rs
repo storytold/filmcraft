@@ -78,9 +78,27 @@ impl FilmcraftApp {
         }
     }
 
+    /// Whether the window shows the workspace it reopens with yet; before that `ui.dock` holds the default layout.
+    pub(crate) fn layout_in_use(&self) -> bool {
+        self.workspace_restored || self.unrestored_layout.is_some()
+    }
+
+    /// Show `layout`, the one a project was saved with, in the workspace `name`; one this app doesn't know leaves
+    /// the current workspace's name in use.
+    pub(crate) fn show_project_layout(&mut self, name: &str, layout: dock::Layout) {
+        if let Some(known) = dock::find(&self.workspaces, name) {
+            self.set_workspace(&known);
+        } else {
+            // focus and a maximized panel belong to the layout that goes
+            self.show_current_workspace();
+        }
+        self.ui.dock = layout;
+    }
+
     /// Write the workspaces to the data directory.
     pub fn set_workspaces(&mut self) -> Result<(), String> {
         let mut prefs = dock::WorkspacePrefs::from_set(&self.workspaces);
+        prefs.import_from_projects = self.import_workspaces;
         if prefs.last.is_none() && self.workspaces.current().is_none() {
             prefs.last = self.unrestored_layout.clone();
         }

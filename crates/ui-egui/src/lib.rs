@@ -487,6 +487,8 @@ pub struct FilmcraftApp {
     pub(crate) unrestored_layout: Option<dock::SavedWorkspace>,
     /// The app's workspaces: built with `.edits(WorkspaceEdits::UntilSaved)`.
     pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
+    /// Window ▸ Workspaces ▸ Import Workspace from Projects (#2258), saved with the workspaces.
+    pub(crate) import_workspaces: bool,
 }
 
 pub struct GpuState {

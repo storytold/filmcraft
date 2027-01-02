@@ -32,6 +32,7 @@ impl FilmcraftApp {
         let workspace_prefs =
             session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
         let remembered_layout = workspace_prefs.last.clone();
+        let import_workspaces = workspace_prefs.import_from_projects;
         let workspaces = workspace_prefs
             .into_set(&dock::builtin_set())
             .edits(craft::behavior::dock::WorkspaceEdits::UntilSaved)
@@ -174,6 +175,7 @@ impl FilmcraftApp {
             workspace_restored: false,
             unrestored_layout,
             workspaces,
+            import_workspaces,
         }
     }
 
@@ -465,6 +467,8 @@ impl FilmcraftApp {
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();
+        // after the project's sequence opened, which activates the Timeline tab: the saved active tabs win
+        panels::workspaces::import_project_layout(self);
         self.logic_os_requests(ctx);
         self.advance_playback(ctx);
         // Help's example plays in its private monitor while that shows in Source.

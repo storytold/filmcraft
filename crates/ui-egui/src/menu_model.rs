@@ -83,7 +83,9 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     // workspace set below; only the layout commands of Workspaces are table rows.
     let own = |menu: &[&str], id: &str| match menu {
         ["Edit", "Language", ..] | ["View", "Appearance", ..] => true,
-        ["Window", "Workspaces", ..] => !id.strip_prefix("window.workspace.").is_some_and(|k| ["reset", "saveChanges", "saveAs", "edit"].contains(&k)),
+        ["Window", "Workspaces", ..] => {
+            !id.strip_prefix("window.workspace.").is_some_and(|k| ["reset", "saveChanges", "saveAs", "edit", "importFromProjects"].contains(&k))
+        }
         _ => false,
     };
     let mut rows: Vec<Row> = Vec::new();

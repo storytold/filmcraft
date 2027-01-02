@@ -277,7 +277,9 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 }
                 let Some(mut prompt) = app.save_prompt.take() else { return };
                 let result = if picked.records_file() {
-                    picked.first_path().map(|path| app.session.execute("file.saveAs", json!({"path": path.to_string_lossy()})).map_err(|e| e.to_string()))
+                    picked
+                        .first_path()
+                        .map(|path| super::workspaces::save_project(app, "file.saveAs", json!({"path": path.to_string_lossy()})).map_err(|e| e.to_string()))
                 } else {
                     None
                 };
@@ -303,7 +305,7 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 app.ui.status = e;
             }
         }
-        GuardStep::Save(_) => match app.session.execute("file.save", json!({})) {
+        GuardStep::Save(_) => match super::workspaces::save_project(app, "file.save", json!({})) {
             Ok(_) if !app.session.is_dirty() => {
                 prompt.guard.saved();
                 finish(app, ctx, prompt.after, false);

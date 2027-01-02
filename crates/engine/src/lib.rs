@@ -625,6 +625,14 @@ pub struct EditorState {
     /// Sequence markers copied with the clipboard clips (start relative to the copied range).
     #[serde(skip)]
     pub clipboard_markers: Vec<filmcraft_project::Marker>,
+    /// The panel layout the next save stores in the project file's view (#2258): the one the opened file was saved
+    /// with, until a frontend puts its live layout here. The engine only carries it, so a headless open and save
+    /// keeps it.
+    #[serde(skip)]
+    pub workspace_layout: Option<serde_json::Value>,
+    /// The layout the just-opened project file was saved with, for the frontend to take (#2258).
+    #[serde(skip)]
+    pub opened_workspace_layout: Option<serde_json::Value>,
     /// Transitions copied with the clipboard clips (#3450): those whose every clip is copied, with
     /// their track kind and relative track index (start relative to the copied range, `from`/`to`
     /// still the copied clips' original ids).
@@ -1289,6 +1297,7 @@ impl Session {
             active_sequence: self.state.active_sequence.filter(is_seq),
             sequences: self.state.timeline_views.iter().filter(|(id, _)| is_seq(id)).map(|(id, v)| (*id, *v)).collect(),
             playheads: self.state.playheads.iter().filter(|(id, _)| is_seq(id)).map(|(id, t)| (*id, *t)).collect(),
+            workspace: self.state.workspace_layout.clone(),
         }
     }
 
@@ -1299,6 +1308,8 @@ impl Session {
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
         self.state.script_tabs = view.script_tabs.checked(&self.project);
+        self.state.workspace_layout.clone_from(&view.workspace);
+        self.state.opened_workspace_layout = view.workspace;
         if !self.prefs.timeline.restore_open_sequences {
             return;
         }

@@ -178,6 +178,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.saveChanges", "Save Changes to this Workspace", ["Window", "Workspaces"], None),
     uic!("window.workspace.saveAs", "Save as New Workspace…", ["Window", "Workspaces"], None),
     uic!("window.workspace.edit", "Edit Workspaces…", ["Window", "Workspaces"], None),
+    uic!("window.workspace.importFromProjects", "Import Workspace from Projects", ["Window", "Workspaces"], None),
     uic!("tool.selection", "Selection Tool", [], Some("V")),
     uic!("tool.trackSelectForward", "Track Select Forward Tool", [], Some("A")),
     uic!("tool.trackSelectBackward", "Track Select Backward Tool", [], Some("Shift+A")),
@@ -511,6 +512,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "timeline.audioWaveforms" => Some(timeline.show_waveforms),
         "timeline.videoNames" => Some(timeline.show_video_names),
         "timeline.audioNames" => Some(timeline.show_audio_names),
+        "window.workspace.importFromProjects" => Some(app.import_workspaces),
         _ if id.starts_with("view.") => crate::panels::monitor_view::checked(app, id).or(crate::panels::menu_commands::checked(app, id)),
         // Window ▸ <panel>: checked while the panel is open
         _ if id.starts_with("window.panel.") => id.strip_prefix("window.panel.").and_then(PanelKind::from_name).map(|p| app.ui.dock.contains(&p)),
@@ -1459,7 +1461,11 @@ fn route_command(
 // effect in the UI. An unrelated status message is not necessarily about this write.
 fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, filmcraft_engine::EngineError> {
     let writes_language = id == "prefs.set" && (params["key"] == "general.interfaceLanguage" || params["values"].get("general.interfaceLanguage").is_some());
-    let executed = app.session.execute(id, params);
+    let executed = if matches!(id, "file.save" | "file.saveAs" | "file.saveCopy" | "file.saveAll") {
+        crate::panels::workspaces::save_project(app, id, params)
+    } else {
+        app.session.execute(id, params)
+    };
     if writes_language {
         match &executed {
             Ok(_) => app.hindi_pref_save_error = None,

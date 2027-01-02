@@ -217,11 +217,15 @@ pub struct WorkspacePrefs {
     /// takes the new one. A missing field reads as false; new preferences start true.
     #[serde(default)]
     pub tools_width_fitted: bool,
+    /// Window ▸ Workspaces ▸ Import Workspace from Projects (#2258): a project opens in the panel layout it was
+    /// saved with. Off by default. The app keeps it beside its `WorkspaceSet`, which has no place for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub import_from_projects: bool,
 }
 
 impl Default for WorkspacePrefs {
     fn default() -> Self {
-        Self { saved: Vec::new(), current: String::new(), last: None, lined_script_builtin: true, tools_width_fitted: true }
+        Self { saved: Vec::new(), current: String::new(), last: None, lined_script_builtin: true, tools_width_fitted: true, import_from_projects: false }
     }
 }
 
@@ -306,6 +310,7 @@ impl WorkspacePrefs {
             last,
             lined_script_builtin: true,
             tools_width_fitted: true,
+            import_from_projects: false,
         }
     }
 
@@ -428,7 +433,7 @@ pub fn retitle(set: &mut WorkspaceSet<PanelKind>) {
 }
 
 /// `layout` without its `Bin(_)` panels, which are never saved.
-fn without_bins(layout: &Layout) -> Layout {
+pub(crate) fn without_bins(layout: &Layout) -> Layout {
     let mut layout = layout.clone();
     let bins: Vec<PanelKind> = layout.panels().into_iter().copied().filter(|p| matches!(p, PanelKind::Bin(_))).collect();
     for bin in bins {
@@ -1068,6 +1073,7 @@ mod tests {
             last: None,
             lined_script_builtin: true,
             tools_width_fitted: true,
+            import_from_projects: false,
         };
         let loaded = saved_docking(&prefs, "Mine");
         assert!(loaded.is_docked(PanelKind::Tools) && loaded.is_visible(PanelKind::Info) && loaded.is_visible(PanelKind::Effects), "{loaded:?}");
@@ -1124,7 +1130,14 @@ mod tests {
         assert_eq!(*size, SplitSize::FixedFirst(300.0));
         assert_eq!(saved_docking(&prefs, "Broken"), workspace("Broken"));
         let saved = SavedWorkspace { name: "Mine".into(), workspace: serde_json::to_value(Workspace::new(mine.clone())).unwrap(), ..Default::default() };
-        let prefs = WorkspacePrefs { saved: vec![saved], current: "Mine".into(), last: None, lined_script_builtin: true, tools_width_fitted: true };
+        let prefs = WorkspacePrefs {
+            saved: vec![saved],
+            current: "Mine".into(),
+            last: None,
+            lined_script_builtin: true,
+            tools_width_fitted: true,
+            import_from_projects: false,
+        };
         let text = serde_json::to_string(&prefs).unwrap();
         assert!(!text.contains("\"layout\":{\"Split\""), "{text}");
         let back: WorkspacePrefs = serde_json::from_str(&text).unwrap();
@@ -1142,6 +1155,7 @@ mod tests {
             last: Some(saved("linedscript")),
             lined_script_builtin: false,
             tools_width_fitted: true,
+            import_from_projects: false,
         };
         prefs.keep_custom_lined_script();
         let names: Vec<&str> = prefs.saved.iter().map(|entry| entry.name.as_str()).collect();
@@ -1158,6 +1172,7 @@ mod tests {
             last: None,
             lined_script_builtin: true,
             tools_width_fitted: true,
+            import_from_projects: false,
         };
         marked.keep_custom_lined_script();
         assert_eq!(marked.saved[0].name, "Lined Script");
@@ -1374,6 +1389,7 @@ mod tests {
                 last: None,
                 lined_script_builtin: true,
                 tools_width_fitted: true,
+                import_from_projects: false,
             };
             let text = serde_json::to_string(&prefs).unwrap();
             assert_eq!(saved_docking(&serde_json::from_str(&text).unwrap(), "Mine"), *layout, "{text}");
