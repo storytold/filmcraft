@@ -243,6 +243,10 @@ impl PreparedPlan {
 /// Values per parallel chunk when converting.
 const CHUNK: usize = 1 << 15;
 
+/// Uploaded frames kept between frames (enough for several stacked layers + playback lookahead);
+/// a frame with more distinct uploads keeps all of its own until submitted, then trims back to this cap ([`GpuCompositor::trim_uploads`]).
+const KEPT_UPLOADS: usize = 24;
+
 fn f32_to_f16_bytes(v: &[f32]) -> Vec<u8> {
     let mut out = vec![0u8; v.len() * 2];
     out.par_chunks_mut(CHUNK * 2).zip(v.par_chunks(CHUNK)).for_each(|(o, s)| {
@@ -766,18 +770,29 @@ impl GpuCompositor {
             }
         };
         self.uploads.insert(key, up);
-        self.evict_uploads();
         key
     }
 
-    /// Keep the most recent uploads (enough for several stacked layers + playback lookahead).
-    fn evict_uploads(&mut self) {
-        if self.uploads.len() > 24 {
-            let mut v: Vec<(u64, (usize, u32, u32))> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
-            v.sort_unstable();
-            for (_, k) in v.into_iter().take(self.uploads.len() - 24) {
-                self.uploads.remove(&k);
-            }
+    /// Count distinct uploads touched after `clock` (a frame's own distinct uploads, rather than
+    /// layer placements when several layers share an upload).
+    fn uploads_since(&self, clock: u64) -> usize {
+        self.uploads.values().filter(|u| u.last_used > clock).count()
+    }
+
+    /// Drop the least recently used uploads beyond [`KEPT_UPLOADS`], or beyond the `in_use` most
+    /// recent distinct ones when there are more (the uploads of the frame being drawn, before
+    /// trimming back to [`KEPT_UPLOADS`] with `in_use = 0` once submitted). Called once a frame's
+    /// layers are all uploaded, never between them: evicting while they upload dropped the bottom
+    /// layers of a stack deeper than the cap, which then drew nothing (#4803).
+    fn trim_uploads(&mut self, in_use: usize) {
+        let keep = KEPT_UPLOADS.max(in_use);
+        if self.uploads.len() <= keep {
+            return;
+        }
+        let mut v: Vec<(u64, (usize, u32, u32))> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
+        v.sort_unstable();
+        for (_, k) in v.into_iter().take(self.uploads.len() - keep) {
+            self.uploads.remove(&k);
         }
     }
 
@@ -969,6 +984,7 @@ impl GpuCompositor {
             .collect();
         let resolved: Vec<&PlanLayer> = layers.iter().zip(&cpu_fx).map(|(l, c)| c.as_ref().unwrap_or(l)).collect();
         let layers = resolved;
+        let upload_start = self.clock;
         let keys: Vec<(usize, u32, u32)> = layers
             .iter()
             .enumerate()
@@ -979,6 +995,8 @@ impl GpuCompositor {
                 self.upload(&l.frame, p)
             })
             .collect();
+        // Protect only this frame's distinct uploads during binding and submission.
+        self.trim_uploads(self.uploads_since(upload_start));
         // (bind group, None for a fixed-function layer or Some(region of the accumulator to copy
         // into the backdrop) for a layer that reads the destination; Some(None): off the output)
         let mut bind_groups = Vec::with_capacity(layers.len());
@@ -1149,6 +1167,8 @@ impl GpuCompositor {
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([enc.finish()]);
+        // Release any surplus uploads above the paused-frame cap once the draw is submitted.
+        self.trim_uploads(0);
         (if resolve { out_view } else { accum_view }, (w, h))
     }
 
@@ -1356,6 +1376,7 @@ impl GpuCompositor {
     /// CPU from the same frame). None when the working image does not fit in a texture.
     pub fn effect_image(&mut self, frame: &VideoFrame, fx: &filmcraft_render::plan::LayerFx) -> Option<(u32, u32, Vec<f32>)> {
         let key = self.upload(frame, None);
+        self.trim_uploads(1);
         let src = self.src_info(frame, key)?;
         let views = self.uploads.get(&key)?.views.clone();
         let (w, h) = (fx.size.0.max(1), fx.size.1.max(1));
