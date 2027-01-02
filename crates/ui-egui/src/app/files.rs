@@ -51,6 +51,7 @@ fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
     let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
     let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
     if let Ok(v) = &r {
+        app.show_timeline_import_details(v);
         if let Some(errs) = v.get("errors").and_then(Value::as_array)
             && !errs.is_empty()
         {

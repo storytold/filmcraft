@@ -127,6 +127,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut paths = Vec::new();
+    let mut import_details = Vec::new();
     let mut sequences = Vec::new();
     let mut documents = Vec::new();
     // the reports of other documents (caption files): what their readers skipped goes to the dialog
@@ -140,6 +141,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
             Ok(v) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
                 errors.extend(v.get("errors").and_then(Value::as_array).cloned().unwrap_or_default());
+                import_details.extend(v.get("documents").and_then(Value::as_array).into_iter().flatten().cloned());
                 if crate::host::is_project(&name) {
                     sequences.extend(v.get("sequences").and_then(Value::as_array).cloned().unwrap_or_default());
                     documents.extend(v.get("documents").and_then(Value::as_array).cloned().unwrap_or_default());
@@ -164,6 +166,10 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     if !documents.is_empty() {
         result["sequences"] = json!(sequences);
         result["documents"] = json!(documents);
+    }
+    if !import_details.is_empty() {
+        let reports = json!({"documents": import_details});
+        crate::post(move |w, _| w.app.show_timeline_import_details(&reports));
     }
     result
 }
