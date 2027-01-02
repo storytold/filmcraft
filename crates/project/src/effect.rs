@@ -480,18 +480,27 @@ fn audio(id: &'static str, name: &'static str, cat: &'static [&'static str], par
     EffectDef { id, name, kind: EffectKind::Audio, category: cat, params, intrinsic: false, accelerated: false, float32: true, yuv: false }
 }
 
-const ADJUST: &[&str] = &["Video Effects", "Adjust"];
 const BLUR: &[&str] = &["Video Effects", "Blur & Sharpen"];
+/// Former picker paths retained for clients filtering the effect list.
+pub fn previous_picker_path(id: &str) -> Option<&'static str> {
+    match id {
+        "black_white" | "channel_mix" | "color_pass" | "color_replace" | "gamma_correction" | "invert" | "rounded_crop" => Some("Video Effects/Image Control"),
+        "levels" | "proc_amp" | "extract" | "lighting_effects" => Some("Video Effects/Adjust"),
+        "alpha_adjust" => Some("Video Effects/Keying"),
+        "metadata_burnin" => Some("Video Effects/Video"),
+        "color_emboss" => Some("Video Effects/Stylize"),
+        _ => None,
+    }
+}
+
 const COLOR_CORR: &[&str] = &["Video Effects", "Color Correction"];
 const DISTORT: &[&str] = &["Video Effects", "Distort"];
 const GENERATE: &[&str] = &["Video Effects", "Generate"];
-const IMAGE_CONTROL: &[&str] = &["Video Effects", "Image Control"];
 const KEYING: &[&str] = &["Video Effects", "Keying"];
 const NOISE: &[&str] = &["Video Effects", "Noise & Grain"];
 const PERSPECTIVE: &[&str] = &["Video Effects", "Perspective"];
 const STYLIZE: &[&str] = &["Video Effects", "Stylize"];
 const TRANSFORM: &[&str] = &["Video Effects", "Transform"];
-const VIDEO: &[&str] = &["Video Effects", "Video"];
 const A_AMP: &[&str] = &["Audio Effects", "Amplitude and Compression"];
 const A_DELAY: &[&str] = &["Audio Effects", "Delay and Echo"];
 const A_FILTER: &[&str] = &["Audio Effects", "Filter and EQ"];
@@ -764,24 +773,24 @@ fn build_effects() -> Vec<EffectDef> {
             ],
         ),
         video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 25.0, 0.0, 100.0, "")]),
-        video("black_white", "Black & White", IMAGE_CONTROL, vec![]),
+        video("black_white", "Black & White", COLOR_CORR, vec![]),
         video(
             "color_pass",
             "Color Pass",
-            IMAGE_CONTROL,
+            COLOR_CORR,
             vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("similarity", "Similarity", 10.0, 0.0, 100.0, ""), b("reverse", "Reverse", false)],
         ),
-        video("gamma_correction", "Gamma Correction", IMAGE_CONTROL, vec![fs("gamma", "Gamma", 10.0, (1.0, 28.0), (1.0, 28.0), "", 0)]),
+        video("gamma_correction", "Gamma Correction", COLOR_CORR, vec![fs("gamma", "Gamma", 10.0, (1.0, 28.0), (1.0, 28.0), "", 0)]),
         video(
             "invert",
             "Invert",
-            IMAGE_CONTROL,
+            COLOR_CORR,
             vec![ch("channel", "Channel", &["RGB", "Red", "Green", "Blue", "Alpha"], 0), f("blend", "Blend With Original", 0.0, 0.0, 100.0, "%")],
         ),
         video(
             "levels",
             "Levels",
-            ADJUST,
+            COLOR_CORR,
             vec![
                 fs("in_black", "(RGB) Input Black Level", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
                 fs("in_white", "(RGB) Input White Level", 255.0, (0.0, 255.0), (0.0, 255.0), "", 0),
@@ -793,7 +802,7 @@ fn build_effects() -> Vec<EffectDef> {
         video(
             "proc_amp",
             "ProcAmp",
-            ADJUST,
+            COLOR_CORR,
             vec![
                 f("brightness", "Brightness", 0.0, -100.0, 100.0, ""),
                 fs("contrast", "Contrast", 100.0, (0.0, 200.0), (0.0, 200.0), "", 1),
@@ -804,7 +813,7 @@ fn build_effects() -> Vec<EffectDef> {
         video(
             "extract",
             "Extract",
-            ADJUST,
+            KEYING,
             vec![
                 fs("black", "Black Input Level", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
                 fs("white", "White Input Level", 255.0, (0.0, 255.0), (0.0, 255.0), "", 0),
