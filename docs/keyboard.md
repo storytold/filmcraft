@@ -42,6 +42,11 @@ Space toggles playback. J, K and L shuttle. Left and Right step a frame, or five
 I and O mark the range. N toggles snapping. Add Edit cuts only selected clips that span
 the playhead. When no selected clip spans it, Add Edit cuts targeted tracks, or all tracks
 if none are targeted. Add Edit to All Tracks ignores selection and targeting.
+
+Ctrl+Shift+D (Cmd+Shift+D on Mac) runs Ripple Delete in the Timeline. Elsewhere it keeps
+Apply Audio Transition. Ctrl+D (Cmd+D on Mac) still applies a video transition. This preset
+leaves out the shortcut for duplicating a clip.
+
 The magnetic main track and template library have no direct equivalents. Other shortcuts
 keep FilmCraft defaults unless a mapping above takes their key.
 

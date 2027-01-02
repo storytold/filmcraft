@@ -481,6 +481,8 @@ pub fn split(mac: bool) -> Vec<Entry> {
         ("clip.speedDuration", "Cmd+R", ""),
         ("graphics.newText", "Cmd+T", ""),
         ("edit.redo", "Cmd+Shift+Z", ""),
+        // A listed command gets exactly the listed keys: keep the History panel's pair (Left is Undo).
+        ("edit.redo", "Right", "History"),
     ]
 }
 

@@ -173,6 +173,9 @@ fn split_preset_maps_desktop_keys_and_exports_an_editable_copy() {
             assert_eq!(runs(&s.shortcuts, key, Some("Timeline"), platform).as_deref(), Some(id), "{platform:?} {key}");
         }
         assert_eq!(runs(&s.shortcuts, delete, Some("Script"), platform), other);
+        for (key, id) in [("Left", "edit.undo"), ("Right", "edit.redo")] {
+            assert_eq!(runs(&s.shortcuts, key, Some("History"), platform).as_deref(), Some(id), "{platform:?} {key} in History");
+        }
     }
     let dir = tempfile::tempdir().unwrap();
     let mut s = Session::default();

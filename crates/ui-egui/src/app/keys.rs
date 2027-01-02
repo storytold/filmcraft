@@ -115,6 +115,11 @@ impl FilmcraftApp {
             FirePhase::Repeat if id.starts_with("edit.paste") => return true,
             _ => {}
         }
+        // Alt with Left or Right moves a text field's caret by a word on Linux and Windows too, and the field leaves the
+        // key to the shortcuts as well: a set that nudges clips with it must not move one while the user types.
+        if id.starts_with("timeline.nudge") && ctx.text_edit_focused() {
+            return true;
+        }
         // Backspace in the History panel is its Delete Redoable Actions (it asks first), not the timeline's Clear.
         if self.ui.focused == PanelKind::History && id == "edit.clear" {
             if let Err(e) = menus::invoke(self, ctx, "history.deleteRedoable", json!({})) {

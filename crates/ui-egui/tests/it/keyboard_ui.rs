@@ -96,6 +96,30 @@ fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
     }
 }
 
+/// Alt+Left and Alt+Right nudge the selected clip, and only move the caret while the Effects search is being typed in.
+#[test]
+fn split_preset_nudges_no_clip_from_a_text_field() {
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::SPLIT_PRESET}));
+    let item = d.exec("file.newColorMatte", json!({"seconds": 2, "color": "#408080"}))["item"].clone();
+    d.exec("file.newSequence", json!({"fps": 25}));
+    d.exec("timeline.place", json!({"item": item, "track": "V1", "seconds": 4}));
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("timeline.select", json!({"clips": [clip.0]}));
+    let start = |d: &Driver| d.app().session.active_sequence().unwrap().find_item(clip).unwrap().1.start;
+    let placed = start(&d);
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.click("effects.search");
+    d.ok("ui.type", json!({"text": "gaussian blur"}));
+    for key in ["Alt+Left", "Alt+Right"] {
+        d.key(key);
+        assert_eq!(start(&d), placed, "{key} in the search");
+    }
+    d.focus("Timeline");
+    d.key("Alt+Right");
+    assert!(start(&d) > placed, "in the Timeline it nudges");
+}
+
 /// The tool commands arrive from the frontend after the engine has built its preset catalog.
 #[test]
 fn edit_preset_routes_tools_after_frontend_registration() {
