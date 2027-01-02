@@ -40,6 +40,30 @@ impl Driver {
 }
 
 #[test]
+fn monitor_guides_round_trip_without_overwriting_or_losing_existing_lines() {
+    let mut d = Driver::demo();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frame.json");
+    let request = |op: &str| json!({"id":format!("view.guideTemplates.{op}"),"params":{"monitor":"program","path":path}});
+    for (orientation, position) in [("horizontal", 31.5), ("vertical", 120.0)] {
+        d.ok("ui.menu.invoke", json!({"id":"view.addGuide","params":{"monitor":"program","orientation":orientation,"position":position}}));
+    }
+    let expected = d.program()["guides"].clone();
+    d.ok("ui.menu.invoke", request("export"));
+    assert_eq!(d.call("ui.menu.invoke", request("export"))["ok"], false);
+    d.menu("view.clearGuides");
+    d.ok("ui.menu.invoke", request("import"));
+    assert_eq!(d.program()["guides"], expected);
+    assert_eq!(d.program()["show_guides"], true);
+
+    for bad in [r#"{"guides":[{"vertical":true,"position":0},{}]}"#, r#"{"guides":[{"vertical":true,"position":1e300}]}"#, r#"{"guides":[]}"#] {
+        std::fs::write(&path, bad).unwrap();
+        assert_eq!(d.call("ui.menu.invoke", request("import"))["ok"], false);
+        assert_eq!(d.program()["guides"], expected);
+    }
+}
+
+#[test]
 fn view_menu_resolutions_and_display_modes() {
     let mut d = Driver::demo();
     d.exec("playhead.set", json!({"seconds": 2}));
