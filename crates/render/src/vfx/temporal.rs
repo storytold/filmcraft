@@ -34,10 +34,18 @@ pub fn posterize_time(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     }
 }
 
+/// `seconds` as the whole number of frames it stands for, or as it is when it is none. Echo Time is
+/// entered in milliseconds, and one frame at 24 fps is 41.67 of them: taken as it is, 42 ms back
+/// lies just before that frame, in the one that comes before it.
+fn whole_frames(seconds: f64, fps: f64) -> f64 {
+    let whole = (seconds * fps).round() / fps;
+    if (whole - seconds).abs() <= 0.000_501 { whole } else { seconds }
+}
+
 /// Echo: composites copies of the clip from earlier (negative Echo Time) or later frames.
 pub fn echo(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let Some(env) = cx.env else { return };
-    let dt = fv(e, "time", cx) as f64;
+    let dt = whole_frames(fv(e, "time", cx) as f64, env.frame_rate());
     let n = fv(e, "count", cx).clamp(0.0, 30.0) as usize;
     if n == 0 || dt.abs() < 1e-6 {
         return;

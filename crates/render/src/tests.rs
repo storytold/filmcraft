@@ -684,6 +684,50 @@ fn a_reversed_clip_shows_exactly_its_source_range() {
     assert_eq!(all, (10..=29).rev().collect::<Vec<_>>());
 }
 
+/// An Echo Time that is a whole number of frames, as near as milliseconds get to it, reads exactly
+/// that frame. 42 ms, one frame at 24 fps, used to read two frames back, and one frame ahead the
+/// frame shown.
+#[test]
+fn an_echo_of_whole_frames_reads_those_frames() {
+    let r = FrameRate::FPS_24;
+    let mut p = Project::new("e");
+    let g = GeneratorSource::new(Generator::ColorMatte { color: [0.2, 0.4, 0.6, 1.0] }, 64, 64, r, Tick(4 * TICKS_PER_SECOND));
+    let info = g.info().clone();
+    let item = p.add_item(
+        "ids",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(g.generator.clone()),
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    let src = Arc::new(NearestUnitSource { inner: g, asked: Default::default() });
+    let mut map = SourceMap::default();
+    map.0.insert(item, src.clone() as SharedSource);
+    let seq = p.new_sequence("s", SequenceSettings { width: 64, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+    let clip = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(96)), r).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+    for (seconds, echoes) in [(-0.042, [39, 38]), (-0.083, [38, 36]), (-0.208, [35, 30]), (0.042, [41, 42]), (0.083, [42, 44]), (-0.06, [38, 37])] {
+        let mut echo = filmcraft_project::effect::find_effect("echo").unwrap().instance();
+        echo.params.get_mut("time").unwrap().value = ParamValue::Float(seconds);
+        echo.params.get_mut("count").unwrap().value = ParamValue::Float(2.0);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects = vec![echo];
+        src.asked.lock().unwrap().clear();
+        render_sequence(&p, seq, r.tick_of(40), RenderOptions { scale: 1.0, ..Default::default() }, &map);
+        assert_eq!(*src.asked.lock().unwrap(), [vec![40], echoes.to_vec()].concat(), "Echo Time {seconds}");
+    }
+}
+
 #[test]
 fn over_black_rows_match_the_per_value_conversion() {
     let mut v: Vec<f32> = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.0, 1.0, 0.499_999_97, 1e-30, 0.999_999_9, 2.0, -1.0].to_vec();
