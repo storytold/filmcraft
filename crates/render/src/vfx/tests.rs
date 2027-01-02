@@ -759,6 +759,16 @@ fn track_matte_uses_the_other_tracks_alpha_and_luma() {
     assert!(close(o.get(1, 1)[3], 1.0, 1e-3) && close(o.get(6, 1)[3], 0.0, 1e-4));
 }
 
+/// Color Key takes coverage away and leaves the colour of what stays, a highlight above white included.
+#[test]
+fn color_key_keeps_values_above_white() {
+    let highlight = [3.0, 1.5, 1.2];
+    let img = Image::filled(2, 2, [highlight[0], highlight[1], highlight[2], 1.0]);
+    let p = run("color_key", &inst("color_key"), &img, &cx()).get(0, 0);
+    assert!(p[3] > 0.99, "a colour far from the key stays: {p:?}");
+    assert!((0..3).all(|k| (p[k] - highlight[k]).abs() < 0.01), "{p:?}");
+}
+
 /// 4-Color Gradient has a position for each colour (#3682); the old fixed ones are the defaults.
 #[test]
 fn four_color_gradient_points_default_to_the_old_positions_and_move() {
