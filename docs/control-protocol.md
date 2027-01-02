@@ -166,8 +166,8 @@ the export channel count set by `audio.channels` in `file.exportMedia`.
 `of: "clips"` returns a reading per audio clip ID (or the selected audio clips in the active sequence),
 using Auto-Match's clip signal before Volume, including active proxies.
 Each reading includes `channels`, the number of channels fed to the meter, or null if the meter
-didn't run. Clips are measured in mono or stereo. A track has two channels even on a mono Mix,
-or six for a 5.1 track.
+didn't run. Clips are measured in mono or stereo. For a track, the meter receives six channels
+if the track feeds a 5.1 Mix or submix and two otherwise, even for a mono Mix.
 Nested sequences return `skipped: "nested sequence"` with null clip readings.
 Use `of: "track"` or `of: "mix"` to include their audio.
 When `range`, `startSeconds` and `endSeconds` are omitted, the range is `entire`. Supplying
