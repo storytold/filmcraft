@@ -404,6 +404,24 @@ fn reset_appearance_saves_and_drops_a_pending_pick() {
     assert_eq!(shown(&mut d), ModeChoice::Dark, "the default appearance, not the discarded Light");
 }
 
+/// Settings ▸ General ▸ Show Tool Tips reaches the tool tips of the panels' controls, not only egui's own.
+#[test]
+fn show_tool_tips_off_hides_a_buttons_tool_tip() {
+    let mut d = Driver::demo();
+    d.wait_for("timeline.toggle.snap");
+    let [x, y, w, h] = d.element("timeline.toggle.snap").expect("the Snap button");
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x + w / 2.0, y + h / 2.0)));
+    let shows = |d: &mut Driver| {
+        d.frames(20);
+        d.harness.query_all_by_role(egui::accesskit::Role::Tooltip).next().is_some()
+    };
+    assert!(shows(&mut d), "the premise: resting on Snap shows its tool tip");
+    d.exec("prefs.set", json!({"key": "general.showToolTips", "value": false}));
+    assert!(!shows(&mut d), "no tool tip while Show Tool Tips is off");
+    d.exec("prefs.set", json!({"key": "general.showToolTips", "value": true}));
+    assert!(shows(&mut d), "and it comes back when switched on");
+}
+
 #[test]
 fn preferences_sidebar_keeps_the_clicked_page() {
     let mut d = Driver::demo();
