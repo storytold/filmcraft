@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "filmcraft.vertical-short",
+  "name": "Vertical Short Video",
+  "aspect": [9, 16],
+  "note": "A general layout for vertical short videos. The numbers are our own round numbers and are approximate: no player shows exactly these areas.",
+  "free": { "x": 0.11, "y": 0.15, "w": 0.71, "h": 0.50 },
+  "shapes": [
+    { "type": "rect", "x": 0, "y": 0, "w": 1, "h": 0.15, "label": "Top bar" },
+    { "type": "rect", "x": 0, "y": 0.65, "w": 0.82, "h": 0.35, "label": "Name and caption" },
+    { "type": "rect", "x": 0, "y": 0.15, "w": 0.11, "h": 0.50 },
+    { "type": "rect", "x": 0.82, "y": 0.15, "w": 0.18, "h": 0.25 },
+    { "type": "roundRect", "x": 0.82, "y": 0.40, "w": 0.18, "h": 0.60, "radius": 0.02, "label": "Buttons" },
+    { "type": "circle", "cx": 0.91, "cy": 0.47, "r": 0.04, "fill": false },
+    { "type": "circle", "cx": 0.91, "cy": 0.57, "r": 0.04, "fill": false },
+    { "type": "circle", "cx": 0.91, "cy": 0.67, "r": 0.04, "fill": false },
+    { "type": "circle", "cx": 0.91, "cy": 0.77, "r": 0.04, "fill": false },
+    { "type": "line", "x1": 0, "y1": 0.99, "x2": 1, "y2": 0.99, "label": "Progress bar" }
+  ]
+}
