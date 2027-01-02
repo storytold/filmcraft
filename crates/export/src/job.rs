@@ -325,7 +325,7 @@ fn pick_encoder(
 impl Exporter {
     /// Set up an export (encoder, output size, colour signalling); sets `progress.total`.
     pub fn new(project: Arc<Project>, seq: ItemId, settings: &ExportSettings, progress: &Progress) -> Result<Self> {
-        timed(Stage::Setup, || Self::set_up(project, seq, settings, progress))
+        crate::with_cancel(progress.cancel.clone(), || timed(Stage::Setup, || Self::set_up(project, seq, settings, progress)))
     }
 
     fn set_up(project: Arc<Project>, seq: ItemId, settings: &ExportSettings, progress: &Progress) -> Result<Self> {
@@ -619,6 +619,10 @@ impl Exporter {
 
     /// Render, encode and mux the next batch (or finish the file).
     pub fn step(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
+        crate::with_cancel(progress.cancel.clone(), || self.advance(sources, progress))
+    }
+
+    fn advance(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         if progress.cancel.load(Ordering::Relaxed) {
             self.ahead = None;
             return Err(ExportError::Cancelled);
