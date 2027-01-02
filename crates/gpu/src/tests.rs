@@ -715,8 +715,11 @@ fn gpu_adjustment_step_matches_cpu_between_layers() {
         effect("lumetri", &[("contrast", 20.0), ("exposure", -0.25), ("vignette_amount", -3.0)]),
     ];
     let ops: Vec<FxOp> = chain.iter().map(|e| FxOp::eval(e, &cx, w, h).filter(FxOp::gpu_ok).expect("GPU op")).collect();
-    let plan =
-        FramePlan::Composite { width: w, height: h, steps: vec![PlanStep::Layers(vec![below]), PlanStep::Adjust { ops }, PlanStep::Layers(vec![above])] };
+    let plan = FramePlan::Composite {
+        width: w,
+        height: h,
+        steps: vec![PlanStep::Layers(vec![below]), PlanStep::Adjust { ops, opacity: 1.0 }, PlanStep::Layers(vec![above])],
+    };
     let reference = execute_cpu(&plan);
     // with the effect stage the step runs on the GPU; without one (a device that fails its
     // validation) the frame is composited on the CPU, with the same picture
@@ -763,6 +766,91 @@ fn gpu_adjustment_step_matches_cpu_between_layers() {
         assert_eq!((ew8 as usize, eh8 as usize), (w, h));
         assert_eq!(rgba8, filmcraft_render::Image { w, h, px }.over_black_rgba8(), "stage {stage}: export rgba8 matches float export over black");
         let want = if stage { (4, 0) } else { (0, 3) };
+        assert_eq!((c.gpu_adjustments, c.cpu_adjustments), want, "stage {stage}");
+    }
+}
+
+/// An adjustment layer at 40 % opacity mixes the adjusted picture over the original canvas, as
+/// the CPU does. A Normal "over" of the adjusted picture would not match on a partly transparent
+/// canvas, which this scene uses.
+#[test]
+fn gpu_adjustment_step_below_full_opacity_matches_cpu() {
+    use filmcraft_render::gpufx::FxOp;
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let (w, h) = (128usize, 72usize);
+    let below = {
+        let px = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                [x * 0.7, y * 0.7, 0.35 * (1.0 - x), 0.7]
+            })
+            .collect();
+        PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px)), Affine::IDENTITY, 1.0, Blend::Normal)
+    };
+    let above = {
+        let px = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                if (40..70).contains(&x) && (20..40).contains(&y) { [0.0, 0.0, 1.0, 1.0] } else { [0.0; 4] }
+            })
+            .collect();
+        PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px)), Affine::IDENTITY, 1.0, Blend::Normal)
+    };
+    let invert = filmcraft_project::find_effect("invert").unwrap().instance();
+    let cx = filmcraft_render::effects::FxCtx {
+        t: filmcraft_time::Tick::ZERO,
+        px_scale: 1.0,
+        mask_scale: 1.0,
+        seconds: 0.0,
+        timecode: "",
+        clip_name: "",
+        project: None,
+        env: None,
+        frame_rate: 24.0,
+        working: filmcraft_color::WorkingSpace::Rec709,
+    };
+    let ops: Vec<FxOp> = vec![FxOp::eval(&invert, &cx, w, h).filter(FxOp::gpu_ok).expect("GPU invert")];
+    let plan = FramePlan::Composite {
+        width: w,
+        height: h,
+        steps: vec![PlanStep::Layers(vec![below]), PlanStep::Adjust { ops, opacity: 0.4 }, PlanStep::Layers(vec![above])],
+    };
+    let reference = execute_cpu(&plan);
+    for stage in [true, false] {
+        let mut c = GpuCompositor::new(&dev, &q);
+        if stage && c.fx.is_none() {
+            eprintln!("no effect stage on this device; skipping its half");
+            continue;
+        }
+        if !stage {
+            c.fx = None;
+        }
+        c.composite_prepared(&plan, Some(&prepare(&plan)));
+        let (_, _, gpu) = c.read_output().expect("readback");
+        let mut diffs: Vec<u32> = reference
+            .over_black_rgba8()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(gpu.as_chunks::<4>().0)
+            .map(|(a, b)| (0..3).map(|k| a[k].abs_diff(b[k]) as u32).max().unwrap())
+            .collect();
+        diffs.sort_unstable();
+        let p99 = diffs[diffs.len() * 99 / 100];
+        let mean = diffs.iter().sum::<u32>() as f64 / diffs.len() as f64;
+        eprintln!("adjustment opacity 40 %, stage {stage}: p99 {p99}, mean {mean:.3}");
+        assert!(p99 <= 6 && mean < 1.5, "adjustment opacity 40 %, stage {stage}: p99 {p99}, mean {mean}");
+        let (ew, eh, px) = c.render_export_prepared(&plan, Some(&prepare(&plan))).expect("export render");
+        assert_eq!((ew as usize, eh as usize), (w, h));
+        let worst = px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        eprintln!("adjustment opacity 40 %, stage {stage}, export: max |GPU - CPU| {worst}");
+        assert!(worst < 0.02, "stage {stage}: export render of the 40 % adjustment step differs by {worst}");
+        let i = (30 * w + 55) * 4;
+        assert_eq!(px.get(i..i + 4), Some(&[0.0, 0.0, 1.0, 1.0][..]), "the layer above the adjustment layer is untouched");
+        let want = if stage { (2, 0) } else { (0, 2) };
         assert_eq!((c.gpu_adjustments, c.cpu_adjustments), want, "stage {stage}");
     }
 }

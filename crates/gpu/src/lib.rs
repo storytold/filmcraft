@@ -73,6 +73,8 @@ pub struct GpuCompositor {
     layer_pipeline: wgpu::RenderPipeline,
     /// Blend modes that read the destination: `fs_blend`, no fixed-function blending.
     blend_pipeline: wgpu::RenderPipeline,
+    /// Adjustment layer below 100 % opacity: mix the adjusted picture over the original canvas.
+    adjust_mix_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
     layer_bgl: wgpu::BindGroupLayout,
     blend_bgl: wgpu::BindGroupLayout,
@@ -476,6 +478,22 @@ impl GpuCompositor {
             multiview_mask: None,
             cache: None,
         });
+        let adjust_mix_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("adjust-mix"),
+            layout: Some(&bpl),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_adjust_mix"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: ACCUM_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let fpl =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("final"), bind_group_layouts: &[Some(&final_bgl)], immediate_size: 0 });
         let final_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -536,6 +554,7 @@ impl GpuCompositor {
             queue: queue.clone(),
             layer_pipeline,
             blend_pipeline,
+            adjust_mix_pipeline,
             final_pipeline,
             layer_bgl,
             blend_bgl,
@@ -1213,8 +1232,8 @@ impl GpuCompositor {
                     }
                     transitions += 1;
                 }
-                PlanStep::Adjust { ops } => {
-                    if self.adjust(&canvas, dims, ops).is_none() {
+                PlanStep::Adjust { ops, opacity } => {
+                    if self.adjust(&canvas, dims, ops, *opacity).is_none() {
                         if let Some(f) = self.fx.as_mut() {
                             f.end_frame();
                         }
@@ -1281,9 +1300,10 @@ impl GpuCompositor {
 
     /// The adjustment layer `ops` on the accumulator (`canvas`, of size `w`×`h`): it is drawn
     /// into the effect stage's working image as a linear premultiplied RGBA source, the effects
-    /// run there, and the result replaces the accumulator. None when the stage can't run them
-    /// (nothing is drawn then).
-    fn adjust(&mut self, canvas: &wgpu::TextureView, (w, h): (u32, u32), ops: &[filmcraft_render::gpufx::FxOp]) -> Option<()> {
+    /// run there, and the result replaces the accumulator at opacity 100 %, or is mixed back over
+    /// the original canvas by `opacity` below that (the CPU's `mask::mix`). None when the stage
+    /// can't run them (nothing is drawn then).
+    fn adjust(&mut self, canvas: &wgpu::TextureView, (w, h): (u32, u32), ops: &[filmcraft_render::gpufx::FxOp], opacity: f32) -> Option<()> {
         let rgba = SrcInfo {
             kind: 1,
             code_scale: 1.0,
@@ -1312,21 +1332,47 @@ impl GpuCompositor {
         });
         let lfx = filmcraft_render::plan::LayerFx { size: (w, h), decimation: 1, turns: 0, ops: ops.to_vec() };
         let job = self.fx.as_mut()?.job(&self.device, &self.queue, &lfx, sbg, &self.dummy)?;
-        let buf = self.uniform_buffer(&Self::uniforms(&rgba, &identity, 1.0, Blend::Normal, (w, h)));
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("adjust-result"),
-            layout: &self.layer_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&job.result) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.dummy) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.dummy) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.dummy) },
-            ],
-        });
+        let mix = opacity < 1.0 - 1e-6;
+        let buf = self.uniform_buffer(&Self::uniforms(&rgba, &identity, if mix { opacity } else { 1.0 }, Blend::Normal, (w, h)));
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-adjust") });
+        // Keep the original canvas before the effects run: a mix below 100 % needs it.
+        let backdrop = mix.then(|| {
+            let view = Self::target(&self.device, &mut self.backdrop, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_DST);
+            if let (Some((src, ..)), Some((dst, ..))) = (&self.accum, &self.backdrop) {
+                enc.copy_texture_to_texture(src.as_image_copy(), dst.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+            }
+            view
+        });
         self.fx.as_ref()?.record(&mut enc, &job);
-        {
+        if let Some(backdrop) = backdrop {
+            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("adjust-mix"),
+                layout: &self.blend_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&job.result) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&backdrop) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+                ],
+            });
+            let mut pass = accum_pass(&mut enc, canvas, wgpu::LoadOp::Load);
+            pass.set_pipeline(&self.adjust_mix_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.draw(0..6, 0..1);
+        } else {
+            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("adjust-result"),
+                layout: &self.layer_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&job.result) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+                ],
+            });
             // cleared, then drawn "over" nothing: the adjusted picture replaces the canvas
             let mut pass = accum_pass(&mut enc, canvas, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
             pass.set_pipeline(&self.layer_pipeline);

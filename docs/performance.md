@@ -294,9 +294,10 @@ freed pages over a few seconds (892 MB right after the export in both cases, 726
 ## Results (adjustment layers on the GPU compositor, main → after)
 
 An adjustment layer anywhere at a time sent the whole frame to the CPU renderer (`plan::layered_at`),
-so Export ▸ GPU Rendering did nothing for the frames under one. A full-frame adjustment layer at
-100 % opacity, Normal, unmasked and with only GPU effects is now a `PlanStep::Adjust`: its effects
-run in the GPU effect stage on the composite of the tracks below. Windows 11 Pro 26300, Xeon
+so Export ▸ GPU Rendering did nothing for the frames under one. A full-frame adjustment layer in
+Normal, unmasked and with only GPU effects is now a `PlanStep::Adjust`: its effects run in the GPU
+effect stage on the composite of the tracks below, and opacity below 100 % mixes that result over
+the canvas. Windows 11 Pro 26300, Xeon
 E5-2680 v4 (14 cores / 28 threads), RTX 5060 8 GB (driver 617.14), 2026-10-23, release builds of
 main 20f02b9a and of the change with `cargo build --release -p filmcraft -p filmcraft-cli`, two
 alternating rounds, `filmcraft-cli … run` of `file.exportMedia` (H.264, `gpuRendering` and

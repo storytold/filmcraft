@@ -635,6 +635,15 @@ mod tests {
         }
         {
             let (mut p, mut m) = (Project::new("x"), SourceMap::default());
+            let seq = p.new_sequence("s", settings.clone(), 2, 0, None);
+            patch(&mut p, &mut m, seq);
+            adjustment_layer(&mut p, seq, 1);
+            let clip = p.sequence(seq).unwrap().video_tracks[1].items[0].id;
+            set_param(&mut p, seq, clip, "opacity", "opacity", 40.0);
+            cases.push(("an adjustment layer at 40 % opacity", p, seq, m, 1));
+        }
+        {
+            let (mut p, mut m) = (Project::new("x"), SourceMap::default());
             let seq = p.new_sequence("s", settings.clone(), 3, 0, None);
             patch(&mut p, &mut m, seq);
             adjustment_layer(&mut p, seq, 1);

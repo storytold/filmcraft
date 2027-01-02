@@ -430,6 +430,16 @@ fn fs_blend(in: VOut) -> @location(0) vec4<f32> {
     return vec4(sp.rgb * (1.0 - da) + d.rgb * (1.0 - sa) + sa * da * mixed, sa + da - sa * da);
 }
 
+// Adjustment layer below 100 % opacity: mix the adjusted picture (`tex0`) over the original
+// canvas (`backdrop`) by `u.p0.x`, as `mask::mix` does on premultiplied pixels. Written without
+// fixed-function blending: a Normal "over" would not match the mix on a partly transparent canvas.
+@fragment
+fn fs_adjust_mix(in: VOut) -> @location(0) vec4<f32> {
+    let adjusted = textureLoad(tex0, vec2<i32>(in.pos.xy), 0);
+    let original = textureLoad(backdrop, vec2<i32>(in.pos.xy), 0);
+    return mix(original, adjusted, clamp(u.p0.x, 0.0, 1.0));
+}
+
 // ---- final pass: accumulator (linear premul) over black → sRGB target
 
 @group(0) @binding(0) var accum: texture_2d<f32>;
