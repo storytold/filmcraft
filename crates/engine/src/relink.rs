@@ -223,7 +223,9 @@ pub struct Candidate {
     /// The file as the check read it: where it was, its stamp and its identity, from the one open
     /// [`Self::source`] reads (`MediaPool::open_input`). Linking records it as the item's record of
     /// its original, so the record is of the candidate that passed the checks, whatever its path
-    /// names by the time the link is made.
+    /// names by the time the link is made. A check given a [`RecordMemo`] may take it from an
+    /// earlier open of an unchanged file instead, so a candidate that is linked is checked without
+    /// one.
     #[serde(skip)]
     pub record: Option<FileRecord>,
     #[serde(skip)]
@@ -243,9 +245,10 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     check_candidate_memo(s, item, path, o, &mut RecordMemo::new())
 }
 
-/// What reading a candidate file gave (its record, with the content fingerprint), by path: one
-/// command's checks (the search, Auto Relink, Relink Others) check the stamp on each open and share
-/// fingerprints for unchanged files.
+/// What reading a candidate file gave (its record, with the content fingerprint), by path: the
+/// checks of one command that only lists or ranks candidates (the search, the choice among
+/// candidates of Auto Relink by folder) check the stamp on each open and share fingerprints for
+/// unchanged files. A candidate that is linked is not taken from it (see [`Candidate::record`]).
 pub type RecordMemo = std::collections::HashMap<String, std::result::Result<filmcraft_project::FileRecord, String>>;
 
 /// [`check_candidate`] taking the reads of earlier checks from `memo`, and adding its own.
@@ -268,7 +271,8 @@ pub fn check_candidate_memo(s: &Session, item: ItemId, path: &str, o: &MatchOpti
         c.problems.push(format!("extension differs (.{ne} vs .{oe})"));
     }
     // one open of the file gives its identity for the check, its record and, past the checks, the
-    // source the item reads
+    // source the item reads; with a memo of an unchanged file, its identity and record come from
+    // the earlier open (see `RecordMemo`)
     let read = crate::media_pool::Input::open(path, &*s.services)
         .and_then(|input| {
             let record = match memo.get(path) {
@@ -563,8 +567,6 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
     let remap = derive_remap(old, new);
     let new_dir = Path::new(new).parent().map(Path::to_path_buf);
     let mut out = Vec::new();
-    // a file several missing items name the same way is read once for all of them
-    let mut memo = RecordMemo::new();
     for m in scan(&s.project, &s.media, &*s.services) {
         let id = ItemId(m.item);
         if id == skip || m.status != "missing" {
@@ -583,7 +585,7 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
             if s.services.file_size(&p).is_err() {
                 continue;
             }
-            if let Ok(c) = check_candidate_memo(s, id, &p, o, &mut memo)
+            if let Ok(c) = check_candidate(s, id, &p, o)
                 && c.ok
             {
                 out.push(Plan { item: id, cand: c });
@@ -646,12 +648,10 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     let missing: Vec<Missing> = scan(&s.project, &s.media, &*s.services).into_iter().filter(|m| m.status == "missing").collect();
     let mut plans = Vec::new();
     let mut failed = Vec::new();
-    // a candidate checked for several missing items is read once for all of them
-    let mut memo = RecordMemo::new();
     if let (Some(from), Some(to)) = (str_p(p, "from"), str_p(p, "to")) {
         for m in &missing {
             let Some(np) = apply_remap(&m.path, from, to) else { continue };
-            match check_candidate_memo(s, ItemId(m.item), &np, &o, &mut memo) {
+            match check_candidate(s, ItemId(m.item), &np, &o) {
                 Ok(c) if c.ok => plans.push(Plan { item: ItemId(m.item), cand: c }),
                 Ok(c) => failed.push(json!({"item": m.item, "path": np, "problems": c.problems})),
                 Err(e) => failed.push(json!({"item": m.item, "path": np, "problems": [e.to_string()]})),
@@ -659,20 +659,32 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
         }
     } else if let Some(folder) = str_p(p, "folder") {
         let index = index_folder(Path::new(folder), 20_000);
+        // Each file of the folder is read once for all the items that name it, to choose among the
+        // candidates. What is linked is checked anew (below): the record a link stores has to
+        // come from the open its source comes from, not from an earlier open of the path.
+        let mut memo = RecordMemo::new();
         for m in &missing {
+            let item = ItemId(m.item);
             let key = m.file_name.to_ascii_lowercase();
-            let mut best: Option<Candidate> = None;
+            let mut best: Option<(Candidate, bool)> = None;
             for cand in index.get(&key).into_iter().flatten() {
-                if let Ok(c) = check_candidate_memo(s, ItemId(m.item), &cand.to_string_lossy(), &o, &mut memo)
+                let path = cand.to_string_lossy();
+                let reused = matches!(memo.get(&*path), Some(Ok(_)));
+                if let Ok(c) = check_candidate_memo(s, item, &path, &o, &mut memo)
                     && c.ok
-                    && best.as_ref().is_none_or(|b| c.score > b.score)
+                    && best.as_ref().is_none_or(|(b, _)| c.score > b.score)
                 {
-                    best = Some(c);
+                    best = Some((c, reused));
                 }
             }
-            match best {
-                Some(c) => plans.push(Plan { item: ItemId(m.item), cand: c }),
-                None => failed.push(json!({"item": m.item, "path": m.path, "problems": ["no matching file found"]})),
+            let Some((c, reused)) = best else {
+                failed.push(json!({"item": m.item, "path": m.path, "problems": ["no matching file found"]}));
+                continue;
+            };
+            match if reused { check_candidate(s, item, &c.path, &o) } else { Ok(c) } {
+                Ok(c) if c.ok => plans.push(Plan { item, cand: c }),
+                Ok(c) => failed.push(json!({"item": m.item, "path": c.path, "problems": c.problems})),
+                Err(e) => failed.push(json!({"item": m.item, "path": m.path, "problems": [e.to_string()]})),
             }
         }
     } else {

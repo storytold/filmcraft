@@ -170,45 +170,51 @@ impl crate::Services for CountingFs {
     }
 }
 
-/// Missing items of one file, which is in another folder: Auto Relink (by folder and by prefix)
-/// and Relink Others fingerprint it once for all of them, as the search does, and link them all.
+/// Three missing items of one file, which is found in two places of a folder: Auto Relink by
+/// folder reads each candidate once to choose and reads the chosen file again for each item it
+/// links after the first, because a link stores the record of its own read. Auto Relink by prefix
+/// and Relink Others check each item on its own.
 #[test]
 fn auto_relink_and_relink_others_read_a_shared_candidate_once() {
     use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
     let root = tmp_dir("relink-shared-read");
     let (media, found) = (root.join("Media"), root.join("Found"));
     std::fs::create_dir_all(&media).unwrap();
-    std::fs::create_dir_all(&found).unwrap();
+    std::fs::create_dir_all(found.join("copy")).unwrap();
     let a = media.join("a.mov");
     make_movie(&a, DemoScene::Aurora, W, H, 12);
     assert!(std::fs::metadata(&a).unwrap().len() < crate::relink::FINGERPRINT_SPAN as u64);
-    // three items of `a`, which then moves to `found`; the count starts at the link
+    // three items of `a`, which then moves to `found` (with a copy beside it); the count starts
+    // at the link
     let moved = || {
         let (mut s, items, _) = session_with(&[&a, &a, &a]);
+        std::fs::copy(&a, found.join("copy").join("a.mov")).unwrap();
         std::fs::rename(&a, found.join("a.mov")).unwrap();
         let counts = Arc::new(AtomicUsize::new(0));
         s.services = Arc::new(CountingFs(counts.clone()));
         (s, items, counts)
     };
-    let back = || std::fs::rename(found.join("a.mov"), &a).unwrap();
+    let back = || {
+        std::fs::rename(found.join("a.mov"), &a).unwrap();
+        std::fs::remove_file(found.join("copy").join("a.mov")).unwrap();
+    };
 
     let (mut s, _, counts) = moved();
     let r = s.execute("media.autoRelink", json!({"folder": found.to_string_lossy()})).unwrap();
     assert_eq!(r["relinked"].as_array().unwrap().len(), 3, "{r}");
-    assert_eq!(counts.load(Ordering::SeqCst), 1, "by folder: one fingerprint for the three items");
+    assert_eq!(counts.load(Ordering::SeqCst), 4, "two candidates read once, and two of the links read theirs again");
     back();
 
     let (mut s, _, counts) = moved();
     let r = s.execute("media.autoRelink", json!({"from": media.to_string_lossy(), "to": found.to_string_lossy()})).unwrap();
     assert_eq!(r["relinked"].as_array().unwrap().len(), 3, "{r}");
-    assert_eq!(counts.load(Ordering::SeqCst), 1, "by prefix: one fingerprint for the three items");
+    assert_eq!(counts.load(Ordering::SeqCst), 3, "by prefix: one read for each item");
     back();
 
-    // the linked item's own check, then one read for the two others
     let (mut s, items, counts) = moved();
     let r = s.execute("media.relink", json!({"item": items[0].0, "path": found.join("a.mov").to_string_lossy()})).unwrap();
     assert_eq!(r["relinked"].as_array().unwrap().len(), 3, "{r}");
-    assert_eq!(counts.load(Ordering::SeqCst), 2, "relink others: one fingerprint for the item, one for the others");
+    assert_eq!(counts.load(Ordering::SeqCst), 3, "relink others: one read for each item");
     let _ = std::fs::remove_dir_all(&root);
 }
 
