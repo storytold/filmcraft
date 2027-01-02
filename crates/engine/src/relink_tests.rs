@@ -109,6 +109,44 @@ fn auto_relink_by_prefix_and_by_folder_search() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// #3999: a folder search that finds a clip's file but refuses it says which checks failed, as a
+/// folder remap does. Only a file that isn't there is reported as not found.
+#[test]
+fn a_folder_search_says_why_it_refused_the_file_it_found() {
+    let root = tmp_dir("relink-refused");
+    let (path, items) = saved_project(&root);
+    let (gone, other) = (root.join("Media"), root.join("Other"));
+    std::fs::rename(&gone, root.join("Zed")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    // the name of the first clip on longer, larger footage; nothing of the second clip's name
+    make_movie(&other.join("a.mov"), DemoScene::Dunes, W * 2, H * 2, 24);
+    let failure = |params: serde_json::Value, item: ItemId| {
+        let r = open(&path).execute("media.autoRelink", params).unwrap();
+        r["failed"].as_array().unwrap().iter().find(|f| f["item"] == json!(item.0)).cloned().unwrap_or_else(|| panic!("{r}"))
+    };
+    for (checks, why) in [
+        (json!({}), "not the same file"),
+        (json!({"clipId": false}), "duration differs"),
+        (json!({"clipId": false, "duration": false}), "video differs"),
+        (json!({"clipId": false, "metadata": false}), "duration differs"),
+    ] {
+        let search = json!({"folder": other.to_string_lossy(), "match": checks});
+        let found = failure(search.clone(), items[0]);
+        assert!(found["problems"][0].as_str().unwrap().starts_with(why), "{checks}: {found}");
+        assert_eq!(std::path::Path::new(found["path"].as_str().unwrap()), other.join("a.mov"), "it names the file it refused");
+        let remapped = failure(json!({"from": gone.to_string_lossy(), "to": other.to_string_lossy(), "match": checks}), items[0]);
+        assert_eq!(found["problems"], remapped["problems"], "{checks}: both ways to relink agree");
+
+        let absent = failure(search, items[1]);
+        assert_eq!(absent["problems"], json!(["no matching file found"]));
+        assert_eq!(std::path::Path::new(absent["path"].as_str().unwrap()), gone.join("b.mov"));
+    }
+    // a refused file met first doesn't keep the clip's own file, further on, from being linked
+    let r = open(&path).execute("media.autoRelink", json!({"folder": root.to_string_lossy()})).unwrap();
+    assert_eq!((r["relinked"].as_array().unwrap().len(), &r["failed"]), (2, &json!([])), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.
