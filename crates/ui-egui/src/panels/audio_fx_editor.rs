@@ -11,7 +11,8 @@
 //! Automation ids (`<fx>` = effect id): `fxEditor.<fx>.plot`, `fxEditor.<fx>.node.<band>` (EQ
 //! nodes: hp, low, b1, b2, mid, b4, b5, high, lp), `fxEditor.<fx>.toggle.<param>` (on/off,
 //! solo, bypass…), `fxEditor.<fx>.param.<param>` (sliders), `fxEditor.<fx>.xo.thumb.0…2` (crossover
-//! handles), `fxEditor.<fx>.reset`, `fxEditor.<fx>.close`.
+//! handles), `fxEditor.<fx>.reset`, `fxEditor.<fx>.close`. A track insert's parametric equaliser
+//! also shows the live spectrum of its signal behind the curve ([`super::fx_spectrum`]).
 
 use filmcraft_project::{ClipId, EffectInstance, ParamKind, ParamValue, TrackId};
 use filmcraft_time::Tick;
@@ -52,6 +53,8 @@ pub(crate) struct FxEditorDialog {
     target: FxTarget,
     view: Option<FxView>,
     edits: Vec<FxEdit>,
+    spectrum: Option<super::fx_spectrum::Spectrum>,
+    toggles: Vec<super::fx_spectrum::SpectrumToggle>,
 }
 
 struct FxView {
@@ -63,6 +66,10 @@ struct FxView {
     inputs: (u64, Tick, u64),
     /// The curves' revision, bumped whenever `inputs` change.
     revision: u64,
+    /// The live spectrum to draw behind the curve, and the analyser's switches `(shown, input
+    /// side)` where the target has one (a track insert's parametric equaliser).
+    spectrum: Option<super::fx_spectrum::SpectrumPicture>,
+    analyzer: Option<(bool, bool)>,
 }
 
 struct FxEdit {
@@ -114,7 +121,7 @@ impl craft::ui::dialog::StackDialog for FxEditorDialog {
             .resizable(false)
             .buttons([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")])
             .show(ui, |ui, _| match view.inst.effect.as_str() {
-                "parametric_eq" => hosted_parametric(ui, view, &mut self.edits),
+                "parametric_eq" => hosted_parametric(ui, view, &mut self.edits, &mut self.toggles),
                 "graphic_eq" | "graphic_eq_20" | "graphic_eq_30" => hosted_graphic(ui, view, &mut self.edits),
                 "dynamics_rack" => hosted_dynamics(ui, view, &mut self.edits),
                 "multiband_compressor" => hosted_multiband(ui, view, &mut self.edits),
@@ -394,8 +401,8 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     });
 }
 
-fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
-    use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotKind, PlotNode, ResponsePlot};
+fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, toggles: &mut Vec<super::fx_spectrum::SpectrumToggle>) {
+    use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotKind, PlotNode, PlotSpectrum, ResponsePlot};
     use craft::behavior::{EditEvent, Mixed};
     use craft::ui::buttons::ToggleButton;
     use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -428,6 +435,9 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
             .nodes(nodes);
         if let Some(dsp) = &dsp {
             plot = plot.curve(PlotCurve::new(|frequency| dsp.response_db(frequency), view.revision));
+        }
+        if let Some(picture) = &view.spectrum {
+            plot = plot.spectrum(PlotSpectrum::new(&picture.levels, super::fx_spectrum::RANGE_DB).peaks(&picture.peaks).series(super::fx_spectrum::SERIES));
         }
         let out = plot.show(ui);
         for ((label, band, has_gain), node) in PEQ_NODES.into_iter().zip(out.nodes) {
@@ -481,6 +491,14 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
                     node: None,
                 });
             }
+        }
+        if let Some((shown, input)) = view.analyzer {
+            Row::new().show(ui, |ui, _| {
+                let show = ToggleButton::new(tl!("Spectrum"), Bind::given(shown)).automation_key(format!("{prefix}.spectrum.show")).show(ui);
+                toggles.extend(show.edit.events.into_iter().filter_map(|event| event.value().copied()).map(|on| (false, on)));
+                let before = ToggleButton::new(tl!("Before EQ"), Bind::given(input)).automation_key(format!("{prefix}.spectrum.input")).show(ui);
+                toggles.extend(before.edit.events.into_iter().filter_map(|event| event.value().copied()).map(|on| (true, on)));
+            });
         }
         Row::new().show(ui, |ui, _| {
             for (label, band, _) in PEQ_NODES {
@@ -586,6 +604,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
 
 /// Open the host's editors that the app holds and close the ones it dropped.
 pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let mut watched = Vec::new();
     super::dialogs::host(ctx).with(|host| {
         for open in host.open_dialogs() {
             let Some(dialog) = host.get_dyn_mut(open.id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>()) else {
@@ -619,22 +638,29 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 Some(last) => last.revision.wrapping_add(1),
                 None => 0,
             };
-            dialog.view = Some(FxView { inst, mt, place, inputs, revision });
+            let key = super::fx_spectrum::tap_key(&dialog.target, &inst.effect);
+            let spectrum = key.and_then(|key| super::fx_spectrum::step(app, ctx, key, &mut dialog.spectrum));
+            watched.extend(key.filter(|_| !app.ui.fx_spectrum_hidden));
+            let analyzer = key.map(|_| (!app.ui.fx_spectrum_hidden, app.ui.fx_spectrum_input));
+            dialog.view = Some(FxView { inst, mt, place, inputs, revision, spectrum, analyzer });
         }
     });
+    app.session.previews.live.watch(&watched);
 }
 
 /// Every frame: take the editors' reported edits.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let edits = super::dialogs::host(ctx).with(|host| {
-        let mut edits = Vec::new();
+    let (edits, toggles) = super::dialogs::host(ctx).with(|host| {
+        let (mut edits, mut toggles) = (Vec::new(), Vec::new());
         for open in host.open_dialogs() {
             if let Some(dialog) = host.get_dyn_mut(open.id).and_then(|dialog| dialog.downcast_mut::<FxEditorDialog>()) {
                 edits.extend(std::mem::take(&mut dialog.edits).into_iter().map(|edit| (dialog.target.clone(), edit)));
+                toggles.append(&mut dialog.toggles);
             }
         }
-        edits
+        (edits, toggles)
     });
+    super::fx_spectrum::apply_toggles(app, toggles);
     for (target, edit) in edits {
         apply(app, &target, edit);
     }
@@ -783,7 +809,7 @@ fn apply_node(app: &mut FilmcraftApp, target: &FxTarget, pid: &str, event: &craf
 /// Open (or raise) the editor for a target.
 pub fn open(_app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
     super::dialogs::host(ctx).with(|host| {
-        host.open(FxEditorDialog { target, view: None, edits: Vec::new() });
+        host.open(FxEditorDialog { target, view: None, edits: Vec::new(), spectrum: None, toggles: Vec::new() });
     });
 }
 
