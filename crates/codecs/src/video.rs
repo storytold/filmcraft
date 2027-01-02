@@ -292,6 +292,8 @@ pub fn mjpeg_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
 /// Our pure-Rust H.264 decoder (4:2:0 and 4:2:2, 8 to 10 bits; frame-threaded).
 pub struct H264Decoder {
     avcc: Vec<u8>,
+    /// Annex B parameter sets given before the first sample and after every reset ([`Self::annexb_with`]).
+    setup: Vec<u8>,
     dec: craft_video::h264::decode::Decoder,
     length_size: usize,
     draft: bool,
@@ -305,10 +307,14 @@ impl H264Decoder {
         if filmcraft_media::cancel::background() { BACKGROUND_H264_THREADS.min(h264_threads()) } else { h264_threads() }
     }
 
-    fn make_inner(avcc: &[u8], threads: usize) -> Result<craft_video::h264::decode::Decoder> {
+    fn make_inner(avcc: &[u8], setup: &[u8], threads: usize) -> Result<craft_video::h264::decode::Decoder> {
         let mut dec = craft_video::h264::decode::Decoder::with_threads(threads);
         if !avcc.is_empty() {
             dec.configure_avcc(avcc).map_err(h264_error)?;
+        }
+        if !setup.is_empty() {
+            // parameter sets only: no picture starts and none is output
+            dec.decode_pictures(setup, 0).map_err(h264_error)?;
         }
         Ok(dec)
     }
@@ -316,15 +322,30 @@ impl H264Decoder {
     pub fn new(avcc: Vec<u8>) -> Result<Self> {
         recycle_h264_planes();
         let threads = Self::threads_now();
-        let dec = Self::make_inner(&avcc, threads)?;
+        let dec = Self::make_inner(&avcc, &[], threads)?;
         let length_size = avcc_length_size(&avcc);
-        Ok(Self { avcc, dec, length_size, draft: false, threads })
+        Ok(Self { avcc, setup: Vec::new(), dec, length_size, draft: false, threads })
     }
     /// A decoder for Annex B byte-stream samples (start codes, in-band parameter sets: MXF, TS).
     pub fn annexb() -> Self {
+        Self::annexb_with(Vec::new())
+    }
+    /// [`Self::annexb`] for a stream that carries its parameter sets (Annex B) only in front of its
+    /// first picture, like a transport stream made from an MP4 by stream copy: the decoder is given
+    /// them before the first sample and again after every reset, so decoding can start at a later
+    /// random-access picture. Sets a sample carries replace them. Sets that don't decode are left
+    /// out, with a warning, so a stream that repeats good ones in band still plays.
+    pub fn annexb_with(setup: Vec<u8>) -> Self {
         recycle_h264_planes();
         let threads = Self::threads_now();
-        Self { avcc: Vec::new(), dec: craft_video::h264::decode::Decoder::with_threads(threads), length_size: 0, draft: false, threads }
+        let (dec, setup) = match Self::make_inner(&[], &setup, threads) {
+            Ok(dec) => (dec, setup),
+            Err(e) => {
+                log::warn!("H.264: the parameter sets at the head of the stream don't decode ({e}); using those in the samples");
+                (craft_video::h264::decode::Decoder::with_threads(threads), Vec::new())
+            }
+        };
+        Self { avcc: Vec::new(), setup, dec, length_size: 0, draft: false, threads }
     }
     /// A decoded picture as a frame: 8-bit pictures as [`PixelData::Yuv8`], deeper ones as
     /// [`PixelData::Yuv16`] at the larger of the luma and chroma depths (a plane coded shallower
@@ -402,6 +423,9 @@ impl VideoDecoder for H264Decoder {
         self.dec.reset();
         if !self.avcc.is_empty() {
             let _ = self.dec.configure_avcc(&self.avcc);
+        }
+        if !self.setup.is_empty() {
+            let _ = self.dec.decode_pictures(&self.setup, 0);
         }
     }
     fn name(&self) -> &str {
