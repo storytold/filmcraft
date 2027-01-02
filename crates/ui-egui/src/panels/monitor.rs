@@ -273,6 +273,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let targets = SnapTargets::new().with_document(&options, doc, guides.iter().map(|g| (g.along, g.position)), None);
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Zoom;
+    // Keep the wheel anchor and allow a middle drag even when the picture fits.
+    navigation.overscroll = which == Which::Program && !force_fit;
     let mut zero = Point::ZERO;
     let rulers = (mv.show_rulers && !reference && !cinema).then(|| {
         // The monitors' rulers count from the frame's corner, as production's did: no zero point to drag.

@@ -366,3 +366,41 @@ fn manage_guides_rows_keep_their_templates() {
     let names: Vec<Value> = d.exec("prefs.get", json!({"key": "guides.templates"})).as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
     assert_eq!(names, [json!("C")], "B went, C stayed");
 }
+
+#[test]
+fn program_fit_keeps_the_wheel_anchor_and_allows_a_middle_drag() {
+    let mut d = Driver::demo();
+    d.frames(4);
+    let before = d.harness.state().session.project.clone();
+    let source = d.harness.state().ui.source.clone();
+    let [x, y, w, h] = d.rect("program.picture");
+    let (u, v) = (0.72, 0.32);
+    let (px, py) = (x + u * w, y + v * h);
+    d.ok("ui.scroll", json!({"x": px, "y": py, "dy": -120.0}));
+    d.frames(4);
+    let [left, top, width, height] = d.rect("program.picture");
+    assert!(width < w && height < h, "wheel zooms out of Fit");
+    assert!((left + u * width - px).abs() < 1.0 && (top + v * height - py).abs() < 1.0, "the same picture point stays under the pointer");
+
+    let fit = |d: &mut Driver| {
+        d.ok("ui.menu.invoke", json!({"id": "view.magnification.fit", "params": {"monitor": "program"}}));
+        d.frames(3);
+        assert!(d.harness.state().ui.program.zoom.is_none());
+        assert_eq!(d.harness.state().ui.program.pan, [0.0, 0.0]);
+    };
+    fit(&mut d);
+    let from = egui::pos2(px as f32, py as f32);
+    let to = from + egui::vec2(48.0, 32.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
+    for event in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to), button(to, false)] {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+    d.frames(3);
+    let [dx, dy] = d.harness.state().ui.program.pan;
+    assert!(dx > 0.0 && dy > 0.0, "a middle drag at Fit moved the picture: {dx}, {dy}");
+    assert_eq!(d.harness.state().ui.source.zoom, source.zoom);
+    assert_eq!(d.harness.state().ui.source.pan, source.pan);
+    assert_eq!(d.harness.state().session.project, before);
+    fit(&mut d);
+}
