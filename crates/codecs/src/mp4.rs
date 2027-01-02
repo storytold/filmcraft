@@ -53,7 +53,9 @@ fn nominal_rate(timescale: u32, samples: &[Sample]) -> Option<FrameRate> {
     if mean <= 0.0 {
         return None;
     }
-    Some(FrameRate::from_f64_within(f64::from(timescale) / mean, STANDARD_RATE_TOLERANCE).sane())
+    let rate = FrameRate::from_f64_within(f64::from(timescale) / mean, STANDARD_RATE_TOLERANCE).sane();
+    let constant = near.iter().all(|&d| d == f64::from(median));
+    Some(if constant { crate::exact_rate(rate, i64::from(timescale), i64::from(median)) } else { rate })
 }
 
 struct AudioState {

@@ -493,3 +493,37 @@ fn mp4_one_unit_offset_across_dropped_frames_keeps_its_times() {
     }
     assert!(failures.is_empty(), "{}", failures[..failures.len().min(8)].join("\n"));
 }
+
+/// A constant rate that is not a standard one, such as a GIF's in an MP4, was rounded to 1/1000 fps:
+/// a sequence made from the clip showed its frames one late, sooner or later, and never the last.
+#[test]
+fn a_constant_rate_that_is_not_standard_is_exact() {
+    let size = ((BITS * BLOCK) as u16, BLOCK as u16);
+    for (ms, rate) in [(60, FrameRate::new(50, 3)), (70, FrameRate::new(100, 7)), (150, FrameRate::new(20, 3))] {
+        let frames = 100;
+        let mut mp4 = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+        // 1/600 s units, as QuickTime's
+        let track = mp4.add_track(TrackConfig::new(SampleEntry::jpeg(size.0, size.1), 600)).unwrap();
+        let mut spec = TrackSpec::new(TrackKind::Video, "V_MJPEG");
+        spec.video_size = Some((size.0.into(), size.1.into()));
+        spec.default_duration_ns = Some(ms * 1_000_000);
+        let mut mkv = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default()).unwrap();
+        for k in 0..frames {
+            let duration = (ms * 600 / 1000) as u32;
+            mp4.write_sample(track, WriteSample { data: &picture(k), duration, composition_offset: 0, is_sync: true }).unwrap();
+            mkv.write_frame(0, k as i64 * ms as i64 * 1_000_000, true, &picture(k), None).unwrap();
+        }
+        for (name, bytes) in [("a.mov", mp4.finish().unwrap().into_inner()), ("a.mkv", mkv.finish().unwrap().into_inner())] {
+            let src = crate::open_bytes(name, Arc::<[u8]>::from(bytes)).unwrap();
+            let read = src.info().video.as_ref().unwrap().frame_rate;
+            let shown: Vec<usize> = (0..frames as i64).map(|k| index_of(&src.video_frame(FrameRequest::full(read.tick_of(k))).unwrap())).collect();
+            let late = (0..frames).find(|&k| shown[k] != k);
+            assert_eq!((read, late), (rate, None), "{name}: the rate, and the first frame that shows another");
+        }
+    }
+    // a duration that was rounded itself, and a damaged one, make no better rate
+    let read = FrameRate::from_f64(14.985);
+    assert_eq!(crate::exact_rate(read, 1_000_000_000, 66_733_333), read);
+    assert_eq!(crate::exact_rate(FrameRate::FPS_30, 90_000, 3_003), FrameRate::FPS_30);
+    assert_eq!(crate::exact_rate(read, 1_000_000_000, 0), read);
+}

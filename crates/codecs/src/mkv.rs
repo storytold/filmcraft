@@ -572,7 +572,7 @@ impl MkvSource {
             let v = t.video.clone().unwrap_or_default();
             let (w, h) = (v.pixel_width, v.pixel_height);
             let rate = match t.default_duration_ns {
-                Some(ns) if ns > 0 => FrameRate::from_f64(1e9 / ns as f64),
+                Some(ns) if ns > 0 => crate::exact_rate(FrameRate::from_f64(1e9 / ns as f64), 1_000_000_000, i64::try_from(ns).unwrap_or(0)),
                 _ => {
                     // blocks are stored in decode order: with B-frames, neighbours in the file are
                     // up to a few frames apart, so step between presentation times (#923)

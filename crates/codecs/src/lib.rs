@@ -39,6 +39,8 @@ pub mod y4m;
 
 use std::sync::{Arc, RwLock};
 
+use filmcraft_time::FrameRate;
+
 pub use apv::ApvSource;
 pub use audio::AudioFileSource;
 pub use avi::AviSource;
@@ -238,6 +240,20 @@ impl filmcraft_isobmff::ByteSource for Src {
 /// Convenience: an `Arc` media source from bytes (tries MP4/MOV then audio files).
 pub fn open_bytes(name: &str, bytes: Arc<[u8]>) -> std::result::Result<filmcraft_media::SharedSource, filmcraft_media::MediaError> {
     filmcraft_media::open_bytes(name, bytes, &openers())
+}
+
+/// The frame rate of a track whose frames all last `duration` units of `timescale` a second, given
+/// that rate as `read` from a floating-point number: a standard rate, or one rounded to 1/1000. The
+/// exact rate replaces a rounded one, which drifts off the frames: at 16.667 fps for 50/3 each
+/// request comes a little early, and in the end shows the frame before. A duration that was itself
+/// rounded, or is damage, makes no simple fraction and keeps `read`.
+fn exact_rate(read: FrameRate, timescale: i64, duration: i64) -> FrameRate {
+    const MAX_DENOMINATOR: i64 = 100_000;
+    if timescale <= 0 || duration <= 0 || FrameRate::COMMON.contains(&read) {
+        return read;
+    }
+    let exact = FrameRate::new(timescale, duration);
+    if exact.den <= MAX_DENOMINATOR { exact } else { read }
 }
 
 #[cfg(test)]
