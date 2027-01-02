@@ -55,6 +55,22 @@ fn the_playback_key_works_in_cinema_mode() {
 }
 
 #[test]
+fn the_program_button_previews_the_picture_and_escape_restores_the_edit_zoom() {
+    let mut d = Driver::demo();
+    d.harness.state_mut().ui.program.zoom = Some(2.0);
+    d.frames(3);
+    let button = "program.fullScreen";
+    d.click(button);
+    assert!(d.harness.state().ui.fullscreen_program);
+    assert!(d.ids("program.zoom").is_empty(), "the controls leave the picture");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(!d.harness.state().ui.fullscreen_program);
+    assert!(d.find_element(button).is_some());
+    assert_eq!(d.harness.state().ui.program.zoom, Some(2.0));
+}
+
+#[test]
 fn cinema_mode_shows_the_composite_and_keeps_the_saved_display() {
     let mut d = Driver::demo();
     d.harness.state_mut().ui.program.display = DisplayMode::Comparison;
