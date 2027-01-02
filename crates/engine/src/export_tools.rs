@@ -622,8 +622,19 @@ fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> S
 /// The caption file an explicit output path identifies for cleanup without access to the export session.
 pub fn requested_sidecar(params: &Value) -> Option<PathBuf> {
     let path = expand_home(str_p(params, "path")?);
-    if path.is_empty() || is_folder(&path) || str_p(params, "preset").is_some() {
+    if path.is_empty() || is_folder(&path) {
         return None;
+    }
+    // Without the session the preset is unknown. Only trust a preset request when
+    // the explicit overrides fix the format, container and caption type.
+    if str_p(params, "preset").is_some() {
+        let nested = &params["settings"];
+        if (str_p(params, "format").is_none() && str_p(nested, "format").is_none())
+            || str_p(nested, "multiplexer").is_none()
+            || (str_p(params, "captionSidecar").is_none() && str_p(nested, "captionSidecar").is_none())
+        {
+            return None;
+        }
     }
     let settings = settings_for_preset(None, params, "file.exportMedia").ok()?;
     let kind = settings.caption_sidecar.as_deref()?;

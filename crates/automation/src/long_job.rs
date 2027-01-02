@@ -250,6 +250,16 @@ mod tests {
         assert_eq!(requested_sidecar(&request), None);
         assert_eq!(requested_sidecar(&json!({"path": "renders/", "captionSidecar": "srt"})), None);
         assert_eq!(requested_sidecar(&json!({"path": "clip.mov", "preset": "Review", "captionSidecar": "srt"})), None);
+        let mut preset = json!({"path": "clip.mp4", "preset": "Review", "format": "h264", "settings": {"multiplexer": "mp4"}, "captionSidecar": "srt"});
+        assert_eq!(requested_sidecar(&preset).as_deref(), Some(Path::new("clip.srt")));
+        preset["settings"] = json!({});
+        assert_eq!(requested_sidecar(&preset), None, "a preset may choose another container");
+        preset["settings"] = json!({"multiplexer": "mp4"});
+        preset["format"] = Value::Null;
+        assert_eq!(requested_sidecar(&preset), None, "a preset may choose another format");
+        preset["format"] = json!("h264");
+        preset["captionSidecar"] = Value::Null;
+        assert_eq!(requested_sidecar(&preset), None, "a preset may choose another caption type");
     }
 
     #[test]
