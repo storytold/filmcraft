@@ -241,13 +241,14 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
         let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth));
-        effected(item, &read, a0, n, sr, w, None)
+        effected(item, &read, Window { start: a0, frames: n, sr }, w, None, sources.continues_effects())
     } else {
         let Some(src) = sources.source(item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
-        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w, Some(&src))
+        let read = |m0: i64, len: usize| src.audio_stream(item.audio_stream, m0, len, sr).ok();
+        effected(item, &read, Window { start: a0, frames: n, sr }, w, Some(&src), sources.continues_effects())
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
@@ -345,10 +346,11 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
 pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
-/// timeline samples `[a0, a0 + n)`, `w` channels.
-fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, source: Option<&filmcraft_media::SharedSource>) -> Vec<Vec<f32>> {
+/// the timeline samples of `win`, `w` channels. For `continues` see [`SourceProvider::continues_effects`].
+fn effected(item: &TrackItem, src: SourceAudio, win: Window, w: usize, source: Option<&filmcraft_media::SharedSource>, continues: bool) -> Vec<Vec<f32>> {
+    let Window { start: a0, frames: n, sr } = win;
     let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);
-    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, a0, n, sr, &read, source) } else { read(a0, n) }
+    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_request(item, a0, n, sr, &read, source, continues) } else { read(a0, n) }
 }
 
 /// One clip's own signal for timeline samples `[start, start + frames)` (sequence rate): clip gain
@@ -367,7 +369,8 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
-        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2, Some(&src));
+        let read = |m0: i64, len: usize| src.audio_stream(item.audio_stream, m0, len, sr).ok();
+        let buf = effected(item, &read, Window { start: a0, frames: n, sr }, 2, Some(&src), sources.continues_effects());
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;

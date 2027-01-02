@@ -411,6 +411,7 @@ pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, 
     process_for_source(item, a0, n, sr, read, None)
 }
 
+/// [`process`] for the sound of `source`.
 pub(crate) fn process_for_source(
     item: &TrackItem,
     a0: i64,
@@ -419,11 +420,27 @@ pub(crate) fn process_for_source(
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
 ) -> Vec<Vec<f32>> {
+    process_request(item, a0, n, sr, read, source, true)
+}
+
+/// With `continues` the effects go on from the request before this one, and their state is kept for the next; without it
+/// they start fresh and keep nothing.
+pub(crate) fn process_request(
+    item: &TrackItem,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    source: Option<&SharedSource>,
+    continues: bool,
+) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
-    let taken = {
+    let taken = if continues {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
+    } else {
+        None
     };
     let (mut chain, mut input, skip) = match taken {
         Some(chain) => {
@@ -451,6 +468,9 @@ pub(crate) fn process_for_source(
     run(&mut chain, item, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
+    if !continues {
+        return out;
+    }
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);

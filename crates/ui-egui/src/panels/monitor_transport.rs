@@ -158,7 +158,7 @@ fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, command: &s
     }
 }
 
-fn source_nav(app: &mut FilmcraftApp, command: &str) -> Result<serde_json::Value, impl std::fmt::Display> {
+pub(crate) fn source_nav(app: &mut FilmcraftApp, command: &str) -> Result<serde_json::Value, impl std::fmt::Display> {
     let Some(item) = app.session.state.source_item else { return Ok(serde_json::Value::Null) };
     let Some(view) = filmcraft_engine::clip_ops::source_view(&app.session, item) else { return Ok(serde_json::Value::Null) };
     let rate = view.rate;
@@ -170,7 +170,11 @@ fn source_nav(app: &mut FilmcraftApp, command: &str) -> Result<serde_json::Value
         "src.stepBack" => rate.tick_of(rate.frame_at(current).saturating_sub(1)),
         _ => rate.tick_of(rate.frame_at(current).saturating_add(1)),
     };
-    app.session.execute("source.setPlayhead", json!({"time":time.0}))
+    let moved = app.session.execute("source.setPlayhead", json!({"time":time.0}));
+    if moved.is_ok() && command.starts_with("src.step") {
+        app.note_step(Which::Source);
+    }
+    moved
 }
 
 #[cfg(test)]

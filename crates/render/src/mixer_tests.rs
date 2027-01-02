@@ -11,7 +11,7 @@ use filmcraft_project::{
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
-use crate::mixer::{LiveMix, balance, graph_latency, mix_graph, pan_law_mono};
+use crate::mixer::{LiveMix, MeasuredSources, balance, graph_latency, mix_graph, pan_law_mono};
 use crate::{SourceMap, mixer};
 
 #[path = "../tests/support/mixer.rs"]
@@ -327,6 +327,59 @@ fn sends_route_to_submixes() {
 
 fn impulse(i: i64, _: usize) -> f32 {
     if i == 10_000 { 0.25 } else { 0.0 }
+}
+
+/// A sequence that plays `r`'s sequence, whose track has an echo.
+fn nest_with_an_echo(r: &mut Rig) -> ItemId {
+    r.track(0).effects.push(filmcraft_project::find_effect("delay").unwrap().instance());
+    let outer = r.p.new_sequence("outer", SequenceSettings::default(), 0, 1, None);
+    let ten = TimeRange::new(Tick::ZERO, Tick(10 * TICKS_PER_SECOND));
+    let nest = r.p.make_track_item(r.seq, TrackKind::Audio, Tick::ZERO, ten, FrameRate::FPS_24).unwrap();
+    r.p.sequence_mut(outer).unwrap().audio_tracks[0].items.push(nest);
+    outer
+}
+
+#[test]
+fn a_measured_mix_leaves_the_echo_to_the_mixes_that_are_heard() {
+    let mut r = Rig::new(&[dc]);
+    let outer = nest_with_an_echo(&mut r);
+    let silence = |_: ItemId| None;
+    for id in [r.seq, outer] {
+        let seq = r.p.sequence(id).unwrap();
+        let mix = |start: i64, sources: &dyn crate::SourceProvider| mix_graph(&r.p, seq, start, SR as usize, sources, None);
+        let sounds = |mix: AudioBuffer| mix.channels.iter().flatten().any(|s| s.abs() > 1e-4);
+        assert!(sounds(mix(0, &MeasuredSources(&r.map))));
+        assert!(!sounds(mix(SR, &silence)), "the mix after a measured one has no echo of it");
+        assert!(sounds(mix(0, &r.map)));
+        assert!(!sounds(mix(SR, &MeasuredSources(&silence))), "a measured mix has no echo of the one before it");
+        assert!(sounds(mix(SR, &silence)), "the echo is still there for the next block that is heard");
+    }
+}
+
+/// The same for an echo on the clip itself, be it media or a nest: the clip is slipped to silence after the first mix.
+#[test]
+fn a_measured_mix_leaves_the_echo_of_a_clip_to_the_mixes_that_are_heard() {
+    for nested in [false, true] {
+        let mut r = Rig::new(&[|i, _| if i < 5 * SR { 0.5 } else { 0.0 }]);
+        let outer = nest_with_an_echo(&mut r);
+        r.track(0).effects.clear();
+        let id = if nested { outer } else { r.seq };
+        let mut echo_after = |first_is_measured: bool, second_is_measured: bool| {
+            let mut mix = |source_in: i64, start: i64, measured: bool| {
+                let clip = &mut r.p.sequence_mut(id).unwrap().audio_tracks[0].items[0];
+                clip.effects = vec![filmcraft_project::find_effect("delay").unwrap().instance()];
+                clip.source_in = Tick(source_in * TICKS_PER_SECOND);
+                let sources: &dyn crate::SourceProvider = if measured { &MeasuredSources(&r.map) } else { &r.map };
+                let mix = mix_graph(&r.p, r.p.sequence(id).unwrap(), start, SR as usize, sources, None);
+                mix.channels.iter().flatten().any(|s| s.abs() > 1e-4)
+            };
+            assert!(mix(0, 0, first_is_measured), "the clip sounds");
+            mix(7, SR, second_is_measured)
+        };
+        assert!(!echo_after(true, false), "nested {nested}: the mix after a measured one has no echo of it");
+        assert!(!echo_after(false, true), "nested {nested}: a measured mix has no echo of the one before it");
+        assert!(echo_after(false, false), "nested {nested}: playback keeps its echo");
+    }
 }
 
 #[test]

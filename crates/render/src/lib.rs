@@ -52,6 +52,12 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+
+    /// Whether a mix of these sources goes on with the effect tails of the block before it, and keeps its own for the
+    /// next one. See [`mixer::MeasuredSources`].
+    fn continues_effects(&self) -> bool {
+        true
+    }
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
