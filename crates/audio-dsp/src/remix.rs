@@ -25,9 +25,9 @@
 //! The first piece starts at the beginning of the source and the last ends at its end (intro and
 //! outro are kept). Joints jump an even number of beats when they can: slow music is often read at
 //! double tempo, and an odd jump would cut it half a beat off. Music that counts in three, or is
-//! too slow to be read at double tempo, may jump any number. The plan length is always within one
-//! beat of the target. Everything is deterministic: the same audio, target and parameters give the
-//! same plan.
+//! too slow to be read at double tempo, may jump any number. Other music stays whole when the target
+//! is at most a beat from its own length. The plan length is always within one beat of the target.
+//! Everything is deterministic: the same audio, target and parameters give the same plan.
 //!
 //! Positions are in samples of the analysed signal (`i64`).
 
@@ -633,7 +633,9 @@ fn plan_joints(a: &Analysis, target: i64, params: Params, even_jumps: bool) -> R
         return Err(RemixError::TooShort);
     }
     let half = (a.period / 2.0) as i64;
-    if (target - len).abs() <= half {
+    // at most a beat away, no even jump ends closer than the whole song
+    let near = if even_jumps { a.period as i64 } else { half };
+    if (target - len).abs() <= near {
         return Ok(Plan::identity(len, xfade));
     }
     let min_piece = (MIN_PIECE_BEATS as f64 * a.period) as i64;
@@ -1021,7 +1023,7 @@ mod tests {
         for bpm in [60.0, 66.0, 70.0, 80.0] {
             let (_, _, a) = music(bpm, 24);
             let scaled = [0.5, 0.6, 0.75, 0.9, 1.2, 1.5, 2.0].map(|scale| (a.len as f64 * scale) as i64);
-            let few_beats = [-4.0, -3.0, -2.0, 2.0, 3.0, 4.0].map(|beats| a.len + (beats * a.period) as i64);
+            let few_beats = [-4.0, -3.0, -2.0, -0.9, -0.6, 0.6, 0.9, 2.0, 3.0, 4.0].map(|beats| a.len + (beats * a.period) as i64);
             for target in scaled.into_iter().chain(few_beats) {
                 for (segments, variations) in [(0.0, 50.0), (50.0, 0.0), (50.0, 50.0), (100.0, 50.0), (100.0, 100.0)] {
                     let p = plan(&a, target, Params { segments, variations }).expect("plan");
@@ -1088,6 +1090,21 @@ mod tests {
             for segments in [0.0, 50.0, 100.0] {
                 let p = plan(&song, song.len + beats * 101, Params { segments, variations: 50.0 }).unwrap();
                 assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 202 == 0), "{beats} beats, segments {segments}: {:?}", p.cuts());
+            }
+        }
+    }
+
+    #[test]
+    fn a_length_at_most_a_beat_away_keeps_the_song_whole() {
+        let song = analysis_of((0..60).map(|i| i * 100).collect(), |_| true);
+        let slow = Analysis { bpm: 60.0, ..song.clone() };
+        for off in [-100, -90, -60, 60, 90, 100] {
+            for segments in [0.0, 50.0, 100.0] {
+                let sliders = Params { segments, variations: 50.0 };
+                let p = plan(&song, song.len + off, sliders).unwrap();
+                assert!(p.cuts().is_empty(), "{off} samples, segments {segments}: {:?}", p.cuts());
+                // its one-beat jump is on the beat
+                assert_eq!(plan(&slow, song.len + off, sliders).unwrap().len(), song.len + off.signum() * 100);
             }
         }
     }
