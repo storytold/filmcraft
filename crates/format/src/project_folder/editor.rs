@@ -456,8 +456,7 @@ impl RecordWriter {
         if item.id != id {
             return Err(invalid(format!("item {}: mismatched id", id.0)));
         }
-        crate::check_item(item).map_err(invalid)?; // or it wouldn't open again
-        let new = serde_json::to_value(item)?;
+        let new = crate::reopen::item_to_value(item).map_err(invalid)?; // or it wouldn't open again
         match edited {
             Some((stored, old)) => self.put_edit(stored, (&serde_json::to_value(old)?, &new), (old, item), |v| ProjectItem::deserialize(v).ok()),
             None => self.put(&new),
@@ -470,6 +469,7 @@ impl RecordWriter {
         if old.0 == new.0 && old.1 == new.1 && old.2.items.keys().eq(new.2.items.keys()) {
             return Ok(stored.to_owned());
         }
+        crate::decode(&crate::encode(&new.0, false)).map_err(invalid)?; // or it wouldn't open again
         let values = (envelope(&old.0, old.1, old.2)?, envelope(&new.0, new.1, new.2)?);
         let root = serde_json::to_value(&new.0.root)?;
         let typed = ((old.0, Some(old.1.clone())), (new.0, Some(new.1.clone())));

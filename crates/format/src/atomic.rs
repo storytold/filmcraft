@@ -114,7 +114,7 @@ pub fn atomic_write_no_follow(path: &Path, data: &[u8]) -> io::Result<()> {
         {
             let mut f = options.open(&tmp)?;
             f.write_all(data)?;
-            f.sync_all()?;
+            sync_file(&f, &tmp)?;
         }
         // `rename` replaces whatever entry holds the name (a link itself, never its target).
         fs::rename(&tmp, path)
@@ -229,7 +229,21 @@ fn publish_claimed(staged: tempfile::NamedTempFile, path: &Path) -> io::Result<(
 /// the filesystem's available atomicity without gaining durability. Other sync errors still abort
 /// the save so full disks and I/O failures remain visible.
 fn sync_file(file: &File, path: &Path) -> io::Result<()> {
-    tolerate_unsupported_sync(file.sync_all(), path).map_err(|e| with_stage(e, "syncing staging file", path))
+    tolerate_unsupported_sync(sync_all(file), path).map_err(|e| with_stage(e, "syncing staging file", path))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test: files written from this thread are on a file system that cannot sync them.
+    static NO_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn sync_all(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if NO_SYNC.get() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    file.sync_all()
 }
 
 /// Accept only the filesystem's explicit "durable sync unsupported" result; every real I/O or
@@ -337,6 +351,23 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), b"two");
         let names: Vec<_> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names.len(), 1, "{names:?}");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A share that cannot sync a file (macOS SMB) takes both kinds of write.
+    #[test]
+    fn a_file_system_without_sync_still_saves() {
+        let d = tmpdir("no-sync");
+        for (name, write) in [("project", atomic_write as fn(&Path, &[u8]) -> io::Result<()>), ("private", atomic_write_no_follow)] {
+            let p = d.join(name);
+            for data in [b"one", b"two"] {
+                NO_SYNC.set(true);
+                let r = write(&p, data);
+                NO_SYNC.set(false);
+                r.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(fs::read(&p).unwrap(), data);
+            }
+        }
         fs::remove_dir_all(&d).unwrap();
     }
 
