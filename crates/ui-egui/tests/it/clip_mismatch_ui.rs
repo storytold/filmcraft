@@ -164,6 +164,26 @@ fn the_open_question_over_an_empty_sequence_settles() {
     assert!(asked.iter().all(Vec::is_empty), "frames still asking for a rerun: {asked:?}");
 }
 
+#[test]
+fn a_clip_mismatch_answer_cannot_place_a_clip_in_a_copy_of_the_project() {
+    for label in ["Change Sequence Settings", "Keep Existing Settings"] {
+        let mut d = Driver::new();
+        let movie = d.movie();
+        d.exec("source.open", json!({"item": movie}));
+        d.ok("ui.menu.invoke", json!({"id": "source.overwrite", "params": {}}));
+        d.frames(2);
+        assert!(d.dialog());
+        // Opening an identical copy changes only the project identity relevant to the prompt.
+        // Keep the source, sequence, item IDs and all settings exactly as shown.
+        d.app().session.project_instance = std::sync::Arc::new(());
+        d.ok("ui.click", json!({"label": label}));
+        d.frames(3);
+        assert!(!d.dialog());
+        assert_eq!((d.settings(), d.clips()), (SEQUENCE, 0), "{label}");
+        assert!(d.app().ui.status.contains("Clip Mismatch"));
+    }
+}
+
 /// An answer applies only to the clip and sequence the question showed: when the active sequence
 /// changes while it is open, the answer makes no edit and says why.
 #[test]
