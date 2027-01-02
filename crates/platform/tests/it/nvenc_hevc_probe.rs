@@ -22,11 +22,11 @@ fn the_probe_runs_once_and_registers_the_format() {
     assert!(warm < Duration::from_millis(50), "the answer is cached: {warm:?}");
 
     // `register` makes `available(Hevc)` follow the probe; registering again changes nothing
-    // (AMD AMF registers HEVC too, #880)
-    let amf = crate::common::amf_hevc_available();
-    assert!(!filmcraft_export::available(Format::Hevc) || first || amf);
+    // (AMD AMF and Intel Quick Sync register HEVC too, #880 and #1128)
+    let other = crate::common::other_hevc_available();
+    assert!(!filmcraft_export::available(Format::Hevc) || first || other);
     filmcraft_platform::register();
     filmcraft_platform::register();
-    assert_eq!(filmcraft_export::available(Format::Hevc), first || amf);
+    assert_eq!(filmcraft_export::available(Format::Hevc), first || other);
     assert!(filmcraft_export::available(Format::H264));
 }

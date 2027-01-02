@@ -148,10 +148,13 @@ fn yuv16(f: &filmcraft_frame::VideoFrame) -> ([Arc<Vec<u16>>; 3], u32) {
 fn hdr_sequences_export_as_main_10() {
     let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     filmcraft_platform::register();
-    // The global registry also includes AMD AMF; NVENC-specific checks still skip below without NVENC.
-    // AMF is Windows-only; on Linux the registry's HDR HEVC probe is NVENC's alone.
+    // The global registry also includes AMD AMF and Intel Quick Sync; NVENC-specific checks still skip below without NVENC.
+    // Both are Windows-only; on Linux the registry's HDR HEVC probe is NVENC's alone.
     #[cfg(target_os = "windows")]
-    assert_eq!(filmcraft_export::hdr_available(Format::Hevc), hevc_hdr_available() || filmcraft_platform::amf::hevc_hdr_available());
+    assert_eq!(
+        filmcraft_export::hdr_available(Format::Hevc),
+        hevc_hdr_available() || filmcraft_platform::amf::hevc_hdr_available() || filmcraft_platform::qsv::hevc_hdr_available()
+    );
     #[cfg(not(target_os = "windows"))]
     assert_eq!(filmcraft_export::hdr_available(Format::Hevc), hevc_hdr_available());
     if !hevc_hdr_available() {

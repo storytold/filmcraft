@@ -95,7 +95,7 @@ pub trait VideoEncoder: Send {
         None
     }
     /// A stable identifier of the encoder for [`crate::Report::encoder_id`]: "software",
-    /// "nvenc", "videotoolbox", "media_foundation". Machine-readable where
+    /// "nvenc", "quick_sync", "videotoolbox", "media_foundation". Machine-readable where
     /// [`VideoEncoder::hardware`] is the display name, so a consumer can compare it without
     /// matching text. A hardware encoder that overrides `hardware` must override this too,
     /// or its export is reported as software.
