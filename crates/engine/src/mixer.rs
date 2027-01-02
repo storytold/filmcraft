@@ -1169,7 +1169,8 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
     let param = str_p(p, "param").unwrap_or("level").to_string();
     let v = f64_p(p, "value").ok_or_else(|| bad("clipMixer.set", "need `value`"))?;
     let kf = bool_p(p, "keyframe").unwrap_or(false);
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let at = time_p(s, p, "");
+    let t = at.unwrap_or(s.playhead());
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let merge = match p.get("merge") {
         Some(Value::String(key)) => Some(format!("clipMixer.set:{key}")),
@@ -1180,12 +1181,17 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let apply = |pr: &mut filmcraft_project::Project, _: &mut crate::EditorState| -> Result<()> {
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let rate = seq.settings.frame_rate;
         let (_, it) = seq.find_item_mut(clip).ok_or_else(|| bad("clipMixer.set", "no such clip"))?;
-        let mt = it.source_time_at(t.clamp(it.start, it.end()));
+        let held = t.clamp(it.start, it.end());
+        let mt = it.source_time_at(held);
+        // at the playhead, a key standing between its frame and the next is that frame's key
+        let tail = crate::commands::frame_tail(it, at, held, rate, |t| it.source_time_at(t));
         let e = it.effect_mut(&effect).ok_or_else(|| bad("clipMixer.set", format!("the clip has no `{effect}` effect")))?;
         let par = e.declared_param_mut(&param).ok_or_else(|| bad("clipMixer.set", format!("no parameter `{param}`")))?;
         let v = if param == "level" { v.clamp(FADER_MIN_DB, FADER_MAX_DB) } else { v.clamp(-100.0, 100.0) };
         if kf || par.is_animated() {
+            crate::commands::move_tail_key_to(par, mt, tail);
             par.put_keyframe(mt, ParamValue::Float(v));
         } else {
             par.value = ParamValue::Float(v);

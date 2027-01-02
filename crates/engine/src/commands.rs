@@ -530,25 +530,40 @@ fn apply_ultra_key_setting(e: &mut filmcraft_project::EffectInstance, pid: &str,
     }
 }
 
-/// Whether an edit at timeline time `t_edit`, with no explicit time `at`, is on the clip's last
-/// frame (the playhead on that frame or past the out point). It then stands for the whole frame.
-pub(crate) fn on_last_frame(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Tick, rate: filmcraft_time::FrameRate) -> bool {
-    at.is_none() && it.duration > Tick::ZERO && t_edit == it.playhead_edit_time(it.end(), rate)
+/// For an edit with no explicit time `at` (at the playhead) at timeline time `t_edit`: the far end,
+/// in the media time `media` gives, of the span whose keys are that sequence frame's keys. It stops
+/// one media tick short of the next frame's start, whose key is the next frame's: the media time of
+/// the frame's own last tick can round to it on a slowed clip. On the clip's last frame it is the
+/// clip's last tick. `None` for an explicit time, which is kept to the tick.
+pub(crate) fn frame_tail(
+    it: &filmcraft_project::TrackItem,
+    at: Option<Tick>,
+    t_edit: Tick,
+    rate: filmcraft_time::FrameRate,
+    media: impl Fn(Tick) -> Tick,
+) -> Option<Tick> {
+    (at.is_none() && it.duration > Tick::ZERO).then(|| {
+        let next = rate.tick_of(rate.frame_at(t_edit).saturating_add(1));
+        if next >= it.end() {
+            return media(Tick(it.end().0.saturating_sub(1)).max(t_edit));
+        }
+        let (mt, next) = (media(t_edit), media(next));
+        // a reversed clip's media runs down; a held frame's stands still
+        Tick(next.0.saturating_sub(next.0.saturating_sub(mt.0).signum()))
+    })
 }
 
-/// On the clip's last frame ([`on_last_frame`]), the media time of the clip's last tick: the other
-/// end of the span a key saved there (before the frame mapping, `end - 1`) can sit in. `None`
-/// anywhere else.
+/// [`frame_tail`] in effect time, the `tail` of [`move_tail_key_to`].
 pub(crate) fn tail_end_time(it: &filmcraft_project::TrackItem, at: Option<Tick>, t_edit: Tick, rate: filmcraft_time::FrameRate) -> Option<Tick> {
-    on_last_frame(it, at, t_edit, rate).then(|| it.effect_time_at(it.end() - Tick(1)))
+    frame_tail(it, at, t_edit, rate, |t| it.effect_time_at(t))
 }
 
-/// Before a value edit at `mt` on the clip's last frame: a key of `prm` between `mt` and `tail` (the
-/// last frame's start and the clip's last tick, see [`tail_end_time`]) is that frame's key, so it
-/// moves to `mt` (keeping its interpolation) and the edit replaces it there instead of adding a
-/// second one less than a frame away. The panels read the value at `mt`, so with the key there they
-/// show the value that was written, not a blend with the key before it. A key already at `mt` stays.
-/// Returns whether a key moved.
+/// Before a value edit at `mt`, the media time at the playhead: a key of `prm` between `mt` and
+/// `tail` (the playhead's frame from its start to its far end, see [`tail_end_time`]) is that
+/// frame's key, so it moves to `mt` (keeping its interpolation) and the edit replaces it there
+/// instead of adding a second one less than a frame away. The panels read the value at `mt`, so
+/// with the key there they show the value that was written, not a blend with a neighbouring key.
+/// A key already at `mt` stays. Returns whether a key moved.
 pub(crate) fn move_tail_key_to(prm: &mut filmcraft_project::Param, mt: Tick, tail: Option<Tick>) -> bool {
     let Some(tail) = tail else { return false };
     let (lo, hi) = if mt <= tail { (mt, tail) } else { (tail, mt) };
