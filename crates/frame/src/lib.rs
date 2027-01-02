@@ -161,6 +161,44 @@ impl Region {
     }
 }
 
+/// The source positions along one axis that output sample `o` of an `n`-sample box covers, each
+/// with how many of the box's `n` samples fall on it: the positions inside the picture once
+/// each, and the last position (which the box repeats past the edge) for the rest. A box on a
+/// picture narrower than `n` sums `len` samples and a weight, not `n` repeats of the edge.
+fn taps(o: usize, n: usize, len: usize) -> impl Iterator<Item = (usize, f32)> {
+    let start = o.saturating_mul(n);
+    let end = start.saturating_add(n).min(len);
+    let inside = start.min(len)..end;
+    let repeated = n - inside.len();
+    let last = len.saturating_sub(1);
+    // (at the edge itself the last position is inside once, and `repeated` more times)
+    inside.map(|i| (i, 1.0)).chain((repeated > 0).then_some((last, repeated as f32)))
+}
+
+/// Fills `out`, the rows of region `r` of the `n`×`n`-decimated `w`×`h` picture, with the mean of
+/// `sample(x, y)` (premultiplied RGBA) over each pixel's box: the weighted sum times `inv`.
+fn box_mean(out: &mut [f32], r: Region, n: usize, (w, h): (usize, usize), inv: f32, sample: impl Fn(usize, usize) -> [f32; 4] + Sync) {
+    out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
+        let oy = r.y + ry;
+        for rx in 0..r.w {
+            let ox = r.x + rx;
+            let mut acc = [0f32; 4];
+            for (y, wy) in taps(oy, n, h) {
+                for (x, wx) in taps(ox, n, w) {
+                    let weight = wy * wx;
+                    let s = sample(x, y);
+                    for k in 0..4 {
+                        acc[k] += s[k] * weight;
+                    }
+                }
+            }
+            for k in 0..4 {
+                row[rx * 4 + k] = acc[k] * inv;
+            }
+        }
+    });
+}
+
 /// First and last index of the items of `row` for which `on` holds.
 fn row_extent<T>(row: &[T], on: impl Fn(&T) -> bool) -> Option<(usize, usize)> {
     let first = row.iter().position(&on)?;
@@ -470,17 +508,16 @@ impl VideoFrame {
         out.par_chunks_mut(ow * 4).enumerate().for_each(|(oy, row)| {
             for (ox, o) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let mut acc = [0f32; 3];
-                for dy in 0..n {
-                    let y = (oy * n + dy).min(h - 1);
+                for (y, wy) in taps(oy, n, h) {
                     let cy = y >> sy;
-                    for dx in 0..n {
-                        let x = (ox * n + dx).min(w - 1);
+                    for (x, wx) in taps(ox, n, w) {
+                        let weight = wy * wx;
                         let cx = x >> sx;
                         let (yc, uc, vc) = (usize::from(planes[0][y * w + x]), usize::from(planes[1][cy * cw + cx]), usize::from(planes[2][cy * cw + cx]));
                         let (yy, u, v) = (ytab[yc], ctab[uc], ctab[vc]);
-                        acc[0] += rt[yc << 8 | vc] * 1.0;
-                        acc[1] += lin[at(yy - cr_g * v - cb_g * u)] * 1.0;
-                        acc[2] += bt[yc << 8 | uc] * 1.0;
+                        acc[0] += rt[yc << 8 | vc] * weight;
+                        acc[1] += lin[at(yy - cr_g * v - cb_g * u)] * weight;
+                        acc[2] += bt[yc << 8 | uc] * weight;
                     }
                 }
                 *o = [linear_to_srgb_u8(acc[0] * inv), linear_to_srgb_u8(acc[1] * inv), linear_to_srgb_u8(acc[2] * inv), 255];
@@ -527,25 +564,9 @@ impl VideoFrame {
                 Err(_) => out.fill(0.0),
             },
             PixelData::RgbaF32(d) => {
-                out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
-                    let oy = r.y + ry;
-                    for rx in 0..r.w {
-                        let ox = r.x + rx;
-                        let mut acc = [0f32; 4];
-                        for dy in 0..n {
-                            let y = (oy * n + dy).min(h - 1);
-                            for dx in 0..n {
-                                let x = (ox * n + dx).min(w - 1);
-                                let i = (y * w + x) * 4;
-                                for k in 0..4 {
-                                    acc[k] += d[i + k];
-                                }
-                            }
-                        }
-                        for k in 0..4 {
-                            row[rx * 4 + k] = acc[k] * inv;
-                        }
-                    }
+                box_mean(out, r, n, (w, h), inv, |x, y| {
+                    let i = (y * w + x) * 4;
+                    [d[i], d[i + 1], d[i + 2], d[i + 3]]
                 });
             }
             PixelData::Rgba8(d) => {
@@ -557,27 +578,10 @@ impl VideoFrame {
                     }
                     None => srgb_u8_to_linear_table(),
                 };
-                out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
-                    let oy = r.y + ry;
-                    for rx in 0..r.w {
-                        let ox = r.x + rx;
-                        let mut acc = [0f32; 4];
-                        for dy in 0..n {
-                            let y = (oy * n + dy).min(h - 1);
-                            for dx in 0..n {
-                                let x = (ox * n + dx).min(w - 1);
-                                let s = &d[(y * w + x) * 4..(y * w + x) * 4 + 4];
-                                let a = s[3] as f32 / 255.0;
-                                acc[0] += lut[s[0] as usize] * a;
-                                acc[1] += lut[s[1] as usize] * a;
-                                acc[2] += lut[s[2] as usize] * a;
-                                acc[3] += a;
-                            }
-                        }
-                        for k in 0..4 {
-                            row[rx * 4 + k] = acc[k] * inv;
-                        }
-                    }
+                box_mean(out, r, n, (w, h), inv, |x, y| {
+                    let s = &d[(y * w + x) * 4..(y * w + x) * 4 + 4];
+                    let a = s[3] as f32 / 255.0;
+                    [lut[s[0] as usize] * a, lut[s[1] as usize] * a, lut[s[2] as usize] * a, a]
                 });
             }
             PixelData::Yuv8 { planes, chroma, alpha } => {
@@ -660,31 +664,13 @@ impl VideoFrame {
                     });
                     return;
                 }
-                out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
-                    let oy = r.y + ry;
-                    for rx in 0..r.w {
-                        let ox = r.x + rx;
-                        let mut acc = [0f32; 4];
-                        for dy in 0..n {
-                            let y = (oy * n + dy).min(h - 1);
-                            let cy = y >> sy;
-                            for dx in 0..n {
-                                let x = (ox * n + dx).min(w - 1);
-                                let cx = x >> sx;
-                                let yy = ytab[planes[0][y * w + x] as usize];
-                                let u = ctab[planes[1][cy * cw + cx] as usize];
-                                let v = ctab[planes[2][cy * cw + cx] as usize];
-                                let a = alpha.as_ref().map_or(1.0, |al| al[y * w + x] as f32 / 255.0);
-                                acc[0] += q(yy + cr_r * v) * a;
-                                acc[1] += q(yy - cr_g * v - cb_g * u) * a;
-                                acc[2] += q(yy + cb_b * u) * a;
-                                acc[3] += a;
-                            }
-                        }
-                        for k in 0..4 {
-                            row[rx * 4 + k] = acc[k] * inv;
-                        }
-                    }
+                box_mean(out, r, n, (w, h), inv, |x, y| {
+                    let (cx, cy) = (x >> sx, y >> sy);
+                    let yy = ytab[planes[0][y * w + x] as usize];
+                    let u = ctab[planes[1][cy * cw + cx] as usize];
+                    let v = ctab[planes[2][cy * cw + cx] as usize];
+                    let a = alpha.as_ref().map_or(1.0, |al| al[y * w + x] as f32 / 255.0);
+                    [q(yy + cr_r * v) * a, q(yy - cr_g * v - cb_g * u) * a, q(yy + cb_b * u) * a, a]
                 });
             }
             PixelData::Yuv16 { planes, chroma, bits, alpha } => {
@@ -699,32 +685,14 @@ impl VideoFrame {
                 let ctab: Vec<f32> = (0..codes as u32).map(|v| normalize_c(v, bits, info.range)).collect();
                 let ny = |v: u16| ytab.get(usize::from(v)).copied().unwrap_or_else(|| normalize_y(u32::from(v), bits, info.range));
                 let nc = |v: u16| ctab.get(usize::from(v)).copied().unwrap_or_else(|| normalize_c(u32::from(v), bits, info.range));
-                out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
-                    let oy = r.y + ry;
-                    for rx in 0..r.w {
-                        let ox = r.x + rx;
-                        let mut acc = [0f32; 4];
-                        for dy in 0..n {
-                            let y = (oy * n + dy).min(h - 1);
-                            let cy = y >> sy;
-                            for dx in 0..n {
-                                let x = (ox * n + dx).min(w - 1);
-                                let cx = x >> sx;
-                                let yy = ny(planes[0][y * w + x]);
-                                let u = nc(planes[1][cy * cw + cx]);
-                                let v = nc(planes[2][cy * cw + cx]);
-                                let rgb = ycbcr_to_rgb(yy, u, v, info.matrix);
-                                let a = alpha.as_ref().map_or(1.0, |al| al[y * w + x] as f32 / amax);
-                                acc[0] += q(rgb[0]) * a;
-                                acc[1] += q(rgb[1]) * a;
-                                acc[2] += q(rgb[2]) * a;
-                                acc[3] += a;
-                            }
-                        }
-                        for k in 0..4 {
-                            row[rx * 4 + k] = acc[k] * inv;
-                        }
-                    }
+                box_mean(out, r, n, (w, h), inv, |x, y| {
+                    let (cx, cy) = (x >> sx, y >> sy);
+                    let yy = ny(planes[0][y * w + x]);
+                    let u = nc(planes[1][cy * cw + cx]);
+                    let v = nc(planes[2][cy * cw + cx]);
+                    let rgb = ycbcr_to_rgb(yy, u, v, info.matrix);
+                    let a = alpha.as_ref().map_or(1.0, |al| al[y * w + x] as f32 / amax);
+                    [q(rgb[0]) * a, q(rgb[1]) * a, q(rgb[2]) * a, a]
                 });
             }
         }
