@@ -7,7 +7,7 @@
 //! only drains part of the lead; the callback never decodes, allocates or takes a lock.
 //!
 //! When the ring does run dry (an underrun), the callback plays silence for the missing frames and
-//! counts them, and the mixer skips the same span, so sound stays locked to the picture.
+//! counts them, and the mixer drops the same span, so sound stays locked to the picture.
 //!
 //! Desktop only: the web build has no threads and keeps mixing in its callback.
 
@@ -20,6 +20,8 @@ use std::time::Duration;
 pub const LEAD_S: f64 = 0.2;
 /// Frames mixed per block on the mixing thread.
 pub const BLOCK_FRAMES: usize = 1024;
+/// While catching up, the mixer looks this often (blocks) at whether it is less late than before.
+const CATCH_UP_BLOCKS: u32 = 2;
 /// Ceiling on mixed channels (large interfaces and aggregate devices stay well under it).
 const MAX_CHANNELS: usize = 64;
 
@@ -134,27 +136,56 @@ where
     let mut block = vec![0.0; BLOCK_FRAMES * ch];
     mix(start, &mut block, ch);
     ring.push(&block);
-    // Frames the callback played as silence that the mixer has not skipped yet.
+    // Frames the callback played as silence that the mixer has not counted yet.
     let skip = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     {
         let (ring, skip, stop) = (ring.clone(), skip.clone(), stop.clone());
         let body = move || {
             let mut cursor = start + BLOCK_FRAMES as i64;
+            // frames from `cursor` on whose time has passed
+            let mut late = 0u64;
+            // The mixer jumps over late frames. A jump restarts the clips' effects, and a delay or
+            // reverb first runs seconds of sound to build its tail. When that makes the block after
+            // the jump late too, another jump would never catch up: late frames are then mixed and
+            // dropped for as long as that gains time. How late it was, and the blocks mixed since.
+            let mut catching_up: Option<(u64, u32)> = None;
             while !stop.load(Ordering::Acquire) {
                 if ring.len() + block.len() > lead * ch {
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
                 }
-                cursor += skip.swap(0, Ordering::AcqRel) as i64;
+                late += skip.swap(0, Ordering::AcqRel);
+                if late == 0 {
+                    catching_up = None;
+                }
+                let jump = match &mut catching_up {
+                    None => late > 0,
+                    Some((_, blocks)) if *blocks < CATCH_UP_BLOCKS => {
+                        *blocks += 1;
+                        false
+                    }
+                    Some((before, blocks)) => {
+                        let gains = late < *before;
+                        (*before, *blocks) = (late, 1);
+                        !gains
+                    }
+                };
+                if jump {
+                    cursor += late as i64;
+                    late = 0;
+                }
                 block.fill(0.0);
                 mix(cursor, &mut block, ch);
                 cursor += BLOCK_FRAMES as i64;
-                // silence played while this block was mixing: its first frames are already late
-                let late = skip.swap(0, Ordering::AcqRel) as usize;
-                let drop = late.min(BLOCK_FRAMES);
-                cursor += (late - drop) as i64;
-                ring.push(block.get(drop * ch..).unwrap_or_default());
+                // silence played while this block was mixing makes its first frames late too
+                late += skip.swap(0, Ordering::AcqRel);
+                if jump {
+                    catching_up = (late >= BLOCK_FRAMES as u64).then_some((late, 0));
+                }
+                let drop = late.min(BLOCK_FRAMES as u64);
+                late -= drop;
+                ring.push(block.get(drop as usize * ch..).unwrap_or_default());
             }
         };
         let spawned = std::thread::Builder::new().name("filmcraft-audio-mix".into()).spawn(move || {
