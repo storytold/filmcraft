@@ -536,6 +536,23 @@ fn arrange_select_and_reset() {
     assert_eq!(layers(&s, ClipId(clip))[2].transform.rotation, 30.0);
 }
 
+/// Reset All Parameters gives a text layer the formatting of a new one, down to its single characters, and keeps the
+/// text.
+#[test]
+fn reset_all_parameters_resets_the_formatting_of_a_text_layer() {
+    let mut s = demo();
+    let mut text = |p: serde_json::Value| ClipId(s.execute("graphics.newText", p).unwrap()["clip"].as_u64().unwrap());
+    let (plain, c) = (text(json!({"text": "Title"})), text(json!({"text": "Title", "size": 60})));
+    s.execute("graphics.set", json!({"clip": c.0, "props": {"fill_color": "#ff0000", "font_style": "Bold"}})).unwrap();
+    s.execute("graphics.setCharStyle", json!({"clip": c.0, "start": 0, "end": 2, "style": {"color": "#ffff00", "fontStyle": "Bold"}})).unwrap();
+    s.execute("graphics.resetAllParameters", json!({"clip": c.0})).unwrap();
+    let look = |c: ClipId| {
+        let layer = layers(&s, c).remove(0);
+        (layer.content, layer.appearance)
+    };
+    assert_eq!(look(c), look(plain));
+}
+
 #[test]
 fn select_next_graphic_and_reset_duration() {
     let mut s = demo();

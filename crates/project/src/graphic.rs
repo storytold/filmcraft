@@ -517,18 +517,26 @@ pub fn new_vertical_text_layer(text: &str, position: Vec2, size: f64) -> EffectI
     e
 }
 
-/// Reset a layer's parameters to their defaults, keeping its content (name, text, shape kind,
-/// geometry and path) — Graphics ▸ Reset All Parameters.
+/// Reset a layer's parameters to their defaults, the formatting of single characters too, keeping
+/// its content (name, text, shape kind, geometry and path) — Graphics ▸ Reset All Parameters.
 pub fn reset_layer_params(e: &mut EffectInstance) {
-    const KEEP: &[&str] = &["name", "text", "shape", "size", "sides", "points", "vertical", "box_width", "box_height"];
+    const KEEP: &[&str] = &["name", "text", "shape", "sides", "points", "vertical", "box_width", "box_height"];
     let Some(def) = crate::effect::find_effect(&e.effect) else { return };
     let mut fresh = def.instance();
-    for k in KEEP {
-        if let Some(p) = e.params.remove(*k) {
-            fresh.params.insert((*k).to_string(), p);
+    // geometry of a shape, but the font size of a text layer
+    let size = (e.effect == SHAPE_LAYER).then_some("size");
+    for k in KEEP.iter().copied().chain(size) {
+        if let Some(p) = e.params.remove(k) {
+            fresh.params.insert(k.to_string(), p);
         }
     }
     e.params = fresh.params;
+    if let Some(extra) = &mut e.layer {
+        extra.runs.clear();
+        if extra.is_empty() {
+            e.layer = None;
+        }
+    }
 }
 
 /// A new shape layer centred at `position`.
