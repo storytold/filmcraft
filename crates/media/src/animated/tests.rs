@@ -203,6 +203,24 @@ fn animated_webp_plays_every_frame_with_timing_and_transparency() {
     assert_eq!(pixels(&*s, ms(40)), green);
 }
 
+/// Sticker and logo animations draw each frame over a canvas cleared of the one before it: every
+/// frame blends and is disposed of after its time. Earlier frames must not show through.
+#[test]
+fn animated_webp_clears_a_disposed_frame() {
+    let (red, green) = (picture([255, 0, 0], 255), picture([0, 255, 0], 0));
+    let mut bytes = webp(&[(red.clone(), 40), (green.clone(), 60)]);
+    let frames: Vec<usize> = bytes.windows(4).enumerate().filter(|(_, w)| w == b"ANMF").map(|(i, _)| i).collect();
+    assert_eq!(frames.len(), 2);
+    for at in frames {
+        bytes[at + 8 + 15] = 0x01; // blend over the canvas; clear the frame's area after its time
+    }
+    let s = open_bytes("sticker.webp", bytes.into(), &[]).unwrap();
+    let second = pixels(&*s, ms(40));
+    assert_eq!(second[..8], [0; 8], "the red frame is gone from the transparent half");
+    assert_eq!(second[8..16], green[8..16]);
+    assert_eq!(pixels(&*s, Tick::ZERO), red, "an opaque frame keeps its exact colour");
+}
+
 #[test]
 fn identical_webp_frames_remain_a_clip_when_merged() {
     let frame = picture([20, 40, 60], 255);
