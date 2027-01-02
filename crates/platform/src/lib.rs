@@ -47,6 +47,8 @@ mod driver_order;
 #[cfg(target_os = "macos")]
 pub mod hardware_encode;
 pub mod hybrid;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod intel_vpl;
 #[cfg(target_os = "windows")]
 pub mod media_foundation;
 pub mod memory;
