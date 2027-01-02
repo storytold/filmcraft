@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+use filmcraft_engine::effects_mute::render_revision_of;
 use filmcraft_engine::previews::PreviewStore;
 use filmcraft_engine::{MediaPool, Services};
 use filmcraft_project::{ItemId, Project};
@@ -581,7 +582,8 @@ impl Cache {
         let picture = |k: &FrameKey| (k.target, k.size, k.draft);
         let ready: Vec<_> = self.on_screen.iter().filter(|k| self.map.contains_key(k)).map(picture).collect();
         let waiting: HashSet<_> = self.on_screen.iter().map(picture).filter(|p| !ready.contains(p)).collect();
-        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(k, (_, clock))| (k.revision, *clock)).map(|(k, _)| *k);
+        let newest =
+            |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(k, (_, clock))| (render_revision_of(k.revision), *clock)).map(|(k, _)| *k);
         waiting.iter().filter_map(newest).collect()
     }
 

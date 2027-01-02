@@ -108,7 +108,7 @@ impl FilmcraftApp {
         if gpu.last_key != Some(shown)
             || self.session.document_epoch != gpu.presented_epoch
             || !matches!(shown.target, Target::SequencePlan(id, _) if Some(id) == self.session.state.active_sequence)
-            || !follows_monitor(shown, self.session.render_revision(), frame, parked, self.playback.playing)
+            || !follows_monitor(shown, self.session.monitor_revision(), frame, parked, self.playback.playing)
             || !self.supports_gpu_scopes()
         {
             return None;

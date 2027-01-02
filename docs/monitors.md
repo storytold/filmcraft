@@ -22,6 +22,7 @@ focused monitor (Program by default). Code: `crates/ui-egui/src/panels/monitor.r
 | `view.addGuide` | View ▸ Add Guide… | dialog, or `{"orientation": "vertical\|horizontal", "position": px}` |
 | `view.snapInProgramMonitor` | View ▸ Snap in Program Monitor | graphic moves snap to the frame edges / centre and the guides (6 pt) |
 | `view.transparencyGrid` | wrench menu ▸ Transparency Grid | the picture's checkerboard shows its transparent areas; off by default, each monitor keeps its own; takes `{"enabled": bool}`. The Program monitor renders on the CPU while the grid is on |
+| `effects.muteAll` | View ▸ Mute All Effects, Program monitor button | the Program and Reference monitors, the scopes and MCP `render_frame` leave out every standard video effect, so heavy grades don't slow editing down. Motion, Opacity, titles and transitions stay. Exports, render files and Export Frame keep the effects. Takes `{"on": bool}`; off when the app starts |
 | `view.fullScreenProgram` | View ▸ Full Screen Program Monitor (Ctrl+`) | the Program's picture alone, full screen; the command again or Esc leaves it |
 | `view.safeMargins` | Guide Templates ▸ Safe Margins | action- and title-safe boxes |
 | `view.guideTemplates.save`, `.manage`, `.apply`, `.delete` | Guide Templates ▸ Save Guides as Template… / Manage Guides… | templates are stored in the user preferences (`guides.templates`) |

@@ -15,7 +15,7 @@ use crate::{Result, Session};
 pub fn scope_signal(s: &Session, t: Tick, scale: f32, hdr: bool) -> Option<Signal> {
     let seq = s.state.active_sequence?;
     let provider = s.media.provider(s.project.clone(), s.services.clone());
-    Some(scope_signal_of(&s.project, seq, &provider, t, scale, hdr))
+    Some(scope_signal_of(&s.monitor_project(), seq, &provider, t, scale, hdr))
 }
 
 /// [`scope_signal`] of sequence `seq` with its own source provider, for a caller that renders
@@ -94,6 +94,7 @@ fn scopes_read(s: &mut Session, p: &Value) -> Result<Value> {
         "colorSpace": space.label(),
         "matrix": format!("{:?}", space.matrix()),
         "clamp": params.clamp,
+        "effectsMuted": s.effects_muted(),
         "unit": if hdr { "pq%" } else { "%" },
         "stats": summary::channel_stats(&sig, params.matrix),
     });

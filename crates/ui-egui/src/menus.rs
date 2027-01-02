@@ -506,6 +506,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "markers.rippleSequenceMarkers" => Some(st.ripple_sequence_markers),
         "markers.copyPasteIncludesSequenceMarkers" => Some(st.copy_paste_sequence_markers),
         "clip.multicamEnable" => Some(multicam_enabled(&app.session)),
+        "effects.muteAll" => Some(app.session.effects_muted()),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         "timeline.videoThumbnails" => Some(timeline.show_thumbnails),
         "timeline.audioWaveforms" => Some(timeline.show_waveforms),

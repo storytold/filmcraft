@@ -52,7 +52,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     let picture = scope_picture(app, &ctx, "reference", (st.display == RefDisplay::Scopes).then_some(frame), &st.scopes, &sst, 3);
     let (w, h) = (q.settings.width.max(1) as f32, q.settings.height.max(1) as f32);
-    let (tick, revision, ppp) = (rate.tick_of(frame), app.session.render_revision(), ctx.pixels_per_point());
+    let (tick, revision, ppp) = (rate.tick_of(frame), app.session.monitor_revision(), ctx.pixels_per_point());
     let tc = format_time(tick, rate, q.settings.drop_frame, q.settings.display, 48000);
     let mut step = 0i64;
     let mut matched = false;
@@ -105,7 +105,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         let pic = fit(Rect::from_min_size(Pos2::ZERO, size), w, h);
                         let scale = quantize_scale((pic.width() * ppp / w).clamp(1.0 / 32.0, 1.0));
                         let key = FrameKey { target: Target::Sequence(seq_id), frame, size: (scale * 1000.0) as u32, revision, draft: false };
-                        let project = app.session.project.clone();
+                        let project = app.session.monitor_project();
                         app.frames.request_shown(key, tick, scale, &project, 3);
                         match app.frames.get(&key) {
                             Some(img) => Some((app.texture_for(&ctx, "reference-monitor", key, &img), vec2(w, h))),

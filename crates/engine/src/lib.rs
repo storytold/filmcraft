@@ -19,6 +19,7 @@ pub mod commands;
 pub mod demo;
 pub mod doc_path;
 pub mod dolby_vision;
+pub mod effects_mute;
 pub mod essential_sound;
 pub mod export_tools;
 #[cfg(not(target_arch = "wasm32"))]
@@ -690,6 +691,8 @@ pub struct Session {
     /// Export job → the offline items it drew the slate for, filled when the export finishes
     /// (#1054; `offlineMedia` in `file.exportMedia` and queue results).
     pub export_offline: std::collections::HashMap<u64, Arc<std::sync::Mutex<Vec<media_pool::OfflineMedia>>>>,
+    /// Mute All Effects: what the monitors leave out (`effects.muteAll`).
+    effects_mute: effects_mute::EffectsMute,
     /// User preferences (`prefs.*` commands) and where they persist (None = not persisted).
     pub prefs: autosave::Preferences,
     pub prefs_path: Option<std::path::PathBuf>,
@@ -895,6 +898,7 @@ impl Session {
             journal: Vec::new(),
             jobs: Vec::new(),
             export_offline: Default::default(),
+            effects_mute: Default::default(),
             prefs: Default::default(),
             prefs_path: None,
             persistence: None,
@@ -1834,7 +1838,7 @@ impl Session {
         let seq = self.renderable_sequence(scale)?;
         let t = self.sequence_rate().snap(t.max(Tick::ZERO));
         let opts = filmcraft_render::RenderOptions { scale, captions: true, ..Default::default() };
-        Ok(filmcraft_render::render_sequence(&self.project, seq, t, opts, provider))
+        Ok(filmcraft_render::render_sequence(&self.monitor_project(), seq, t, opts, provider))
     }
 
     /// The active sequence, if a frame of it at `scale` is within the image size limits.
@@ -1909,6 +1913,8 @@ mod clip_ops_tests;
 mod color_tests;
 #[cfg(test)]
 mod dolby_vision_tests;
+#[cfg(test)]
+mod effects_mute_tests;
 #[cfg(test)]
 mod essential_sound_tests;
 #[cfg(test)]

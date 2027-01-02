@@ -857,6 +857,34 @@ fn scopes_follow_a_dragged_color_wheel() {
     assert!(e["params"]["wheel_midtones"]["value"].as_str().unwrap() != "Vec2(Vec2 { x: 0.0, y: 0.0 })", "{e}");
 }
 
+/// Mute All Effects: the scopes measure the picture the Program monitor shows, not the graded one (#6184).
+#[test]
+fn scopes_follow_mute_all_effects() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.ok("ui.panel.show", json!({"panel": "LumetriScopes"}));
+    let sequence = d.app().session.active_sequence().unwrap();
+    let graded_shot = sequence.video_tracks[0].items.iter().find(|clip| clip.effect("lumetri").is_some()).unwrap();
+    let time = graded_shot.start.0 + graded_shot.duration.0 / 2;
+    d.exec("playhead.set", json!({"time": time}));
+    let graded = measured_now(&mut d);
+    d.exec("effects.muteAll", json!({"on": true}));
+    assert!(moved(measured_now(&mut d), graded), "the scopes kept the graded picture");
+    d.exec("effects.muteAll", json!({"on": false}));
+    assert!(!moved(measured_now(&mut d), graded), "the scopes kept the picture without effects");
+}
+
+/// The mean RGB of the scopes once they have measured the picture the monitors show at the playhead now.
+fn measured_now(d: &mut Driver) -> [f32; 3] {
+    let is_current = |d: &mut Driver| {
+        let session = &d.app().session;
+        let current = (session.sequence_rate().frame_at(session.playhead()), session.monitor_revision());
+        filmcraft_ui_egui::panels::scopes::worker_signal(d.app(), "program").is_some_and(|(shown, _)| (shown.frame, shown.revision) == current)
+    };
+    assert!(settle(d, is_current), "the scopes never measured the current picture");
+    scope_mean(d).unwrap()
+}
+
 #[test]
 fn sequence_color_form_closes_when_the_active_sequence_changes() {
     let mut d = Driver::demo();

@@ -458,6 +458,133 @@ async fn parallel_bridge_render_frames_each_return_their_own_frame() {
     assert_eq!(playhead.load(std::sync::atomic::Ordering::SeqCst), 200, "the playhead must end where it started");
 }
 
+/// A stand-in for the open app: `muted` tells its Mute All Effects state after so many pictures.
+async fn app_with_effects_muted(muted: fn(pictures: usize) -> bool) -> FilmcraftMcp {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        let (r, mut w) = s.into_split();
+        let mut lines = tokio::io::BufReader::new(r).lines();
+        let mut pictures = 0;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let req: Value = serde_json::from_str(&line).unwrap();
+            if req["method"] == "ui.screenshot" {
+                image::RgbaImage::new(1, 1).save(req["params"]["path"].as_str().unwrap()).unwrap();
+                pictures += 1;
+            }
+            let line = format!("{}\n", json!({"id": req["id"], "ok": true, "result": {"playhead": 0, "effectsMuted": muted(pictures)}}));
+            w.write_all(line.as_bytes()).await.unwrap();
+        }
+    });
+    FilmcraftMcp::bridge(&addr).unwrap()
+}
+
+/// The text `render_frame` gives with its picture, or its error.
+async fn render_frame_note(m: &FilmcraftMcp, seconds: Option<f64>) -> String {
+    let answer = m.render_frame(Parameters(RenderParams { seconds, max_side: None })).await.unwrap();
+    let content = &serde_json::to_value(answer).unwrap()["content"];
+    content.as_array().unwrap().iter().find_map(|part| part["text"].as_str()).unwrap().to_owned()
+}
+
+/// A picture of the open window says when Mute All Effects leaves the effects out of it, like a headless one.
+#[tokio::test]
+async fn a_bridge_render_frame_says_that_effects_are_muted() {
+    for (muted, always) in [(false, (|_| false) as fn(usize) -> bool), (true, |_| true)] {
+        let m = app_with_effects_muted(always).await;
+        for seconds in [None, Some(1.0)] {
+            let note = render_frame_note(&m, seconds).await;
+            assert_eq!(note.contains("without the video effects"), muted, "at {seconds:?}: {note}");
+        }
+    }
+}
+
+/// Mute All Effects switched while the picture is taken: it is taken again, and one that never settles is refused.
+#[tokio::test]
+async fn a_bridge_render_frame_follows_a_mute_that_changes_meanwhile() {
+    for seconds in [None, Some(1.0)] {
+        let switched_on = render_frame_note(&app_with_effects_muted(|pictures| pictures > 0).await, seconds).await;
+        assert!(switched_on.contains("without the video effects"), "at {seconds:?}: {switched_on}");
+        let switched_off = render_frame_note(&app_with_effects_muted(|pictures| pictures == 0).await, seconds).await;
+        assert_eq!(switched_off, "screenshot of the live FilmCraft window", "at {seconds:?}");
+        let never_settles = render_frame_note(&app_with_effects_muted(|pictures| pictures % 2 == 1).await, seconds).await;
+        assert!(never_settles.contains("kept changing"), "at {seconds:?}: {never_settles}");
+    }
+}
+
+/// A stand-in for the open app. `answer` gives its reply to a method or engine command after so many pictures; without
+/// one it hangs up.
+async fn app_that_answers(answer: fn(&str, usize) -> Option<Value>) -> FilmcraftMcp {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let mut pictures = 0;
+        while let Ok((s, _)) = listener.accept().await {
+            let (r, mut w) = s.into_split();
+            let mut lines = tokio::io::BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let Some(mut reply) = answer(req["params"]["command"].as_str().or(req["method"].as_str()).unwrap(), pictures) else { break };
+                if req["method"] == "ui.screenshot" {
+                    image::RgbaImage::new(1, 1).save(req["params"]["path"].as_str().unwrap()).unwrap();
+                    pictures += 1;
+                }
+                reply["id"] = req["id"].clone();
+                w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            }
+        }
+    });
+    FilmcraftMcp::bridge(&addr).unwrap()
+}
+
+/// Without an open sequence no effects are muted; when the app gives no answer, no picture claims to have them.
+#[tokio::test]
+async fn a_bridge_render_frame_never_guesses_that_effects_are_on() {
+    let no_sequence = app_that_answers(|command, _| {
+        let why = || Session::default().execute("sequence.inspect", json!({})).unwrap_err().to_string();
+        Some(if command == "sequence.inspect" { json!({"ok": false, "error": why()}) } else { json!({"ok": true}) })
+    });
+    assert_eq!(render_frame_note(&no_sequence.await, None).await, "screenshot of the live FilmCraft window");
+    let refuses = app_that_answers(|command, _| {
+        Some(if command == "sequence.inspect" { json!({"ok": false, "error": "the app is closing"}) } else { json!({"ok": true}) })
+    });
+    let note = render_frame_note(&refuses.await, None).await;
+    assert!(note.contains("the app is closing"), "{note}");
+    let hangs_up = app_that_answers(|command, _| (command != "sequence.inspect").then(|| json!({"ok": true})));
+    let note = render_frame_note(&hangs_up.await, None).await;
+    assert!(note.contains("bridge:"), "{note}");
+}
+
+/// Asking the app whether effects are muted leaves the clips out: a long sequence would not fit in a reply.
+#[test]
+fn asking_whether_effects_are_muted_lists_no_clips() {
+    let mut s = demo();
+    s.execute("effects.muteAll", json!({"on": true})).unwrap();
+    let mut listed = |params: Value| {
+        let sequence = s.execute("sequence.inspect", params).unwrap();
+        assert_eq!(sequence["effectsMuted"], json!(true));
+        let tracks = [&sequence["video"], &sequence["audio"]].map(|tracks| tracks.as_array().unwrap().clone()).concat();
+        tracks.iter().map(|track| track["items"].as_array().unwrap().len()).sum::<usize>()
+    };
+    assert_eq!(listed(inspect_without_clips()), 0);
+    assert!(listed(json!({})) > 0);
+}
+
+/// The app refuses a picture when the sequence changed meanwhile. Another try would show the wrong sequence.
+#[tokio::test]
+async fn a_refused_bridge_render_frame_is_not_taken_again() {
+    let app = app_that_answers(|command, pictures| {
+        Some(match (command, pictures) {
+            ("ui.screenshot", 0) => json!({"ok": false, "error": "another sequence was opened"}),
+            _ => json!({"ok": true, "result": {"playhead": 0, "effectsMuted": pictures > 0}}),
+        })
+    });
+    let note = render_frame_note(&app.await, Some(1.0)).await;
+    assert!(note.contains("another sequence was opened"), "{note}");
+}
+
 /// A client that floods malformed lines and never reads its output stalls its own input: parse
 /// errors wait for the writer instead of piling up in memory without bound.
 #[tokio::test(flavor = "multi_thread")]

@@ -39,6 +39,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::with_env;
 use craft::ui::style::DataChannel;
 use egui::{Rect, Response};
+use filmcraft_engine::effects_mute::render_revision_of;
 use filmcraft_scopes::{self as sc, Brightness, ColorSpace, ParadeType, Params, Scale, ScopeKind, Signal, Targets, WaveformType};
 
 use crate::FilmcraftApp;
@@ -70,6 +71,11 @@ fn hash_of(v: impl Hash) -> u64 {
 /// target, time, revision and render size, and whether the values are PQ).
 fn signal_key(k: FrameKey, pq: bool) -> u64 {
     hash_of((k, pq))
+}
+
+/// Whether `k` was rendered at project revision `floor` or later, with the effects muted or not.
+fn not_before(k: FrameKey, floor: u64) -> bool {
+    render_revision_of(k.revision) >= floor
 }
 
 /// The newest candidate whose image is still cached and improves on `current` (if `current` is a
@@ -132,15 +138,16 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
     let space = st.color_space.resolve(hdr_seq);
     let pq = hdr_seq && space == ColorSpace::Rec2100;
     let rate = q.settings.frame_rate;
-    let rev = app.session.render_revision();
+    let rev = app.session.monitor_revision();
     let source = (app.session.document_epoch, seq_id);
     // A frame key names a sequence by its project-local id and has no document in it, and the
     // frame server keeps its renders when another project replaces this one. Revisions only
     // grow, so a render from before the first revision this panel saw in this document is of
     // another one and never stands in.
     let floor_id = egui::Id::unique(("scope-document-floor", slot));
+    let newest = app.session.render_revision();
     let floor = ctx.data_mut(|d| {
-        let first = d.get_temp::<(u64, u64)>(floor_id).filter(|(epoch, _)| *epoch == source.0).map_or(rev, |(_, first)| first.min(rev));
+        let first = d.get_temp::<(u64, u64)>(floor_id).filter(|(epoch, _)| *epoch == source.0).map_or(newest, |(_, first)| first.min(newest));
         d.insert_temp(floor_id, (source.0, first));
         first
     });
@@ -173,7 +180,7 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
         if !app.playback.playing || last.is_none_or(|t| now.duration_since(t) >= HDR_INTERVAL) {
             ctx.data_mut(|d| d.insert_temp(at, now));
             note_asked(fkey, true);
-            let (project, pool, services, t) = (app.session.project.clone(), app.session.media.clone(), app.session.services.clone(), rate.tick_of(frame));
+            let (project, pool, services, t) = (app.session.monitor_project(), app.session.media.clone(), app.session.services.clone(), rate.tick_of(frame));
             app.scope_worker.submit(ctx, &wslot, key, move || {
                 let provider = pool.provider(project.clone(), services);
                 let signal = Arc::new(filmcraft_engine::scopes::scope_signal_of(&project, seq_id, &provider, t, 0.125, true));
@@ -181,20 +188,20 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
             });
         }
     } else {
-        let project = app.session.project.clone();
+        let project = app.session.monitor_project();
         app.frames.request(fkey, rate.tick_of(frame), 0.25, &project, prio);
         // A dragged value (a colour wheel, a slider) makes a revision per pass, so the frame
         // asked for is never ready yet: measure the newest one rendered for a recent revision
         // instead of the picture from before the drag (#4567). The Program monitor's picture
         // of this frame counts too: its jobs come first, so while each render takes longer than
         // a pass the scopes' own ones wait for the mouse to rest.
-        let own = app.frames.recent(fkey, 1, 0, crate::frames::PLAYING_REVISION_LAG).filter(|k| k.revision >= floor);
+        let own = app.frames.recent(fkey, 1, 0, crate::frames::PLAYING_REVISION_LAG).filter(|k| not_before(*k, floor));
         let shown = app.program_shown.filter(|k| {
             k.target == fkey.target
                 && k.frame == frame
                 && !k.draft
                 && k.revision <= rev
-                && k.revision >= floor
+                && not_before(*k, floor)
                 && k.revision.saturating_add(crate::frames::PLAYING_REVISION_LAG) >= rev
         });
         // The render the worker was last asked to measure in this document while work for the
@@ -871,6 +878,17 @@ mod tests {
         let (shown, own) = (key(2, 500), key(2, 250));
         let cache = HashMap::from([(shown, ()), (own, ())]);
         assert_eq!(newest_cached(Some(shown), Some(own), None, |k| cache.get(k).copied()), Some((own, ())));
+    }
+
+    /// A frame with muted effects from before the project was opened is no more this project's than any other.
+    #[test]
+    fn a_muted_render_is_as_old_as_its_project_revision() {
+        let mut session = filmcraft_engine::Session::default();
+        let revision = session.render_revision();
+        session.execute("effects.muteAll", serde_json::json!({"on": true})).expect("mute effects");
+        let muted = key(session.monitor_revision(), 250);
+        assert!(not_before(muted, revision));
+        assert!(!not_before(muted, revision + 1));
     }
 
     #[test]
