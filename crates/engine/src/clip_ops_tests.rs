@@ -1400,6 +1400,26 @@ fn frame_hold_options_add_frame_hold_and_hold_segment() {
     assert!(s.execute("clip.insertFrameHoldSegment", json!({})).is_err(), "no clip under the playhead");
 }
 
+/// Hold On: Out Point holds the frame the clip ends on, at any speed: never the source frame after
+/// the out point, which can belong to the next shot.
+#[test]
+fn a_hold_on_the_out_point_is_the_last_frame_the_clip_shows() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let c = v1(&s)[1].clone();
+    let media = s.project.item_rate(c.item);
+    for (speed, reverse) in [(100.0, false), (50.0, false), (200.0, false), (50.0, true), (200.0, true)] {
+        select(&mut s, &[c.id.0]);
+        s.execute("clip.speedDuration", json!({"speed": speed, "reverse": reverse})).unwrap();
+        let moving = clip(&s, c.id.0);
+        let last = moving.source_time_at(rate.snap(moving.end() - Tick(1)));
+        s.execute("clip.frameHoldOptions", json!({"holdOn": "out"})).unwrap();
+        assert_eq!(clip(&s, c.id.0).frame_hold, Some(media.snap(last)), "{speed}% reversed: {reverse}");
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
 /// With Ripple Sequence Markers on, Insert Frame Hold Segment moves the markers at and after the
 /// playhead by the segment's length, like every other insert; a marker before it stays.
 #[test]

@@ -46,6 +46,7 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let raw_time = p.get("time").and_then(Value::as_i64).map(Tick);
     let held = s.edit_sequence("Frame Hold Options", |q, _, _| {
+        let frames = q.settings.frame_rate;
         let mut out = Vec::new();
         for c in &clips {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
@@ -54,7 +55,9 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
                 it.hold_filters = false;
                 continue;
             }
-            let last = it.end() - Tick(1);
+            // the clip's last frame, not its last instant, which a slow clip rounds up to the source
+            // frame after its out point
+            let last = frames.snap(it.end() - Tick(1)).max(it.start);
             let unheld = |it: &TrackItem, t: Tick| it.moving_source_time_at(t.clamp(it.start, last));
             let h = match mode.as_str() {
                 "in" => unheld(it, it.start),
