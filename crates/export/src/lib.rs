@@ -24,6 +24,7 @@ mod mp3_out;
 mod mxf_out;
 mod pace;
 mod pcm;
+mod peak;
 mod pipeline;
 pub mod presets;
 mod raster;
@@ -215,3 +216,6 @@ mod uncompressed_tests;
 
 #[cfg(test)]
 mod ten_bit_tests;
+
+#[cfg(test)]
+mod sound_peak_tests;

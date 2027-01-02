@@ -22,6 +22,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::mix_store::MixStore;
+use crate::peak::Peak;
 use crate::{ExportError, ExportSettings, Result};
 
 /// What loudness normalization measured and did.
@@ -50,6 +51,8 @@ pub(crate) struct AudioOut {
     pub loudness: Option<LoudnessReport>,
     /// The completed mix of the range, once the first measuring pass has written it.
     store: Option<MixStore>,
+    /// The highest of what was handed out for the file.
+    pub peak: Peak,
     /// True while measuring passes re-pull the range: the store must outlive their ends.
     measuring: bool,
     #[cfg(test)]
@@ -90,6 +93,7 @@ impl AudioOut {
             end,
             loudness: None,
             store: None,
+            peak: Peak::default(),
             measuring: false,
             #[cfg(test)]
             store_enabled: true,
@@ -276,6 +280,9 @@ impl AudioOut {
         for c in buf.iter_mut() {
             c.drain(..drop.min(c.len()));
             c.resize(n_out, 0.0);
+        }
+        if !self.measuring {
+            self.peak.hear(&buf, self.out, self.sr);
         }
         self.out = until;
         if self.out >= self.end && !self.measuring {

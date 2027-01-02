@@ -13,6 +13,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::audio_out::AudioOut;
+use crate::peak::Peak;
 use crate::{AudioEncoder, ExportError, ExportSettings, Format, Out, Progress, Result, audio_factories};
 
 /// Whether `path` asks for a raw ADTS stream rather than an MPEG-4 file.
@@ -73,7 +74,7 @@ impl AdtsHeader {
     }
 }
 
-/// Encode the mix of `range` to `settings.path`; returns (bytes written, samples per channel).
+/// Encode the mix of `range` to `settings.path`; returns (bytes written, samples per channel, the sound's peak).
 pub(crate) fn export(
     project: &Arc<Project>,
     seq: ItemId,
@@ -81,7 +82,7 @@ pub(crate) fn export(
     range: TimeRange,
     sources: &dyn SourceProvider,
     progress: &Progress,
-) -> Result<(u64, u64)> {
+) -> Result<(u64, u64, Peak)> {
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
     let mut a = AudioOut::new(project.clone(), seq, settings, range)?;
     let mut enc: Box<dyn AudioEncoder> = audio_factories()
@@ -128,7 +129,7 @@ pub(crate) fn export(
     if settings.part_of_batch {
         progress.done.store(1, Ordering::Relaxed);
     }
-    Ok((n, frames))
+    Ok((n, frames, a.peak))
 }
 
 #[cfg(test)]
