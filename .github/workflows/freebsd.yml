@@ -35,5 +35,8 @@ jobs:
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       skip-tests: true
       run-package-check: true
+      # The packages of packaging/freebsd/runtime-deps: the package check looks for the binaries'
+      # shared libraries in a FreeBSD base system with these installed.
+      runtime-packages: dbus fontconfig libX11 libXcursor libXi libxcb libxkbcommon mesa-dri mesa-libs pulseaudio vulkan-loader wayland
       # Block Harden-Runner egress to the shared list (craft-common-actions#611)
       egress-policy: block
