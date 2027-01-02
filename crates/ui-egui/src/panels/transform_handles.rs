@@ -2,7 +2,7 @@
 //! (its header or one of its properties), or double-clicking a clip's picture in the Program
 //! monitor, shows a transform box around the clip's picture with eight handles and the anchor
 //! point. The Transform effect gets the same box for its own properties while it is the selected
-//! effect.
+//! effect. Mirror Mask uses the same handles around its band, with independent sides and a fixed centre pivot.
 //!
 //! Dragging inside the box changes Position. A handle changes Scale about the anchor point; with
 //! Uniform Scale off a side handle changes only the width and a top or bottom handle only the
@@ -75,7 +75,7 @@ pub(crate) type Target = (ClipId, usize);
 
 /// Scale's parameter: Motion's `scale` is the height when Uniform Scale is off.
 fn height_param(effect: &str) -> &'static str {
-    if effect == "transform" { "scale_height" } else { "scale" }
+    if matches!(effect, "transform" | "mirror_mask") { "scale_height" } else { "scale" }
 }
 
 fn doc_point(v: Vec2) -> Point {
@@ -106,7 +106,7 @@ fn canvas_square(app: &FilmcraftApp) -> Affine {
     Affine::scale(if par.is_finite() && par > 0.0 { par } else { 1.0 }, 1.0)
 }
 
-/// The box of effect `e` (Motion or Transform) of clip `it` at media time `mt`, in Program canvas document units.
+/// The box of effect `e` (Motion, Transform or Mirror Mask) of clip `it` at media time `mt`, in Program canvas document units.
 fn placement(app: &FilmcraftApp, it: &TrackItem, e: &EffectInstance, mt: Tick, frame: (u32, u32)) -> Option<Placement> {
     let seq = app.session.active_sequence()?;
     let project = &app.session.project;
@@ -119,12 +119,12 @@ fn placement(app: &FilmcraftApp, it: &TrackItem, e: &EffectInstance, mt: Tick, f
         Vec2::new(if v.x.is_nan() { auto.x } else { v.x }, if v.y.is_nan() { auto.y } else { v.y })
     };
     let centre = Vec2::new(f64::from(size.0) / 2.0, f64::from(size.1) / 2.0);
-    let uniform = e.param("uniform_scale").and_then(|p| p.value.as_bool()).unwrap_or(true);
+    let uniform = e.effect != "mirror_mask" && e.param("uniform_scale").and_then(|p| p.value.as_bool()).unwrap_or(true);
     let (height, width, rotation) = (e.f64_at(height_param(&e.effect), mt), e.f64_at("scale_width", mt), e.f64_at("rotation", mt));
-    let (outer, to_doc, position, anchor) = if e.effect == "transform" {
+    let (outer, to_doc, position, anchor) = if matches!(e.effect.as_str(), "transform" | "mirror_mask") {
         let (anchor, position) = (point("anchor", centre), point("position", centre));
         let (sh, sw) = (height / 100.0, if uniform { height } else { width } / 100.0);
-        // as the render places it (`filmcraft_render::gpufx`, "transform")
+        // Mirror Mask has a fixed centre pivot and no skew.
         let axis = e.f64_at("skew_axis", mt);
         let shear = Affine { c: e.f64_at("skew", mt).to_radians().tan(), ..Affine::IDENTITY };
         let skew = Affine::rotate_deg(axis).then_apply(&shear).then_apply(&Affine::rotate_deg(-axis));
@@ -174,10 +174,10 @@ fn selected_effect(app: &FilmcraftApp) -> Option<(Target, &TrackItem, &EffectIns
     Some(((sel.clip, index), it, e, e.def()?))
 }
 
-/// The selected effect (its clip and index) and its box in document units, while it is Motion or
-/// Transform of a selected clip under the playhead.
+/// The selected effect (its clip and index) and its box in document units, while it is Motion,
+/// Transform or Mirror Mask of a selected clip under the playhead.
 pub(crate) fn selected_placement(app: &FilmcraftApp, frame: (u32, u32)) -> Option<(Target, &'static EffectDef, Placement)> {
-    let (sel, it, e, def) = selected_effect(app).filter(|s| s.3.id == "motion" || s.3.id == "transform")?;
+    let (sel, it, e, def) = selected_effect(app).filter(|s| matches!(s.3.id, "motion" | "transform" | "mirror_mask"))?;
     let pl = placement(app, it, e, it.effect_time_at(app.session.playhead()), frame)?;
     Some((sel, def, pl))
 }
@@ -199,17 +199,17 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, frame: 
     }
 }
 
-/// The Motion or Transform box of `sel`: its drags set the effect's parameters, a click outside
+/// The selected transform box of `sel`: its drags set the effect's parameters, a click outside
 /// lets go of it and a double click inside selects the Motion of the clip under the pointer.
 fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Target, def: &'static EffectDef, pl: Placement) {
     let state = pl.state();
     // no skew or distort gesture: Transform's skew is drawn, not dragged
     let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference).with_aspect_linked(pl.uniform).with_allow(BoxAllow::new(true, false, false));
-    let label = if def.id == "transform" { tl!("Transform") } else { tl!("Motion") };
+    let label = crate::i18n::t(def.name).to_owned();
     let out = TransformBox::new(label, Bind::given(state), clip_rect(pl.size), 0.0)
         .automation_key("program.transform")
         .rules(rules)
-        .reference_point(true)
+        .reference_point(def.id != "mirror_mask")
         .handle_placement(HandlePlacement::InView)
         .handle_bounds(shown_frame(ui))
         .press_data(pl)

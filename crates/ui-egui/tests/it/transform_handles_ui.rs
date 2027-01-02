@@ -838,3 +838,41 @@ fn corner_pin_handles_move_its_corners() {
     let after: Vec<(f64, f64)> = ["upper_left", "upper_right", "lower_right", "lower_left"].iter().map(|p| d.point(clip, "corner_pin", p)).collect();
     assert_eq!(after, pins);
 }
+
+#[test]
+fn mirror_mask_handles_resize_independent_sides_rotate_and_key_the_band() {
+    let mut d = Driver::demo();
+    let (clip, mid) = d.first_clip();
+    let fx = "mirror_mask";
+    let motion = d.point(clip, "motion", "position");
+    d.exec("effects.apply", json!({"clips": [clip], "effect": fx}));
+    d.exec("effects.select", json!({"clip": clip, "effect": fx}));
+    d.frames(3);
+    assert!(d.find("program.transform.anchor").is_none());
+    let (w, h) = (d.num(clip, fx, "scale_width"), d.num(clip, fx, "scale_height"));
+    d.drag("program.transform.handle.5", 20.0, 0.0);
+    let wider = d.num(clip, fx, "scale_width");
+    assert!(wider > w);
+    assert_eq!(d.num(clip, fx, "scale_height"), h);
+    d.drag("program.transform.handle.4", 0.0, -15.0);
+    assert!(d.num(clip, fx, "scale_height") > h);
+    assert_eq!(d.num(clip, fx, "scale_width"), wider);
+    let at = d.beside_top_right("program.transform");
+    d.drag_from(at, 0.0, 40.0);
+    assert!(d.num(clip, fx, "rotation") > 0.0);
+
+    d.exec("effects.toggleAnimation", json!({"clip": clip, "effect": fx, "param": "position"}));
+    d.exec("playhead.set", json!({"time": mid + filmcraft_time::TICKS_PER_SECOND}));
+    d.frames(3);
+    let undo = d.undo_len();
+    let b = d.rect("program.transform.box");
+    d.drag_from((b[0] + b[2] * 0.4, b[1] + b[3] * 0.45), -15.0, 10.0);
+    let keyed = d.param(clip, fx, "position");
+    assert_eq!(keyed.1.len(), 2);
+    assert_eq!(d.undo_len(), undo + 1);
+    assert_eq!(d.point(clip, "motion", "position"), motion);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.param(clip, fx, "position").1.len(), 1);
+    d.exec("edit.redo", json!({}));
+    assert_eq!(d.param(clip, fx, "position"), keyed);
+}

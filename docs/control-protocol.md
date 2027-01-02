@@ -113,6 +113,14 @@ OS window or prove physical-keyboard delivery.
 Element ids are stable, e.g. `timeline.clip.<id>`, `timeline.track.V1.lock`, `tools.Razor`,
 `project.item.<id>`, `effects.item.gaussian_blur`, `panel.tab.Timeline`, `program.transport.playback.toggle`.
 
+Apply Mirror Mask from Video Effects > Distort with `effects.apply` (effect `mirror_mask`).
+It reflects the top half of a rectangular band across its local horizontal centre line.
+Invert cuts the band out of the original picture. Use `effects.setParam` to edit or animate
+`position` (source pixels), `scale_width` and `scale_height` (percent of the source),
+`rotation` (degrees), `feather` (pixels inward) and `invert` (boolean). With the Selection
+tool active, `effects.select` shows the band's `program.transform` handles in the Program
+monitor. Drag inside to move, drag a side to resize or drag outside a corner to rotate.
+
 Audio mixing: `mixer.*` commands (strips `"A1"`, `"S1"`, `"Mix"` or ids; lanes `volume`, `pan`,
 `mute`, `send.<i>.level`, `fx.<slot>.<param>`): `mixer.inspect`, `mixer.setStrip` (volume, pan, mute,
 solo, record arm, solo safe, mode Off/Read/Latch/Touch/Write, output, input map, channels),

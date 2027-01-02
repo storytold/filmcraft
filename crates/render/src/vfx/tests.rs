@@ -72,6 +72,7 @@ const NEW_IDS: &[&str] = &[
     "video_limiter",
     "vignette",
     "corner_pin",
+    "mirror_mask",
     "magnify",
     "spherize",
     "turbulent_displace",
@@ -405,6 +406,36 @@ fn vignette_darkens_corners_only() {
     let o = run("vignette", &inst("vignette"), &img, &cx());
     assert!(enc_px(&o, 0, 0)[0] < 0.45, "corner {:?}", enc_px(&o, 0, 0));
     assert!(close(enc_px(&o, 32, 18)[0], 0.6, 2e-3), "centre {:?}", enc_px(&o, 32, 18));
+}
+
+#[test]
+fn mirror_mask_reflects_inside_the_rotated_band_and_holds_invert_keys() {
+    let source = picture(10, 10);
+    let mut fx = inst("mirror_mask");
+    setf(&mut fx, "scale_width", 60.0);
+    setf(&mut fx, "scale_height", 40.0);
+    let render = |e: &EffectInstance, time| run("mirror_mask", e, &source, &FxCtx { t: Tick(time), ..cx() });
+    let flat = render(&fx, 0);
+    assert_eq!(flat.get(4, 3), source.get(4, 3));
+    assert_eq!(flat.get(4, 6), source.get(4, 3));
+    assert_eq!(flat.get(4, 7), [0.0; 4]);
+    assert_eq!(flat.get(1, 4), [0.0; 4]);
+    setf(&mut fx, "rotation", 90.0);
+    let rotated = render(&fx, 0);
+    assert_eq!(rotated.get(3, 4), source.get(6, 4));
+    assert_eq!(rotated.get(7, 4), [0.0; 4]);
+    setf(&mut fx, "feather", 1.0);
+    let invert = fx.param_mut("invert").unwrap();
+    invert.put_keyframe(Tick(0), ParamValue::Bool(false));
+    invert.put_keyframe(Tick(10), ParamValue::Bool(true));
+    let before = render(&fx, 9);
+    let edge = before.get(6, 4);
+    assert!(edge[3] > 0.0 && edge[3] < 1.0);
+    assert_eq!(edge, source.get(6, 4).map(|v| v * edge[3]));
+    let after = render(&fx, 10);
+    assert_eq!(after.get(5, 4), [0.0; 4]);
+    assert_eq!(after.get(1, 4), source.get(1, 4));
+    assert_eq!(edge[3] + after.get(6, 4)[3], 1.0);
 }
 
 #[test]
