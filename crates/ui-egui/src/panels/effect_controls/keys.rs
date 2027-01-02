@@ -199,7 +199,9 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
     if let Some(r) = keys.clicked.and_then(find)
         && let Some((_, it)) = app.session.active_sequence().and_then(|s| s.find_item(ClipId(r.clip)))
     {
-        let time = super::timeline_time_of(it, r.time);
+        // the frame the arrows and the keyframe button give this key, not the one its time rounds down to
+        let rate = app.session.sequence_rate();
+        let time = rate.tick_of(super::key_frame(it, rate, r.time));
         if let Err(e) = app.session.execute("playhead.set", json!({"time": time.0})) {
             app.ui.status = e.to_string();
         }
@@ -347,4 +349,42 @@ fn consecutive_nudges_release_selections_evicted_from_history() {
     app.session.undo().unwrap();
     prune(&mut app, &[clip]);
     assert_eq!(app.ui.keyframe_selection[0].time, time + frame);
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    /// At 23.976 fps a key made on a frame of a slowed clip that starts between frames comes back from its media time a
+    /// tick early. A click on it goes to that frame all the same, not to the one before.
+    #[test]
+    fn a_click_on_a_key_goes_to_the_keys_frame_on_a_slowed_clip() {
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("sequence.settings", json!({"fps": 23.976})).unwrap();
+        let rate = s.sequence_rate();
+        let q = s.active_sequence().unwrap();
+        let (track, it) = q.audio_tracks.iter().find_map(|t| t.items.iter().find(|i| i.name == "Ambient_Score.wav").map(|i| (t.id, i.clone()))).unwrap();
+        let start = rate.snap(it.start).0 + rate.frame_duration().0 * 2 / 5;
+        s.execute("timeline.move", json!({"moves": [{"clip": it.id.0, "track": track.0, "time": start}], "insert": false, "linked": false})).unwrap();
+        s.execute("clip.speedDuration", json!({"clips": [it.id.0], "speed": 33.3, "ripple": false})).unwrap();
+        let first = rate.frame_at(Tick(start)) + 1;
+        let made: Vec<Tick> = [10, 20, 30].iter().map(|n| rate.tick_of(first + n)).collect();
+        for at in &made {
+            s.execute("playhead.set", json!({"time": at.0})).unwrap();
+            s.execute("effects.addKeyframe", json!({"clip": it.id.0, "effect": "volume", "param": "level"})).unwrap();
+        }
+        s.execute("playhead.set", json!({"frame": 0})).unwrap();
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
+        let it = app.session.active_sequence().unwrap().find_item(it.id).unwrap().1.clone();
+        let effect = it.effects.iter().position(|e| e.effect == "volume").unwrap();
+        let lane = lane_keys(it.id, &it, effect, None, "level", it.effects[effect].param("level").unwrap());
+        assert_eq!(lane.refs.len(), 3, "premise: three keys");
+        for (key, at) in lane.refs.iter().zip(&made) {
+            let mut click = KeyEvents::default();
+            click.clicked = Some(key_id(key));
+            apply(&mut app, &click, &lane.refs, false);
+            assert_eq!(app.session.playhead(), *at);
+        }
+    }
 }
