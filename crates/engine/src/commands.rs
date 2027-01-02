@@ -6398,7 +6398,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
 /// when it can be, and a failure to take it is ignored (#3621).
 fn snapshot_if_dirty(s: &mut Session, discard: bool) -> Result<Option<String>> {
     // The browser has no auto-save folder; replacing a project there works as before (documented in project-files.md).
-    if cfg!(target_arch = "wasm32") || !s.is_dirty() {
+    if cfg!(target_arch = "wasm32") || !s.has_unsaved_changes() {
         return Ok(None);
     }
     match snapshot_dirty(s) {

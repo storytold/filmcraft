@@ -1131,6 +1131,18 @@ impl Session {
         self.revision != self.saved_revision
     }
 
+    /// [`Session::is_dirty`] for a command that is about to replace the project. The moves of a running
+    /// automation pass are only written when it stops, so it stops here: they count as unsaved changes.
+    pub(crate) fn has_unsaved_changes(&mut self) -> bool {
+        if self.mixrec.active() {
+            let at = self.playhead();
+            if let Err(e) = mixer::record_stop(self, at) {
+                self.log.push(panels::Level::Warning, "mixer.recordStop", e.to_string());
+            }
+        }
+        self.is_dirty()
+    }
+
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
