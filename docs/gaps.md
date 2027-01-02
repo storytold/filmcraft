@@ -21,7 +21,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | G3 | Interlaced and 4:4:4 camera media needs hardware | codec | yes | not estimated yet |
 | G4 | Crashes at start-up, and no macOS test CI on pull requests | stability | yes | 40–80 h |
 | G5 | Hardware acceleration is partial | hardware | partly | 120–200 h |
-| G6 | No real-world media corpus or workflow acceptance tests | measurement | yes | 40–70 h |
+| G6 | Workflow tests lack a pinned real-world media corpus | measurement | yes | 40–70 h |
 | G7 | No measured parity tool in CI | measurement | no | 10–20 h |
 | G8 | UI fidelity: monitor handles, Effect Controls, docking | UI / UX | partly | 120–200 h |
 | G9 | Windows and Linux at run time | platforms | partly | 50–90 h |
@@ -154,7 +154,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Estimate:** 120–200 h (hardware we don't own needs a human). Doc:
   [hardware-parity.md](hardware-parity.md).
 
-## G6. No real-world media corpus or workflow acceptance tests
+## G6. Workflow tests lack a pinned real-world media corpus
 
 - **Done:** first scripted MCP workflows (#835, `apps/filmcraft-cli/tests/it/workflows.rs`): the
   `filmcraft-cli mcp` binary imports ffmpeg-made phone-like VFR H.264 + AAC MP4 and long-GOP
@@ -162,13 +162,15 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   trims, colour matte, cross dissolve), exports H.264 MP4, and saves a project that a new process
   exports as ProRes; ffprobe / ffmpeg check streams, frame count, duration, frame placement, A/V
   sync, title pixels, dissolve mix and audio levels. Skipped without ffmpeg.
-- **Missing:** a pinned corpus of phone, camera and screen recordings (variable frame rate,
-  damaged files, long GOP, odd containers, multi-track audio), each with an import → edit → export
-  round trip checked against an ffprobe / ffmpeg oracle; scripted MCP sessions that do real jobs
-  end to end.
+- **Missing:** a pinned corpus of real phone, camera and screen recordings covering variable frame
+  rates, damaged files, long GOPs, unusual containers and multi-track audio. Each recording needs
+  a scripted MCP workflow that imports, edits and exports it, then checks the result with ffprobe
+  and ffmpeg.
 - **Evidence:** export stopped producing frames with iPhone HEVC clips on Linux (#480); WebM shows
   black (#432); only the first audio track imported (#397, #416, #601; multi-stream support landed
   in #361, reporters not yet confirmed); bitrate target produced 6.1 Mb/s for 40 (#371).
+- **Damaged MP4 workflow:** a mixed batch reports the truncated file, then uses the healthy clip
+  for an extract and an H.264/AAC export that preserves the clip's picture and sound.
 - **Done when:** corpus fetched pinned and sha256-verified (as PhotoCraft's `cargo xtask corpus`), runs nightly, ≥ 50 files. **40–70 h.**
 
 ## G7. No measured parity tool in CI
