@@ -55,6 +55,27 @@ fn hovering_a_timeline_clip_reports_source_and_cut_durations_without_hiding_erro
     assert!(label(&mut d).contains("Could not save"));
 }
 
+/// A nested sequence has a length of its own too, counted as that sequence counts.
+#[test]
+fn hovering_a_nested_sequence_reports_its_own_duration() {
+    let mut d = Driver::demo();
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    let nest = d.exec("clip.nest", json!({"name": "Nest"}))["sequence"].as_u64().unwrap();
+    d.ok("ui.set", json!({"timeline": {"fit": true}}));
+    d.frames(4);
+    let app = d.app();
+    let inner = app.session.project.sequence(filmcraft_project::ItemId(nest)).unwrap();
+    let length = filmcraft_time::format_time(inner.duration(), inner.settings.frame_rate, inner.settings.drop_frame, inner.settings.display, 48000);
+    let seq = app.session.active_sequence().unwrap();
+    let id = seq.video_tracks.iter().flat_map(|t| &t.items).find(|i| i.item.0 == nest).unwrap().id.0;
+    app.ui.status.clear();
+    d.ok("ui.move", json!({"id": format!("timeline.clip.{id}"), "fx": 0.36, "fy": 0.35}));
+    d.frames(4);
+    let hint = d.find_element("status.text").unwrap()["label"].as_str().unwrap().to_owned();
+    assert!(hint.contains(&format!("Source duration {length}")), "{hint}");
+}
+
 fn none() -> Value {
     json!({})
 }

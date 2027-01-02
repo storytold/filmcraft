@@ -263,9 +263,13 @@ impl FilmcraftApp {
         let (_, clip) = seq.find_item(filmcraft_project::ClipId(part.index?))?;
         let project = &self.session.project;
         let item = project.item(clip.item)?;
-        let (_, media, _) = project.resolve_media(clip.item)?;
+        // A nested sequence and a multi-camera source have a length of their own, as a file has.
+        let drop_frame = match project.resolve_media(clip.item) {
+            Some((_, media, _)) => media.info.drop_frame_timecode,
+            None => project.sequence(clip.item)?.settings.drop_frame,
+        };
         let display = panels::time_display::current(self);
-        let file = format_time(item.duration(), project.item_rate(clip.item), media.info.drop_frame_timecode, display, 48000);
+        let file = format_time(item.duration(), project.item_rate(clip.item), drop_frame, display, 48000);
         let cut = format_time(clip.duration, seq.settings.frame_rate, seq.settings.drop_frame, display, 48000);
         Some(tlf!("Source duration {file} · Timeline duration {cut}", file, cut))
     }
