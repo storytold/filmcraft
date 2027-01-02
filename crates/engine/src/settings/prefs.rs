@@ -15,6 +15,8 @@ pub struct GeneralPrefs {
     pub show_english_labels: bool,
     /// "At Startup": `showHome` (the Home page with no project open), `openMostRecent`, `emptyProject`.
     pub at_startup: String,
+    /// Desktop: check for a newer release during startup.
+    pub check_for_updates_at_startup: bool,
     /// "When Opening a Project": `showOpenDialog` | `showHome`.
     pub when_opening_project: String,
     /// Preferred folder for exports without an explicit destination.
@@ -50,6 +52,7 @@ impl Default for GeneralPrefs {
             interface_language: "system".into(),
             show_english_labels: false,
             at_startup: "showHome".into(),
+            check_for_updates_at_startup: true,
             when_opening_project: "showOpenDialog".into(),
             default_output_folder: String::new(),
             bins_double_click: "openInPlace".into(),

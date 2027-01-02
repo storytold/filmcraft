@@ -59,6 +59,34 @@ impl Driver {
     }
 }
 
+#[test]
+fn startup_update_preference_defaults_on_and_is_saved_from_settings() {
+    let mut d = Driver::demo();
+    if !filmcraft_text::fonts::CRAFT_FONTS.iter().any(|font| font.scripts.contains(&"Jpan")) {
+        d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+    let json = r#"{"general":{"atStartup":"emptyProject"}}"#;
+    let old: filmcraft_engine::autosave::Preferences = serde_json::from_str(json).unwrap();
+    d.app().session.prefs = old;
+    d.app().session.prefs_path = Some(path.clone());
+
+    let key = "general.checkForUpdatesAtStartup";
+    assert_eq!(d.pref(key), true, "existing preferences default to checking at startup");
+    d.menu("app.settings.general");
+    d.click("settings.general.checkForUpdatesAtStartup");
+    d.click("settings.cancel");
+    assert_eq!(d.pref(key), true, "Cancel retains the saved preference");
+    d.menu("app.settings.general");
+    d.click("settings.general.checkForUpdatesAtStartup");
+    d.click("settings.ok");
+    assert_eq!(d.pref(key), false);
+    let saved: filmcraft_engine::autosave::Preferences = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(!saved.general.check_for_updates_at_startup);
+    assert_eq!(saved.general.at_startup, "emptyProject");
+}
+
 /// One table for edits: they reach the draft, apply on OK and not on Cancel; Reset Section resets only its page
 /// and keeps the recent-projects list; the settings that act at once follow OK.
 #[test]
