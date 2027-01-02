@@ -48,6 +48,7 @@ mod media_ui;
 mod menus_ui;
 mod meters_ui;
 mod mixer_ui;
+mod mouse_gestures_ui;
 mod multicam_ui;
 mod native_dialogs_ui;
 mod native_windows_ui;
