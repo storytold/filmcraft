@@ -133,11 +133,23 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     let (k0, k1) = (a0.div_euclid(h), last.div_euclid(h));
     let rate = i64::from(sr.max(1));
     let dir = if item.reverse { -1 } else { 1 };
-    // q of the source sample the clip shows at timeline sample `x`, and where hop `k` starts
+    // q of the source sample the clip shows at timeline sample `x`
     let q_at = |x: i64| item.source_time_at(Tick::from_units(x, rate)).to_units_floor(rate).saturating_mul(dir);
-    let nominal = |k: i64| q_at(k.saturating_mul(h));
+    let (start, end) = (item.start.to_units_floor(rate), item.end().to_units_floor(rate));
     // the clip's own source in playing order, `[q_in, q_out)`: grains read silence outside it
-    let (q_in, q_out) = (q_at(item.start.to_units_floor(rate)), q_at(item.end().to_units_floor(rate)));
+    let (q_in, q_out) = (q_at(start), q_at(end));
+    // Where grain `k` reads, before alignment: the source shown at the start of hop `k`, moved where
+    // that would play the silence outside the clip's source. A grain that starts before the clip is
+    // placed so that the clip opens on its in point; one near the end stays clear of the out point,
+    // with room for the alignment.
+    let nominal = |k: i64| {
+        let x = k.saturating_mul(h);
+        if x < start {
+            return q_in.saturating_sub(start.saturating_sub(x));
+        }
+        let plays = end.saturating_sub(x).clamp(0, 2 * h);
+        q_at(x).min(q_out.saturating_sub(plays).saturating_sub(tol)).max(q_in)
+    };
     let key = key(item, sr, w);
     // this reader's chain: the one its previous read left off at `a0`
     let taken = cache().lock().unwrap_or_else(|e| e.into_inner()).take(key, a0);
@@ -191,7 +203,9 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     pos.push(before);
     for k in first..=k1 {
         let prev = pos.last().copied().unwrap_or(before);
-        pos.push(lo + ws.align(&guide, prev + h - lo, nominal(k) - lo));
+        // grains from before the clip already follow on from each other
+        let opens = k.saturating_mul(h) < start;
+        pos.push(if opens { nominal(k) } else { lo + ws.align(&guide, prev + h - lo, nominal(k) - lo) });
     }
     let at = |k: i64| usize::try_from(k - first + 1).ok().and_then(|i| pos.get(i)).copied();
     let mut out = AudioBuffer::silence(sr, input.len(), n);

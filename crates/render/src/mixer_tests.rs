@@ -1039,6 +1039,27 @@ fn a_stretched_clip_plays_none_of_its_handles() {
     }
 }
 
+/// A stretched clip is at its level from its first sample to its last. A faster one opened with
+/// silence and a slower one closed with it, so every cut in such a clip dropped out.
+#[test]
+fn a_stretched_clip_is_at_its_level_up_to_its_edges() {
+    let tone = |m0: i64, len: usize| noise_source(|_, s| (s as f32 * std::f32::consts::TAU / 48.0).sin() * 0.5, m0, len);
+    let mut id = 0x1684_0600;
+    for (speed, reverse) in [(2.0, false), (3.0, true), (1.25, false), (0.8, false), (0.5, true), (0.25, false)] {
+        // clips that start on the 15 ms grid of the output hops, and between two of them
+        for start in [48_240, 48_000, 48_500] {
+            let mut item = stretched_clip(id, speed, reverse);
+            item.start = Tick::from_units(start, 48_000);
+            id += 1;
+            let x = &stretched(&item, &tone, start, 96_000, 1024)[0];
+            for (edge, part) in [("start", &x[..240]), ("end", &x[x.len() - 240..])] {
+                let level = rms(part) * 2f64.sqrt();
+                assert!(level > 0.45, "{speed}× (reversed: {reverse}) from sample {start}: level {level} at the {edge}, not 0.5");
+            }
+        }
+    }
+}
+
 /// A clip that plays one channel of a two-channel source is aligned on that channel alone: what
 /// the other channel holds (another mic, LTC) changes nothing it plays, and it isn't stretched.
 #[test]
