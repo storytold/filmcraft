@@ -54,7 +54,16 @@ pub(crate) fn flicker_progress(tr: &filmcraft_project::Transition, t: Tick, fram
 
 /// Only the seeded pattern holds. Endpoints and envelopes follow live time.
 pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Image, t: Tick, frame: Tick, scale: f32) -> Image {
-    let p = tr.progress(t) as f32;
+    let mut p = tr.progress(t) as f32;
+    // Snap only the first frame on or after halfway to the peak zoom.
+    // Odd frame counts otherwise miss the flash. Reverse uses the same frame.
+    if legacy::zoom_flash(&tr.effect) && frame.0 > 0 && tr.duration.0 > 0 {
+        let elapsed = (t - tr.start).0;
+        let halfway = tr.duration.0 - tr.duration.0 / 2;
+        if elapsed >= halfway && elapsed < tr.duration.0 && elapsed - halfway < frame.0 {
+            p = 0.5;
+        }
+    }
     let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
     // Play both clocks backwards and swap inputs so the cut still goes from A to B.
     if tr.reverse {

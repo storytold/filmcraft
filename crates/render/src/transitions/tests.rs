@@ -1083,6 +1083,36 @@ fn modern_and_legacy_ids_are_distinct_renders() {
     assert!(mean_abs(&m, &want) < 1e-6);
 }
 
+#[test]
+fn legacy_cross_zoom_blends_only_the_first_frame_at_or_after_halfway() {
+    let a = Image::filled(16, 8, [0.5, 0.0, 0.0, 0.5]);
+    let b = Image::filled(16, 8, [0.0, 0.0, 0.5, 0.5]);
+    let mut tr = timed_flicker(filmcraft_project::find_effect("cross_zoom_legacy").unwrap().instance());
+    for frames in [29, 30] {
+        tr.duration = Tick(frames * 10);
+        for reverse in [false, true] {
+            tr.reverse = reverse;
+            let mut saved = tr.clone();
+            saved.effect.params.clear();
+            for frame in 0..=frames {
+                let t = tr.start + Tick(frame * 10);
+                let render = |tr| apply_timed(tr, &a, &b, t, Tick(10), 1.0);
+                let out = render(&tr);
+                let old = render(&saved);
+                if frame == (frames + 1) / 2 {
+                    let [r, g, blue, alpha] = out.get(8, 4);
+                    assert!(r > g && blue > g && g > 0.0);
+                    assert!((alpha - 0.5).abs() < 1e-6);
+                    assert!(luma(out.get(8, 4)) > luma(a.get(8, 4)));
+                    assert_ne!(out, old);
+                } else {
+                    assert_eq!(out, old);
+                }
+            }
+        }
+    }
+}
+
 /// A jump cut (256×144): a static background with a 64×72 subject whose left edge is at `x0`;
 /// flat colours, or a smooth texture on both (the subject's own texture moves with it).
 fn jump_cut_frame(x0: f32, textured: bool) -> Image {

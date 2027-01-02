@@ -226,6 +226,11 @@ stream is cut into blocks (there are tests for this).
    {...}, "reverse": bool}` and edited with `sequence.setTransition`; `effects.list {"folder":
    "Video Transitions/Wipe", "detail": true}` lists it with its parameters.
 
+For **Cross Zoom (Legacy)** (`cross_zoom_legacy`), **Midpoint Flash** blends and brightens
+both shots for one frame at peak zoom. If halfway falls between frames, the next frame
+gets the flash, including in Reverse. To keep the direct cut, pass `{"flash":false}`
+in `params` to `sequence.setTransition`. Saved transitions without `flash` keep the direct cut.
+
 For the Mosaic transition, `grid` defaults to **Pixels**. This preserves `block_size` and
 `dissolve` in existing projects. In Effect Controls or the transition popup, choose **Tile Count**
 to set 1–100 tiles across the frame. For example, pass
