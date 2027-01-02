@@ -985,3 +985,60 @@ fn effect_source_integer_decimation_preserves_cpu_box_oracle() {
         }
     }
 }
+
+/// A layer that shows part of its picture runs its effects on that part alone: the output is the
+/// one the whole working image gives, for effects that read a pixel's place in the picture
+/// (crop, vignette), and a leading Resample.
+#[test]
+fn windowed_effects_match_whole_image_effects() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let (w, h) = (160usize, 90usize);
+    let ops = |list: &[EffectInstance], lw: u32, lh: u32| -> Vec<FxOp> {
+        list.iter().filter_map(|e| FxOp::eval(e, &cx(Tick::ZERO, 1.0), lw as usize, lh as usize)).collect()
+    };
+    let chain = [
+        effect("brightness_contrast", &[("brightness", fl(10.0)), ("contrast", fl(20.0))]),
+        effect("lumetri", &[("exposure", fl(0.4)), ("vignette_on", ParamValue::Bool(true)), ("vignette_amount", fl(-60.0))]),
+        effect("crop", &[("left", fl(8.0)), ("right", fl(12.0)), ("top", fl(5.0)), ("feather", fl(6.0))]),
+        effect("levels", &[]),
+    ];
+    let (lw, lh) = (400u32, 300u32);
+    let frame = ramp_layer(lw, lh, 3);
+    let place = Affine::motion(Vec2::new(90.0, 60.0), Vec2::new(0.5, 0.5), 0.0, Vec2::new(200.0, 150.0));
+    let mut whole_ops = ops(&chain, lw, lh);
+    let resample = FxOp::Resample(filmcraft_render::gpufx::Resample { inv: Some(Affine::scale(0.8, 0.8)), rect: [0, lw, 0, lh], opacity: 0.9 });
+    for leading in [false, true] {
+        let mut o = whole_ops.clone();
+        if leading {
+            o.insert(0, resample.clone());
+        }
+        let plan = FramePlan::Layers {
+            width: w,
+            height: h,
+            layers: vec![PlanLayer {
+                frame: frame.clone(),
+                matrix: place,
+                opacity: 1.0,
+                blend: Blend::Normal,
+                fx: Some(Arc::new(LayerFx { size: (lw, lh), decimation: 1, turns: 0, ops: o })),
+                input: None,
+            }],
+        };
+        let mut windowed = GpuCompositor::new(&dev, &q);
+        let mut whole = GpuCompositor::new(&dev, &q);
+        whole.fx_windows = false;
+        windowed.composite(&plan);
+        whole.composite(&plan);
+        let (_, _, a) = windowed.read_output().expect("windowed");
+        let (_, _, b) = whole.read_output().expect("whole");
+        let worst = a.iter().zip(&b).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap_or(0);
+        assert!(worst <= 1, "leading resample {leading}: windowed and whole differ by {worst}");
+        let FramePlan::Layers { layers, .. } = &plan else { unreachable!() };
+        let fx = layers[0].fx.as_ref().expect("fx");
+        assert!(super::fx::visible_window(fx, &layers[0].matrix, (w as u32, h as u32)).is_some(), "the layer shows part of its picture: a window");
+    }
+    whole_ops.clear();
+}

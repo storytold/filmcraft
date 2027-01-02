@@ -22,7 +22,7 @@ struct U {
     q3: vec4<f32>,   // gamut matrix row 1, tone-mapping source peak cd/m²
     q4: vec4<f32>,   // gamut matrix row 2, tone-mapping target peak cd/m²
     q5: vec4<f32>,   // desaturation luma weights, desaturation on
-    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), unused
+    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), effect-source window origin x, y, unused
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -399,7 +399,8 @@ fn linear_to_srgb(v: vec3<f32>) -> vec3<f32> {
 // rotation): its pixel is found on the source's decimated grid, as the CPU turns it after decimating.
 @fragment
 fn fs_fx_source(in: VOut) -> @location(0) vec4<f32> {
-    let p = in.pos.xy;
+    // (q6.yz: the origin of a window of the working image, 0 for the whole)
+    let p = in.pos.xy + u.q6.yz;
     let size = u.m1.zw;
     var s = p;
     switch u32(u.p3.w) {
