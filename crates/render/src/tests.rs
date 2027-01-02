@@ -684,6 +684,66 @@ fn a_reversed_clip_shows_exactly_its_source_range() {
     assert_eq!(all, (10..=29).rev().collect::<Vec<_>>());
 }
 
+/// A nested sequence played in reverse shows its own frames backwards. The clips inside it used to
+/// be read at the last instant of each of them, where a reader that rounds returns the next: frame
+/// 30, trimmed off, came first and frame 10 never. At double speed any reader returned a later one.
+#[test]
+fn a_reversed_nested_sequence_shows_exactly_its_frames() {
+    let r = FrameRate::FPS_24;
+    let mut p = Project::new("r");
+    let g = GeneratorSource::new(Generator::ColorMatte { color: [0.2, 0.4, 0.6, 1.0] }, 64, 64, r, Tick(4 * TICKS_PER_SECOND));
+    let media = MediaClip {
+        media: MediaRef::Generator(g.generator.clone()),
+        info: g.info().clone(),
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        proxy_made_from: None,
+        identity: None,
+        last_read: None,
+    };
+    let item = p.add_item("ids", Label::Iris, ItemKind::Media(Box::new(media)), None);
+    let src = Arc::new(NearestUnitSource { inner: g, asked: Default::default() });
+    let mut map = SourceMap::default();
+    map.0.insert(item, src.clone() as SharedSource);
+    let settings = SequenceSettings { width: 64, height: 64, frame_rate: r, ..Default::default() };
+    let nested = p.new_sequence("nested", settings.clone(), 1, 0, None);
+    let inner = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(r.tick_of(10), r.tick_of(20)), r).unwrap();
+    p.sequence_mut(nested).unwrap().video_tracks[0].items.push(inner);
+    let seq = p.new_sequence("s", settings, 1, 0, None);
+    let mut outer = p.make_track_item(nested, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(20)), r).unwrap();
+    outer.reverse = true;
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(outer);
+    let opts = RenderOptions { scale: 1.0, ..Default::default() };
+    // as a plain nest and as a multi-camera clip, which the planner draws in other ways, with the
+    // clip inside at normal and double speed, forward and in reverse
+    let angle = filmcraft_project::multicam::MulticamSel { enabled: true, angle: 0 };
+    for (multicam, speed, reverse) in [(false, 1.0, false), (true, 1.0, false), (false, 2.0, false), (false, 1.0, true), (false, 2.0, true)] {
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].multicam = multicam.then_some(angle);
+        let clip = &mut p.sequence_mut(nested).unwrap().video_tracks[0].items[0];
+        (clip.speed, clip.reverse) = (speed, reverse);
+        let forward = |f: i64| if reverse { 9 + (20 - f) * speed as i64 } else { 10 + f * speed as i64 };
+        for planned in [false, true] {
+            for f in 0..20 {
+                src.asked.lock().unwrap().clear();
+                if planned {
+                    plan::execute_cpu(&plan::plan_frame(&p, seq, r.tick_of(f), opts, plan::DeviceCaps::ALL, &map));
+                } else {
+                    render_sequence(&p, seq, r.tick_of(f), opts, &map);
+                }
+                assert_eq!(
+                    *src.asked.lock().unwrap(),
+                    [forward(19 - f)],
+                    "frame {f}, planned {planned}, multicam {multicam}, speed {speed}, reverse {reverse}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn over_black_rows_match_the_per_value_conversion() {
     let mut v: Vec<f32> = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.0, 1.0, 0.499_999_97, 1e-30, 0.999_999_9, 2.0, -1.0].to_vec();

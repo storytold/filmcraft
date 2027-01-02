@@ -632,7 +632,7 @@ pub(crate) fn item_layer_ex(
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
     if allow_region && plain_media {
-        let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
+        let (src, frame, n) = media_frame(item, picture_instant(t, seq.settings.frame_rate), sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
         let m =
@@ -720,6 +720,15 @@ fn media_frame(item: &TrackItem, t: Tick, sources: &dyn SourceProvider, want: f3
     Some((src, frame, n))
 }
 
+/// The time at which a clip's media is read for the picture of a sequence at `t`. A sequence nested
+/// in reverse is rendered at the last instant of each of its frames, where the clips inside it
+/// would read a later media frame than they show when it plays forward: that instant is moved to
+/// the start of its frame. Any other time is returned as it is.
+pub(crate) fn picture_instant(t: Tick, seq_rate: filmcraft_time::FrameRate) -> Tick {
+    let n = seq_rate.frame_at(t);
+    if seq_rate.tick_of(n + 1) - t == Tick(1) { seq_rate.tick_of(n) } else { t }
+}
+
 /// The media time to ask a source for the video frame a clip shows at timeline `t`. A reversed
 /// clip's source time is the instant just before its mirrored position; readers that round the
 /// request to the nearest unit of a coarse timescale (MP4) land on the next frame from there,
@@ -776,7 +785,7 @@ pub(crate) fn base_layer(
     let pi = project.item(item.item)?;
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
-            let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
+            let (src, frame, n) = media_frame(item, picture_instant(t, seq.settings.frame_rate), sources, want, src_size)?;
             media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
         }
         ItemKind::Sequence(nested) => {
@@ -864,7 +873,7 @@ pub(crate) fn media_interpolation(item: &TrackItem, t: Tick, src: &SharedSource,
     if src.info().kind == filmcraft_media::MediaKind::Still {
         return None;
     }
-    interpolation_blend(item, t, src.info().frame_rate(), seq_rate)
+    interpolation_blend(item, picture_instant(t, seq_rate), src.info().frame_rate(), seq_rate)
 }
 
 /// Largest power-of-two box decimation that keeps at least `target_w` pixels of width.
