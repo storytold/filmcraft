@@ -54,7 +54,7 @@ use rayon::prelude::*;
 
 use crate::SourceProvider;
 use crate::audio::{pan_gains, track_input_at};
-use crate::audio_fx::{Mapping, mapping};
+use crate::audio_fx::{Mapping, mapping, reference_pan};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
 pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
@@ -494,7 +494,7 @@ impl<'a> Plan<'a> {
             s.width.hash(&mut h);
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
-                    (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
+                    (side, i.slot, &i.effect.effect, i.map.dsp, reference_pan(&i.effect)).hash(&mut h);
                     if i.effect.effect == "convolution_reverb" {
                         i.effect.uses_convolution_room_decay().hash(&mut h);
                     }

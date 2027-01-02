@@ -441,6 +441,35 @@ fn live_override_holds_and_ramps_back() {
     assert!(close(b.channels[0][0], 0.5, 1e-6));
 }
 
+/// #6509: a Stereo Expander swapped for one with the reference pan law in the same insert slot is
+/// heard at once, as from a fresh graph: the saved instance's warm chain is not reused. At centre
+/// pan the two laws sound the same.
+#[test]
+fn live_mixer_takes_a_stereo_expander_pan_law_swapped_into_an_insert() {
+    const N: usize = 9_600;
+    // each pan reads its own stretch of the clip: the graph cache is shared and its key ignores values
+    for (pan, base) in [(-50.0, 0_i64), (0.0, 96_000)] {
+        let mut new = filmcraft_project::find_effect("stereo_expander").unwrap().instance();
+        new.param_mut("center_pan").unwrap().value = ParamValue::Float(pan);
+        let mut saved = new.clone();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_PAN);
+        let mut r = Rig::new(&[noise]);
+        let live = LiveMix::new();
+        let mix = |r: &Rig, start: i64| r.mix_cut(start, N, &[N], Some(&live));
+        let second = base + N as i64;
+        r.track(0).effects = vec![new.clone()];
+        let from_scratch = mix(&r, second);
+        r.track(0).effects = vec![saved.clone()];
+        mix(&r, base);
+        r.track(0).effects = vec![new];
+        let swapped = mix(&r, second);
+        r.track(0).effects = vec![saved];
+        let kept = mix(&r, second);
+        assert_eq!(swapped, from_scratch, "pan {pan}: the saved instance's chain was reused");
+        assert_eq!(swapped != kept, pan != 0.0, "pan {pan}");
+    }
+}
+
 #[test]
 fn audio_transition_curves() {
     use crate::transitions::audio_gains;
