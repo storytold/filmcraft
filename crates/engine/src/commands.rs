@@ -2449,7 +2449,8 @@ fn build() -> Vec<CommandSpec> {
                 return Ok(Value::Null);
             }
             copy_selection(s);
-            let sel = with_links(s, &s.state.selection.clone());
+            // the selection as it is, as for Clear: Alt picks one side of a linked clip
+            let sel = s.state.selection.clone();
             s.edit_sequence("Cut", |q, _, st| {
                 edit::delete_items(q, &sel);
                 st.selection.clear();
@@ -5228,7 +5229,7 @@ fn param_value_to_json(value: &ParamValue) -> Value {
 
 fn copy_selection(s: &mut Session) {
     let Some(q) = s.active_sequence() else { return };
-    let sel = with_links(s, &s.state.selection);
+    let sel = s.state.selection.clone();
     let min = sel.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.start)).min().unwrap_or_default();
     let max = sel.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.end())).max().unwrap_or_default();
     // Copy Paste Includes Sequence Markers: the markers inside the copied span go along
@@ -5408,7 +5409,7 @@ pub fn next_nested_name(s: &Session) -> String {
 
 fn nest(s: &mut Session, p: &Value) -> Result<Value> {
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    let sel = with_links(s, &s.state.selection.clone());
+    let sel = s.state.selection.clone();
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
     let name = str_p(p, "name").filter(|n| !n.trim().is_empty()).map(str::to_string).unwrap_or_else(|| next_nested_name(s));
     let mut items: Vec<(TrackKind, usize, filmcraft_project::TrackItem)> = Vec::new();
@@ -5509,11 +5510,12 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         let (link, new_video, new_audio) = (pr.alloc_id(), pr.alloc_id(), pr.alloc_id());
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         edit::delete_items(seq, &removed);
-        // sound left behind has lost its picture: it is no longer linked
+        // selected sound left behind has lost its picture: it is no longer linked. Sound that was not
+        // selected keeps its link, also to other such sound of the same picture.
         if video_only {
             let links: Vec<u64> = items.iter().filter(|i| i.0 == TrackKind::Video).filter_map(|i| i.2.link).collect();
             for it in seq.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()) {
-                if it.link.is_some_and(|l| links.contains(&l)) {
+                if sel.contains(&it.id) && it.link.is_some_and(|l| links.contains(&l)) {
                     it.link = None;
                 }
             }
