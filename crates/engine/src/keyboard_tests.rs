@@ -141,6 +141,25 @@ fn select_clip_at_playhead_next_previous_and_go_to_selected_clip() {
     assert!(s.execute("playhead.selectedClipStart", json!({})).is_err());
 }
 
+/// Shift+End on a clip whose Out edge stands between two frames (Edit Audio Between Frames) parks on
+/// the last frame the clip still plays on, not one frame before it.
+#[test]
+fn go_to_selected_clip_end_parks_on_the_last_frame_of_a_clip_between_frames() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let fd = rate.frame_duration();
+    let c = s.active_sequence().unwrap().audio_tracks.iter().find(|t| t.items.len() == 1).expect("a track with one clip").items[0].id;
+    s.execute("timeline.trim", json!({"clip": c.0, "edge": "out", "mode": "regular", "delta": (Tick::ZERO - fd * 10 - fd / 2).0})).unwrap();
+    let (a, b) = (clip(&s, c.0).start, clip(&s, c.0).end());
+    assert_ne!(rate.snap(b), b, "the trim leaves the Out edge between two frames");
+    s.state.selection = vec![c];
+    s.execute("playhead.selectedClipEnd", json!({})).unwrap();
+    let p = s.playhead();
+    assert_eq!(rate.snap(p), p, "the playhead stands on a frame");
+    assert!((a..b).contains(&p), "the playhead stands inside the clip: {p:?} in {a:?}..{b:?}");
+    assert!(p + fd >= b, "no later frame of the clip is left after the playhead's: {p:?}, Out edge {b:?}");
+}
+
 #[test]
 fn extend_previous_and_next_edit_roll_cuts_to_the_playhead() {
     let mut s = demo();

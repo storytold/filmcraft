@@ -94,8 +94,9 @@ fn selected_span(s: &Session) -> Option<(Tick, Tick)> {
 
 fn go_to_selected(s: &mut Session, end: bool) -> Result<Value> {
     let (a, b) = selected_span(s).ok_or_else(|| EngineError::Other("no clips selected".into()))?;
-    // Premiere parks on the clip's last frame for End (the frame before the Out edge)
-    let t = if end { b - s.sequence_rate().frame_duration() } else { a };
+    // End parks on the clip's last frame: the frame holding the clip's last tick, which
+    // set_playhead floors to, so an Out edge between two frames keeps the frame the clip still plays on
+    let t = if end { b - Tick(1) } else { a };
     s.set_playhead(t.max(a));
     Ok(json!({"time": s.playhead().0}))
 }
