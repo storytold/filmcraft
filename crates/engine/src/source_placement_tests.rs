@@ -1,6 +1,6 @@
 use super::*;
 use filmcraft_project::{ItemId, ItemKind};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::json;
 
 fn setup() -> Session {
@@ -270,6 +270,95 @@ fn subclip_placement_keeps_parent_streams_range_and_history() {
         assert_eq!(s.project.to_json(), placed);
         s.project = std::sync::Arc::new(Project::from_json(&placed).unwrap());
         assert_subclip_placement(&s, sub, expected);
+    }
+}
+
+#[test]
+fn new_sequence_from_subclip_uses_its_source_span() {
+    for (restrict_trims, explicit_rate) in [(true, None), (false, None), (true, Some(48.0))] {
+        let (mut s, sub) = subclip_session(true, true);
+        s.execute("clip.editSubclip", json!({"item": sub.0, "restrictTrims": restrict_trims})).unwrap();
+        let source = clip_ops::source_view(&s, sub).unwrap();
+        let before = s.project.to_json();
+        let mut params = if restrict_trims { json!({"fromItems": [sub.0]}) } else { json!({"fromItem": sub.0}) };
+        if let Some(rate) = explicit_rate {
+            params["fps"] = json!(rate);
+        }
+        s.execute("file.newSequence", params).unwrap();
+
+        assert_subclip_placement(&s, sub, (1, 1));
+        let q = s.active_sequence().unwrap();
+        assert_eq!(q.settings.frame_rate.as_f64(), explicit_rate.unwrap_or(source.rate.as_f64()));
+        for clip in q.all_tracks().flat_map(|track| &track.items) {
+            assert_eq!(clip.start, Tick::ZERO);
+            assert_eq!(clip.duration, source.selected_range().duration);
+        }
+
+        s.undo();
+        assert_eq!(s.project.to_json(), before);
+    }
+}
+
+/// A sequence made from a subclip takes the settings a sequence made from its master clip takes:
+/// here a portrait frame with 4:3 pixels and 44.1 kHz sound, none of them the defaults.
+#[test]
+fn new_sequence_from_subclip_matches_its_master_clip_settings() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Subclip test","fps":24})).unwrap();
+    let parent =
+        s.execute("file.newOfflineFile", json!({"name":"Portrait","fps":24,"seconds":10,"width":1080,"height":1920,"sampleRate":44100})).unwrap()["item"]
+            .as_u64()
+            .unwrap();
+    s.execute("clip.interpretFootage", json!({"items":[parent],"pixelAspect":[4,3]})).unwrap();
+    let sub = ItemId(s.execute("clip.makeSubclip", json!({"item":parent,"startFrame":10,"endFrame":60})).unwrap()["item"].as_u64().unwrap());
+
+    s.execute("file.newSequence", json!({"fromItem": parent})).unwrap();
+    let master = s.active_sequence().unwrap().settings.clone();
+    assert_eq!((master.width, master.height, master.par, master.sample_rate), (1080, 1920, (4, 3), 44100));
+
+    s.execute("file.newSequence", json!({"fromItem": sub.0})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().settings, master);
+    assert_subclip_placement(&s, sub, (1, 1));
+}
+
+/// A sequence made from a clip, or from a subclip of it, runs at the rate Interpret Footage gives
+/// the footage (24 here) and not at the file's (25), the rate the Source monitor and Make Subclip
+/// use. An explicit `fps` still wins.
+#[test]
+fn new_sequence_from_a_clip_takes_its_interpreted_frame_rate() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Rate test","fps":30})).unwrap();
+    let parent = ItemId(s.execute("file.newOfflineFile", json!({"name":"Footage","fps":25,"seconds":10})).unwrap()["item"].as_u64().unwrap());
+    std::sync::Arc::make_mut(&mut s.project).item_mut(parent).unwrap().as_media_mut().unwrap().interpret.frame_rate = Some(FrameRate::new(24, 1));
+    let sub = ItemId(s.execute("clip.makeSubclip", json!({"item":parent,"startFrame":10,"endFrame":60})).unwrap()["item"].as_u64().unwrap());
+
+    for item in [parent, sub] {
+        s.execute("file.newSequence", json!({"fromItem": item.0})).unwrap();
+        let q = s.active_sequence().unwrap();
+        assert_eq!(q.settings.frame_rate, FrameRate::new(24, 1), "{item:?}");
+        assert!(q.settings.preset.ends_with(&FrameRate::new(24, 1).label()), "{}", q.settings.preset);
+    }
+    s.execute("file.newSequence", json!({"fromItem": sub.0, "fps": 48})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().settings.frame_rate, FrameRate::new(48, 1));
+}
+
+/// The subclip placed in the sequence made from it has its master clip's size, so Set to Frame Size has nothing to
+/// scale: a portrait 1080 x 1920 picture fills a portrait frame at 100 %, not at the 56 % that fits the 1920 x 1080
+/// an item with no picture of its own would have.
+#[test]
+fn a_subclip_in_its_own_sequence_is_not_scaled_to_a_default_sized_picture() {
+    let mut s = Session::default();
+    s.prefs.media.default_media_scaling = "setToFrameSize".into();
+    s.execute("file.newSequence", json!({"name":"Subclip test","fps":24})).unwrap();
+    let parent =
+        s.execute("file.newOfflineFile", json!({"name":"Portrait","fps":24,"seconds":10,"width":1080,"height":1920})).unwrap()["item"].as_u64().unwrap();
+    let sub = s.execute("clip.makeSubclip", json!({"item":parent,"startFrame":10,"endFrame":60})).unwrap()["item"].as_u64().unwrap();
+    for item in [parent, sub] {
+        s.execute("file.newSequence", json!({"fromItem": item})).unwrap();
+        let q = s.active_sequence().unwrap();
+        assert_eq!((q.settings.width, q.settings.height), (1080, 1920), "item {item}");
+        let (_, placed) = q.find_item(q.video_tracks[0].items[0].id).unwrap();
+        assert_eq!(placed.effect("motion").unwrap().params["scale"].value, filmcraft_project::ParamValue::Float(100.0), "item {item}");
     }
 }
 

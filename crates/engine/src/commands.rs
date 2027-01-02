@@ -2054,9 +2054,12 @@ fn build() -> Vec<CommandSpec> {
                     from_ids.insert(0, one);
                 }
                 let mut st = SequenceSettings::default();
-                // a subclip's picture and rate are those of the media its chain of subclips ends in
-                if let Some((_, from, _)) = from_ids.first().and_then(|i| s.project.resolve_media(*i)) {
+                let mut subclip_range = None;
+                // a subclip's picture, rate and sound are those of the media its chain of subclips
+                // ends in; the sequence starts with the subclip's stored range of that media
+                if let Some((_, from, range)) = from_ids.first().and_then(|i| s.project.resolve_media(*i)) {
                     st = default_seq_settings_for(from);
+                    subclip_range = range;
                 }
                 if let Some(w) = checked_u32_p(p, "width", "file.newSequence")? {
                     st.width = w;
@@ -2112,7 +2115,7 @@ fn build() -> Vec<CommandSpec> {
                         s,
                         ItemPlacement {
                             item: from,
-                            range: TimeRange::new(Tick::ZERO, dur),
+                            range: subclip_range.unwrap_or_else(|| TimeRange::new(Tick::ZERO, dur)),
                             at: Tick::ZERO,
                             vdest: tg.video_dest,
                             adest: tg.audio_dest,
