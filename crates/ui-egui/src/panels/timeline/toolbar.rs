@@ -9,14 +9,16 @@ use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
+use craft::ui::value_drag::Slider;
 use egui::{Response, Ui};
 use serde_json::json;
 
 use crate::FilmcraftApp;
+use crate::panels::keyboard::{HEIGHT_STEP, MAX_TRACK_H, MIN_TRACK_H};
 
 /// Shows the Nest toggle, the toolbar's lead member, lit while sequences edit in as nests. The response
 /// goes back through the lead slot to [`after`], which runs the command.
@@ -134,6 +136,41 @@ pub(crate) fn settings(app: &mut FilmcraftApp, ui: &mut Ui, opener: &Response) {
                 app.ui.timeline.audio_track_h = sizes.least;
                 body.request_close();
             }
+            Divider::horizontal().show(ui);
+            // Smooth All-Tracks height controls over the full supported range (`MIN_TRACK_H..=MAX_TRACK_H`).
+            let avg = ((app.ui.timeline.video_track_h + app.ui.timeline.audio_track_h) * 0.5).clamp(MIN_TRACK_H, MAX_TRACK_H);
+            let height_out = Slider::new(Bind::given(f64::from(avg)), f64::from(MIN_TRACK_H)..=f64::from(MAX_TRACK_H))
+                .label(tl!("All Tracks Height"))
+                .automation_key("timeline.trackHeight.slider")
+                .show(ui);
+            if let Some(h) = height_out.value() {
+                let h = (*h as f32).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                app.ui.timeline.video_track_h = h;
+                app.ui.timeline.audio_track_h = h;
+            }
+            Row::new().show(ui, |ui, _| {
+                if Button::new("−").tooltip(tl!("Shrink all tracks")).variant(Variant::GHOST).automation_key("timeline.trackHeight.minus").show(ui).clicks > 0
+                {
+                    app.ui.timeline.video_track_h = (app.ui.timeline.video_track_h - HEIGHT_STEP).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                    app.ui.timeline.audio_track_h = (app.ui.timeline.audio_track_h - HEIGHT_STEP).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                }
+                if Button::new("+").tooltip(tl!("Grow all tracks")).variant(Variant::GHOST).automation_key("timeline.trackHeight.plus").show(ui).clicks > 0 {
+                    app.ui.timeline.video_track_h = (app.ui.timeline.video_track_h + HEIGHT_STEP).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                    app.ui.timeline.audio_track_h = (app.ui.timeline.audio_track_h + HEIGHT_STEP).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                }
+                if Button::new(tl!("Equalize"))
+                    .tooltip(tl!("Equalize all track heights"))
+                    .variant(Variant::GHOST)
+                    .automation_key("timeline.trackHeight.equalize")
+                    .show(ui)
+                    .clicks
+                    > 0
+                {
+                    let h = ((app.ui.timeline.video_track_h + app.ui.timeline.audio_track_h) * 0.5).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                    app.ui.timeline.video_track_h = h;
+                    app.ui.timeline.audio_track_h = h;
+                }
+            });
         });
     });
     ui.data_mut(|d| d.insert_temp(open_id, open));

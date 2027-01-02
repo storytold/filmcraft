@@ -11,16 +11,21 @@
 
 use craft::timeline::ValueKey;
 use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::display::Divider;
 use craft::ui::menu::MenuItem;
 use egui::{Rect, Ui};
 use filmcraft_project::mixer::{FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_VOLUME, lane_info, parse_fx_lane, send_lane};
-use filmcraft_project::{ParamKind, Track, TrackId};
+use filmcraft_project::{ClipId, ParamKind, Track, TrackId};
 use filmcraft_time::Tick;
 
 use super::mixer::{FADER_RANGE, FADER_SCALE};
 use super::timeline::lines::{LineData, sampled};
+use super::timeline_volume::{
+    self, ClipLaneSpec, playhead_inside_clip, prune_hidden_keyframe_selection, step_clip_keyframe, toggle_clip_keyframe_at_playhead, visible_keyframe_times,
+};
 use crate::FilmcraftApp;
 use crate::i18n::{I18N, lang};
+use crate::state::{AudioClipLane, VideoClipLane};
 
 /// The lanes an audio track can show: (key, label).
 pub fn lane_options(tr: &Track) -> Vec<(String, String)> {
@@ -95,6 +100,11 @@ fn lane_at(tr: &Track, key: &str, t: Tick) -> f64 {
 
 /// The line of lane `lane` of `tr`, named `label` (`A1`), from the start to `end` or the last key. A lane that holds
 /// its value (Mute) steps at its keys. `None` when the track has no such lane.
+/// Whether `lane` is a currently available automation lane on `tr` (e.g. rejects removed sends).
+pub(super) fn has_lane(tr: &Track, lane: &str) -> bool {
+    lane_options(tr).iter().any(|(k, _)| k == lane)
+}
+
 pub(super) fn track_line(tr: &Track, lane: &str, label: &str, end: Tick) -> Option<LineData> {
     let name = lane_options(tr).into_iter().find(|(k, _)| k == lane).map(|(_, l)| l)?;
     let hold = range(tr, lane).2;
@@ -115,42 +125,150 @@ pub(super) fn track_line(tr: &Track, lane: &str, label: &str, end: Tick) -> Opti
     Some(LineData { points, keys, name: Some(name), key: format!("timeline.track.{label}.lane") })
 }
 
-/// The rows of the `keyframes` track action's menu of `track`: Clip Keyframes, then one row per lane of the track.
-/// `menus::show` calls it inside the menu it opens for a `MenuTarget::Keyframes` request, which `anchor` (the header
-/// button's rect) hangs from; a pick closes that menu.
+/// The rows of the `keyframes` track action's menu of `track`: clip keyframe lanes (None/Opacity
+/// for video tracks; Volume/Panner + track automation lanes for audio tracks), plus playhead
+/// Add/Remove Keyframe and Previous/Next Keyframe navigation for a selected clip on the track.
 pub(crate) fn header_menu(app: &mut FilmcraftApp, ui: &mut Ui, track: TrackId, _anchor: Rect) {
-    let Some((label, lanes)) = app.session.active_sequence().and_then(|seq| {
-        let tr = seq.audio_tracks.iter().find(|t| t.id == track)?;
-        Some((super::timeline::model::track_label(seq, track)?, lane_options(tr)))
+    app.ui.timeline.sync_clip_lanes_epoch(app.session.document_epoch);
+    let Some((label, is_video, locked, track_clips, selected_clip, lanes)) = app.session.active_sequence().and_then(|seq| {
+        let label = super::timeline::model::track_label(seq, track)?;
+        let (tr, is_video) = if let Some(tr) = seq.video_tracks.iter().find(|t| t.id == track) {
+            (tr, true)
+        } else {
+            let tr = seq.audio_tracks.iter().find(|t| t.id == track)?;
+            (tr, false)
+        };
+        let track_clips: Vec<ClipId> = tr.items.iter().map(|it| it.id).collect();
+        let sel_on_track: Vec<ClipId> = app.session.state.selection.iter().copied().filter(|id| tr.item(*id).is_some()).collect();
+        let selected_clip = sel_on_track.first().copied();
+        let lanes = if is_video { Vec::new() } else { lane_options(tr) };
+        Some((label, is_video, tr.locked, track_clips, (selected_clip, sel_on_track), lanes))
     }) else {
         return;
     };
+    let (selected_clip, sel_on_track) = selected_clip;
+    let target_clips: &[ClipId] = if sel_on_track.is_empty() { &track_clips } else { &sel_on_track };
     let showing = app.ui.timeline.track_lanes.get(&track.0).cloned();
-    let mut chosen: Option<Option<String>> = None;
-    let clip = MenuItem::new(I18N.t(lang(), "Clip Keyframes").to_owned())
-        .radio_mark(showing.is_none())
-        .automation_key(format!("timeline.track.{label}.keyframes.clip"))
-        .show(ui);
-    if clip.ran {
-        chosen = Some(None);
-    }
-    MenuItem::heading(I18N.t(lang(), "Track Keyframes").to_owned()).show(ui);
-    for (key, name) in &lanes {
-        let row = MenuItem::new(craft::keymap::mnemonic::literal(name))
-            .radio_mark(showing.as_deref() == Some(key.as_str()))
-            .automation_key(format!("timeline.track.{label}.keyframes.{key}"))
+
+    if is_video {
+        MenuItem::heading(I18N.t(lang(), "Clip Keyframes").to_owned()).show(ui);
+        let mut chosen_video: Option<VideoClipLane> = None;
+        for (key, text, lane) in [("none", "None", VideoClipLane::None), ("opacity", "Opacity", VideoClipLane::Opacity)] {
+            let active = !target_clips.is_empty() && target_clips.iter().all(|c| app.ui.timeline.video_clip_lane(*c) == lane);
+            let row =
+                MenuItem::new(I18N.t(lang(), text).to_owned()).radio_mark(active).automation_key(format!("timeline.track.{label}.keyframes.{key}")).show(ui);
+            if row.ran {
+                chosen_video = Some(lane);
+            }
+        }
+        if let Some(lane) = chosen_video {
+            let spec = (lane == VideoClipLane::Opacity).then_some(ClipLaneSpec::VideoOpacity);
+            let seq = app.session.active_sequence();
+            for &clip in target_clips {
+                app.ui.timeline.video_clip_lanes.insert(clip.0, lane);
+                if let Some((_, it)) = seq.and_then(|s| s.find_item(clip)) {
+                    prune_hidden_keyframe_selection(&mut app.ui.keyframe_selection, it, spec);
+                }
+            }
+        }
+    } else {
+        let mut chosen_track: Option<Option<String>> = None;
+        let mut chosen_audio: Option<AudioClipLane> = None;
+        let clip_mode = showing.is_none();
+        let clip_row = MenuItem::new(I18N.t(lang(), "Clip Keyframes").to_owned())
+            .radio_mark(clip_mode)
+            .automation_key(format!("timeline.track.{label}.keyframes.clip"))
             .show(ui);
-        if row.ran {
-            chosen = Some(Some(key.clone()));
+        if clip_row.ran {
+            chosen_track = Some(None);
+        }
+        for (key, text, lane) in [("clip.volume", "Volume", AudioClipLane::Volume), ("clip.panner", "Panner", AudioClipLane::Panner)] {
+            let active = clip_mode && !target_clips.is_empty() && target_clips.iter().all(|c| app.ui.timeline.audio_clip_lane(*c) == lane);
+            let row =
+                MenuItem::new(I18N.t(lang(), text).to_owned()).radio_mark(active).automation_key(format!("timeline.track.{label}.keyframes.{key}")).show(ui);
+            if row.ran {
+                chosen_audio = Some(lane);
+            }
+        }
+        MenuItem::heading(I18N.t(lang(), "Track Keyframes").to_owned()).show(ui);
+        for (key, name) in &lanes {
+            let row = MenuItem::new(craft::keymap::mnemonic::literal(name))
+                .radio_mark(showing.as_deref() == Some(key.as_str()))
+                .automation_key(format!("timeline.track.{label}.keyframes.{key}"))
+                .show(ui);
+            if row.ran {
+                chosen_track = Some(Some(key.clone()));
+            }
+        }
+        if let Some(lane) = chosen_audio {
+            app.ui.timeline.track_lanes.remove(&track.0);
+            let spec = match lane {
+                AudioClipLane::Volume => ClipLaneSpec::AudioVolume,
+                AudioClipLane::Panner => ClipLaneSpec::AudioPanner,
+            };
+            let seq = app.session.active_sequence();
+            for &clip in target_clips {
+                app.ui.timeline.audio_clip_lanes.insert(clip.0, lane);
+                if let Some((_, it)) = seq.and_then(|s| s.find_item(clip)) {
+                    prune_hidden_keyframe_selection(&mut app.ui.keyframe_selection, it, Some(spec));
+                }
+            }
+        } else if let Some(track_choice) = chosen_track {
+            match track_choice {
+                Some(lane) => {
+                    app.ui.timeline.track_lanes.insert(track.0, lane);
+                    let seq = app.session.active_sequence();
+                    for &clip in &track_clips {
+                        if let Some((_, it)) = seq.and_then(|s| s.find_item(clip)) {
+                            prune_hidden_keyframe_selection(&mut app.ui.keyframe_selection, it, None);
+                        }
+                    }
+                }
+                None => {
+                    app.ui.timeline.track_lanes.remove(&track.0);
+                }
+            }
         }
     }
-    match chosen {
-        Some(Some(lane)) => {
-            app.ui.timeline.track_lanes.insert(track.0, lane);
+
+    // Selected-clip playhead keyframe toggle & visible-range navigation.
+    if let Some(clip) = selected_clip
+        && let Some((spec, can_toggle, has_prev, has_next)) = app.session.active_sequence().and_then(|seq| {
+            let spec = timeline_volume::active_lane(&app.ui.timeline, seq, clip)?;
+            let (_, it) = seq.find_item(clip)?;
+            let playhead = app.session.playhead();
+            let times = visible_keyframe_times(it, spec);
+            let can_toggle = !locked && playhead_inside_clip(it, playhead);
+            let has_prev = times.iter().any(|&t| t < playhead);
+            let has_next = times.iter().any(|&t| t > playhead);
+            Some((spec, can_toggle, has_prev, has_next))
+        })
+    {
+        Divider::horizontal().show(ui);
+        let toggle = MenuItem::new(I18N.t(lang(), "Add/Remove Keyframe").to_owned())
+            .enabled(can_toggle)
+            .automation_key(format!("timeline.track.{label}.keyframes.toggle"))
+            .show(ui);
+        if toggle.ran
+            && let Err(e) = toggle_clip_keyframe_at_playhead(&mut app.session, track, clip, spec)
+        {
+            app.ui.status = e;
         }
-        Some(None) => {
-            app.ui.timeline.track_lanes.remove(&track.0);
+        let prev = MenuItem::new(I18N.t(lang(), "Previous Keyframe").to_owned())
+            .enabled(has_prev)
+            .automation_key(format!("timeline.track.{label}.keyframes.prev"))
+            .show(ui);
+        if prev.ran {
+            app.stop_for_scrub();
+            step_clip_keyframe(&mut app.session, clip, spec, false);
         }
-        None => {}
+        let next = MenuItem::new(I18N.t(lang(), "Next Keyframe").to_owned())
+            .enabled(has_next)
+            .automation_key(format!("timeline.track.{label}.keyframes.next"))
+            .show(ui);
+        if next.ran {
+            app.stop_for_scrub();
+            step_clip_keyframe(&mut app.session, clip, spec, true);
+        }
     }
 }

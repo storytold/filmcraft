@@ -186,6 +186,23 @@ pub enum Mode {
     Export,
 }
 
+/// Which on-clip keyframe line a video clip shows in the Timeline (off by default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoClipLane {
+    #[default]
+    None,
+    Opacity,
+}
+
+/// Which on-clip keyframe line an audio clip shows in the Timeline when its track is not showing
+/// track automation (Volume by default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioClipLane {
+    #[default]
+    Volume,
+    Panner,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineView {
     /// The time at the left edge and the zoom, in the framework's form.
@@ -224,6 +241,37 @@ pub struct TimelineView {
     /// (`volume`, `pan`, `mute`, `send.<i>.level`, `fx.<slot>.<param>`).
     #[serde(default)]
     pub track_lanes: std::collections::BTreeMap<u64, String>,
+    /// Per-video-clip active on-timeline keyframe lane (clip id → lane). Scoped to
+    /// `clip_lanes_epoch` so clip IDs from one project never leak into another.
+    #[serde(skip)]
+    pub video_clip_lanes: std::collections::BTreeMap<u64, VideoClipLane>,
+    /// Per-audio-clip active on-timeline keyframe lane (clip id → lane). Scoped to
+    /// `clip_lanes_epoch` so clip IDs from one project never leak into another.
+    #[serde(skip)]
+    pub audio_clip_lanes: std::collections::BTreeMap<u64, AudioClipLane>,
+    /// `Session::document_epoch` that owns `video_clip_lanes` and `audio_clip_lanes`.
+    #[serde(skip)]
+    pub clip_lanes_epoch: Option<u64>,
+}
+
+impl TimelineView {
+    /// Ensure per-clip lane choices belong to `epoch`; clears stale clip IDs when a different
+    /// project opens or replaces the session document.
+    pub fn sync_clip_lanes_epoch(&mut self, epoch: u64) {
+        if self.clip_lanes_epoch != Some(epoch) {
+            self.video_clip_lanes.clear();
+            self.audio_clip_lanes.clear();
+            self.clip_lanes_epoch = Some(epoch);
+        }
+    }
+
+    pub fn video_clip_lane(&self, clip: filmcraft_project::ClipId) -> VideoClipLane {
+        self.video_clip_lanes.get(&clip.0).copied().unwrap_or_default()
+    }
+
+    pub fn audio_clip_lane(&self, clip: filmcraft_project::ClipId) -> AudioClipLane {
+        self.audio_clip_lanes.get(&clip.0).copied().unwrap_or_default()
+    }
 }
 
 /// How the user set the Timeline up, whatever the project: kept in [`TimelineSetup::FILE`] beside the preferences, so it
@@ -329,6 +377,9 @@ impl Default for TimelineView {
             show_audio_names: true,
             follow: true,
             track_lanes: Default::default(),
+            video_clip_lanes: Default::default(),
+            audio_clip_lanes: Default::default(),
+            clip_lanes_epoch: None,
         }
     }
 }
