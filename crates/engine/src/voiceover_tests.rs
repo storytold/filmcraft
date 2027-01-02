@@ -86,6 +86,21 @@ fn a_failed_recording_save_keeps_the_take_for_retry() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A sync names its take: one sent for a take that has ended leaves the next take's capture alone.
+#[test]
+fn a_sync_for_an_ended_take_is_refused() {
+    let (mut s, track, _) = demo();
+    let first = s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap()["take"].clone();
+    s.execute("audio.voiceover.stop", json!({"discard":true})).unwrap();
+    let second = s.execute("audio.voiceover.start", json!({"track":track,"time":sec(1.0),"preroll":0})).unwrap()["take"].clone();
+    assert_ne!(first, second);
+    let error = s.execute("audio.voiceover.sync", json!({"time":0,"take":first})).unwrap_err().to_string();
+    assert!(error.contains("no longer recording"), "{error}");
+    assert_eq!(s.voiceover.rec.as_ref().map(|rec| rec.capture_start), Some(Tick(sec(1.0))), "the take is untouched");
+    s.execute("audio.voiceover.sync", json!({"time":sec(1.0),"take":second})).unwrap();
+    s.execute("audio.voiceover.stop", json!({"discard":true})).unwrap();
+}
+
 /// A take started in a project that has since been replaced is not placed into the new one.
 #[test]
 fn a_take_of_a_replaced_project_is_not_placed() {
@@ -306,5 +321,114 @@ fn the_input_meter_follows_the_input_while_recording() {
     s.execute("audio.voiceover.stop", json!({"time": sec(1.0), "dir": dir, "discard": true})).unwrap();
     crate::voiceover::post_input_meter(&mut s);
     assert!(s.previews.live.take_input_meter().is_empty(), "stopped: the meter stays idle");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the input holds when the host notices that the sound began: room noise from before it,
+/// then what was said, a rising ramp.
+struct Held(Vec<f32>);
+
+impl Held {
+    fn new(before: usize, since: usize) -> Self {
+        Self(std::iter::repeat_n(-0.5, before).chain((1..=since).map(ramp)).collect())
+    }
+}
+
+fn ramp(i: usize) -> f32 {
+    i as f32 / 4096.0
+}
+
+impl AudioInput for Held {
+    fn devices(&self) -> Vec<String> {
+        vec!["Held".into()]
+    }
+    fn channels(&self, _device: &str) -> u16 {
+        1
+    }
+    fn start(&mut self, _device: &str, sample_rate: u32) -> std::result::Result<InputFormat, String> {
+        Ok(InputFormat { sample_rate, channels: 1 })
+    }
+    fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+        let n = frames.min(self.0.len());
+        vec![self.0.drain(..n).collect()]
+    }
+    fn discard(&mut self) {
+        self.0.clear();
+    }
+    fn keep_last(&mut self, frames: usize) -> usize {
+        let kept = frames.min(self.0.len());
+        self.0.drain(..self.0.len() - kept);
+        kept
+    }
+    fn stop(&mut self) {}
+}
+
+/// A sync that comes after the sound began keeps what the input took since then and places it
+/// there, also with no pre-roll to hide the delay in. An input that kept less than that leaves
+/// silence for what is missing, and nothing moves earlier.
+#[test]
+fn a_late_sync_keeps_what_was_said_since_the_sound_began() {
+    let played = 480;
+    for (before, since) in [(960, played), (0, played - 120)] {
+        let (mut s, track, _) = demo();
+        let dir = tmp(&format!("late-sync-{since}"));
+        s.voiceover.input = Some(Box::new(Held::new(before, since)));
+        s.execute("audio.voiceover.start", json!({"track": track, "time": sec(1.0), "preroll": 0})).unwrap();
+        s.execute("audio.voiceover.sync", json!({"time": sec(1.0), "playedSeconds": played as f64 / 48_000.0})).unwrap();
+        let v = s.execute("audio.voiceover.stop", json!({"time": sec(1.0) + sec(0.01), "dir": dir})).unwrap();
+        assert_eq!(v["samples"], played);
+        let missing = played - since;
+        for (i, &x) in mix(&s, 48_000, played)[0].iter().enumerate() {
+            let want = if i < missing { 0.0 } else { ramp(i - missing + 1) };
+            assert!((x - want).abs() < 1e-6, "{since} of {played} held, sample {i}: {x} vs {want}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// However late the notice, silence stands only for what the input no longer holds: what it kept
+/// stays where it was said.
+#[test]
+fn a_very_late_sync_keeps_the_audio_at_its_place() {
+    const RATE: usize = 48_000;
+    let played = 61 * RATE;
+    let mark = |i: usize| (i % 4001) as f32 / 8192.0;
+    for missing in [0, 2 * RATE] {
+        let (mut s, track, _) = demo();
+        let dir = tmp(&format!("very-late-sync-{missing}"));
+        s.voiceover.input = Some(Box::new(Held((missing + 1..=played).map(mark).collect())));
+        s.execute("audio.voiceover.start", json!({"track": track, "time": sec(1.0), "preroll": 0})).unwrap();
+        s.execute("audio.voiceover.sync", json!({"time": sec(1.0), "playedSeconds": 61.0})).unwrap();
+        let v = s.execute("audio.voiceover.stop", json!({"time": sec(62.0), "dir": dir})).unwrap();
+        assert_eq!(v["samples"], played);
+        let heard = mix(&s, RATE as i64, played);
+        for (i, &x) in heard[0].iter().enumerate() {
+            let want = if i < missing { 0.0 } else { mark(i + 1) };
+            assert!((x - want).abs() < 1e-6, "{missing} missing, sample {i}: {x} vs {want}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_sync_refuses_a_played_time_that_is_not_one() {
+    let (mut s, track, _) = demo();
+    let dir = tmp("refused-sync");
+    s.voiceover.input = Some(Box::new(Held::new(0, 480)));
+    s.execute("audio.voiceover.start", json!({"track": track, "time": sec(1.0), "preroll": 0})).unwrap();
+    for bad in [json!(-0.1), json!("soon")] {
+        assert!(s.execute("audio.voiceover.sync", json!({"playedSeconds": bad})).is_err(), "{bad}");
+    }
+    // more than a take may hold: one second past the limit at 48 kHz mono, and absurd values
+    for long in [5594.0, 1e300, f64::MAX] {
+        let e = s.execute("audio.voiceover.sync", json!({"time": 0, "playedSeconds": long})).expect_err("too long for a take");
+        assert!(e.to_string().contains("input buffer limit"), "{e}");
+    }
+    // a refused sync changed nothing: the take still stops, with what the input held, at its place
+    let v = s.execute("audio.voiceover.stop", json!({"time": sec(1.0) + sec(0.01), "dir": dir})).unwrap();
+    assert_eq!(v["samples"], 480);
+    for (i, &x) in mix(&s, 48_000, 480)[0].iter().enumerate() {
+        assert!((x - ramp(i + 1)).abs() < 1e-6, "sample {i}: {x}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -248,6 +248,16 @@ impl AudioInput for CpalIn {
         lock(&self.buf).iter_mut().for_each(Vec::clear);
         self.metered = 0;
     }
+    fn keep_last(&mut self, frames: usize) -> usize {
+        let mut b = lock(&self.buf);
+        let len = b.first().map_or(0, Vec::len);
+        let kept = frames.min(len);
+        for c in b.iter_mut() {
+            c.drain(..c.len().saturating_sub(kept));
+        }
+        self.metered = self.metered.saturating_sub(len - kept);
+        kept
+    }
     fn error(&self) -> Option<String> {
         lock(&self.error).clone()
     }
@@ -301,6 +311,18 @@ mod tests {
         assert_eq!(peaks(&[], 5), (Vec::new(), 0));
         let long = vec![[vec![1.0], vec![0.25; PEAK_WINDOW]].concat()];
         assert_eq!(peaks(&long, 0).0, [0.25], "only the trailing window is scanned");
+    }
+
+    #[test]
+    fn keeping_the_newest_frames_drops_the_older_ones_and_moves_the_meter_with_them() {
+        let mut input = CpalIn::new("");
+        append(&[0.1_f32, -0.1, 0.2, -0.2, 0.3, -0.3], 2, &input.buf, &input.error);
+        assert_eq!(input.take_peaks(), [0.3, 0.3]);
+        append(&[0.4_f32, -0.4], 2, &input.buf, &input.error);
+        assert_eq!(input.keep_last(2), 2);
+        assert_eq!(input.take_peaks(), [0.4, 0.4], "only the frame not measured yet");
+        assert_eq!(input.read(8), [vec![0.3, 0.4], vec![-0.3, -0.4]]);
+        assert_eq!(input.keep_last(8), 0, "no more than there is");
     }
 
     #[test]

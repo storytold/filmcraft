@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `audio.voiceover.settings` | get / set the Voice-Over Record Settings (preferences), list input devices |
 //! | `audio.voiceover.start` | arm and start capturing; returns R, C, the punch-out and the countdown cue times |
-//! | `audio.voiceover.sync` | the host's playback actually started at `time`: restart the capture there |
+//! | `audio.voiceover.sync` | the host's playback actually started at `time`: restart the capture there; sent `playedSeconds` later, keep that much of the input; with `take`, only if that take still records |
 //! | `audio.voiceover.stop` | stop capturing; write, import and place the recording (one undo step) |
 //!
 //! Input goes through the [`AudioInput`] trait. The desktop app installs a cpal input; headless
@@ -69,6 +69,12 @@ pub trait AudioInput: Send {
     }
     /// Drop everything captured so far: the next sample read is "now".
     fn discard(&mut self);
+    /// Drop all but the newest `frames` captured frames and return how many are left to read. An
+    /// input that cannot keep any drops everything.
+    fn keep_last(&mut self, _frames: usize) -> usize {
+        self.discard();
+        0
+    }
     fn stop(&mut self);
 }
 
@@ -132,6 +138,11 @@ impl AudioInput for SyntheticInput {
     fn discard(&mut self) {
         self.pos = 0;
     }
+    /// It makes what is asked for, so it still has them all: its signal starts at the oldest one kept.
+    fn keep_last(&mut self, frames: usize) -> usize {
+        self.pos = 0;
+        frames
+    }
     fn stop(&mut self) {}
 }
 
@@ -167,6 +178,8 @@ impl Default for VoiceOverPrefs {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recording {
+    /// Numbers the takes of a session: a sync meant for an earlier take leaves this one alone.
+    pub take: u64,
     pub seq: filmcraft_project::ItemId,
     pub track: TrackId,
     /// Record point (sequence time): where the clip starts.
@@ -192,6 +205,8 @@ pub struct VoiceOver {
     captured: Vec<f32>,
     /// A stopped take awaiting a successful save; retries keep its original end point.
     pending_stop: Option<Tick>,
+    /// Takes started so far.
+    takes: u64,
 }
 
 impl VoiceOver {
@@ -364,11 +379,14 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let channel = vo.input_channel.min(format.channels.saturating_sub(1) as u32);
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
-    s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
+    s.voiceover.takes += 1;
+    let take = s.voiceover.takes;
+    s.voiceover.rec = Some(Recording { take, seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     Ok(json!({
         "recording": true,
+        "take": take,
         "track": crate::mixer::strip_label(seq, track),
         "recordStart": record_start.0,
         "captureStart": capture_start.0,
@@ -379,17 +397,54 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-/// Playback really started at `time`: drop what was captured so far and count from there.
+/// The most samples (frames × input channels) a take may hold.
+const MAX_TAKE_SAMPLES: usize = 268_435_456;
+const TAKE_TOO_LONG: &str = "recording exceeds the input buffer limit";
+
+/// Playback really started at `time`: drop what was captured so far and count from there. A sync that comes
+/// `playedSeconds` after that keeps the input's newest audio of that length.
 fn sync(s: &mut Session, p: &Value) -> Result<Value> {
     if s.voiceover.pending_stop.is_some() {
         return Err(bad("audio.voiceover.sync", "save or discard the stopped take before restarting capture"));
     }
-    if s.voiceover.rec.is_none() {
+    let Some((InputFormat { sample_rate: rate, channels }, take)) = s.voiceover.rec.as_ref().map(|rec| (rec.format, rec.take)) else {
         return Err(bad("audio.voiceover.sync", "no voice-over is recording"));
+    };
+    // a sync for a take that has ended must not drop what its successor captured
+    match p.get("take") {
+        None | Some(Value::Null) => {}
+        Some(v) => match v.as_u64() {
+            Some(n) if n == take => {}
+            Some(_) => return Err(bad("audio.voiceover.sync", "that take is no longer recording")),
+            None => return Err(bad("audio.voiceover.sync", "`take` must be the take number audio.voiceover.start returned")),
+        },
     }
+    let played = match p.get("playedSeconds") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .ok_or_else(|| bad("audio.voiceover.sync", "`playedSeconds` must be a number of seconds, 0 or more"))?,
+    };
     let t = time_p(s, p, "").unwrap_or(s.playhead());
-    s.voiceover.input().discard();
+    // checked before the cast, so that no length is cut short and an absurd one allocates nothing
+    let frames = (played * f64::from(rate)).round();
+    if frames * f64::from(channels.max(1)) > MAX_TAKE_SAMPLES as f64 {
+        return Err(bad("audio.voiceover.sync", TAKE_TOO_LONG));
+    }
+    let frames = frames as usize;
     s.voiceover.captured.clear();
+    // room for the silence first: a failure here leaves the input as it was
+    s.voiceover.captured.try_reserve(frames).map_err(|e| bad("audio.voiceover.sync", format!("unable to allocate the recording: {e}")))?;
+    let input = s.voiceover.input();
+    let kept = if frames == 0 {
+        input.discard();
+        0
+    } else {
+        input.keep_last(frames).min(frames)
+    };
+    // silence stands for what the input no longer had, so that what it kept does not move earlier
+    s.voiceover.captured.resize(frames - kept, 0.0);
     s.voiceover.pending_stop = None;
     let Some(rec) = s.voiceover.rec.as_mut() else { return Err(bad("audio.voiceover.sync", "no voice-over is recording")) };
     rec.capture_start = t.clamp(Tick::ZERO, rec.record_start);
@@ -461,8 +516,8 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let end = rec.punch_out.map_or(t_stop, |o| o.min(t_stop)).to_units_floor(sr);
     // read the input up to the end of the take
     let want = end.saturating_sub(c0).max(0) as usize;
-    if want.saturating_mul(usize::from(rec.format.channels).max(1)) > 268_435_456 {
-        return Err(bad("audio.voiceover.stop", "recording exceeds the input buffer limit"));
+    if want.saturating_mul(usize::from(rec.format.channels).max(1)) > MAX_TAKE_SAMPLES {
+        return Err(bad("audio.voiceover.stop", TAKE_TOO_LONG));
     }
     let have = s.voiceover.captured.len();
     s.voiceover.captured.try_reserve(want.saturating_sub(have)).map_err(|e| bad("audio.voiceover.stop", format!("unable to allocate the recording: {e}")))?;
@@ -579,7 +634,7 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("audio.voiceover.start", "Start Voice-over Recording", r#"{"track":"A1"|id?,"time":ticks?,"preroll":seconds?}"#, can_start, start, true),
-        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?}"#, is_recording, sync, true),
+        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?,"playedSeconds":seconds?,"take":int?}"#, is_recording, sync, true),
         spec("audio.voiceover.stop", "Stop Voice-over Recording", r#"{"time":ticks?,"dir":str?,"discard":bool?}"#, is_recording, stop, true),
     ]
 }

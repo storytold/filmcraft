@@ -15,6 +15,18 @@ pub trait AudioOut {
     /// dropped (a driver error, an unplugged device), keeping the clock and `fill`. A stream that
     /// cannot be restarted reports `played_frames() == None`.
     fn recover(&mut self) {}
+    /// [`start`](Self::start) while something already runs on the wall clock (a voice-over
+    /// take): the stream does not wait for a sleeping device, and what the device cannot play
+    /// yet is lost.
+    fn start_without_waking(&mut self, fill: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+        self.start(fill)
+    }
+    /// The output plays silence first because its device still wakes up (Bluetooth headphones):
+    /// `played_frames` stands still, playback waits for it and does not take that for a stall.
+    /// Must end by itself.
+    fn waking(&self) -> bool {
+        false
+    }
     /// Hosts and devices that can be chosen in Settings ▸ Audio Hardware.
     fn devices(&self) -> AudioDevices {
         AudioDevices::default()
