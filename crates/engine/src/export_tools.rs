@@ -532,10 +532,37 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
     }
 }
 
-/// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.
+/// The caption sidecar of an exclusive export (a bin sent to the queue), written once the media is
+/// there. Until then nothing of the export's is at its path, so an export that fails has no caption
+/// file to remove, and cannot take one from somewhere else for its own.
+pub struct PendingSidecar {
+    services: Arc<dyn crate::Services>,
+    path: String,
+    data: Vec<u8>,
+}
+
+impl PendingSidecar {
+    /// Write the file, unless its name was taken during the export. The media is good either way, so
+    /// `report` says what went wrong instead of the export failing.
+    pub(crate) fn write(self, report: &mut filmcraft_export::Report) {
+        if let Err(e) = self.services.write_file_new(&self.path, &self.data) {
+            report.warnings.push(format!("the caption file {} was not written: {e}", self.path));
+        }
+    }
+}
+
+/// Whether an export of `q` that asks for a caption sidecar writes one. A packet on every frame is
+/// asked for a continuous stream, so the MCC is written with or without a caption track (empty
+/// packets only, then); a sparse sidecar needs captions.
+fn writes_sidecar(q: &filmcraft_project::Sequence, settings: &ExportSettings) -> bool {
+    settings.caption_sidecar_every_frame || !q.caption_tracks.is_empty()
+}
+
+/// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`, or
+/// for an exclusive export make it, to be written when the media is done.
 /// Returns what `captions.export` reports for the file: `path`, `format`, `captions` and `warnings`
 /// (what the format could not hold as it is).
-fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<Value>> {
+fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<(Value, Option<PendingSidecar>)>> {
     let Some(kind) = settings.caption_sidecar.as_deref() else {
         if settings.caption_sidecar_every_frame {
             return Err(bad("export", "captionSidecarEveryFrame pads an MCC sidecar: set captionSidecar to mcc"));
@@ -543,12 +570,10 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         return Ok(None);
     };
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
-    // A packet on every frame is asked for a continuous stream, so the MCC is written with or
-    // without a caption track (empty packets only, then); a sparse sidecar needs captions.
-    let track = q.caption_tracks.first();
-    if track.is_none() && !settings.caption_sidecar_every_frame {
+    if !writes_sidecar(q, settings) {
         return Ok(None);
     }
+    let track = q.caption_tracks.first();
     let format = filmcraft_captions::Format::from_name(kind)
         .ok_or_else(|| bad("export", format!("caption sidecar `{kind}`: srt | vtt | scc | mcc | stl | ttml | dfxp")))?;
     let range = filmcraft_export::export_range(project, seq, settings).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -598,15 +623,16 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
     });
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
     let path = sidecar_path(&settings.path, kind, format);
-    // An exclusive export (a bin sent to the queue) reserves its sidecar's name: the host creates it
-    // only if it is free, and may hold the bytes until the media succeeds.
-    let written = if settings.exclusive_output {
-        s.services.stage_export_sidecar(&path, &filmcraft_captions::write(&doc, format, opts))
+    let pending = if !settings.exclusive_output {
+        crate::captions::write_streamed(s, &path, &doc, format, opts).map(|_| None)
+    } else if file_there(s, &path) {
+        // known before the encode, so say it before the encode
+        Err(std::io::ErrorKind::AlreadyExists.into())
     } else {
-        crate::captions::write_streamed(s, &path, &doc, format, opts).map(drop)
+        Ok(Some(PendingSidecar { services: s.services.clone(), path: path.clone(), data: filmcraft_captions::write(&doc, format, opts) }))
     };
-    written.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    Ok(Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings})))
+    let pending = pending.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    Ok(Some((json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings}), pending)))
 }
 
 fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> String {
@@ -615,7 +641,7 @@ fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> S
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
-/// and the caption sidecar it wrote first, as [`write_sidecar`] reports it.
+/// and its caption sidecar, as [`write_sidecar`] reports it.
 pub fn spawn_export(
     s: &mut Session,
     project: Arc<Project>,
@@ -642,28 +668,8 @@ pub fn spawn_export(
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    let sidecar = write_sidecar(s, &project, seq, &settings)?;
-    let exclusive = settings.exclusive_output;
-    let started = start_export(s, project, seq, settings, label, kind, wait);
-    if started.is_err() {
-        // The job never ran: the exclusive sidecar written above would stay behind, and a retry
-        // writes another one under a new name. A failed `write_sidecar` returned before this point.
-        discard_sidecar(s, exclusive, sidecar.as_ref().and_then(|v| v["path"].as_str()));
-    }
-    started.map(|id| (id, sidecar))
-}
-
-/// Remove the caption sidecar an exclusive export wrote when its job did not run to the end.
-/// Only a path this job created exclusively reaches here, never a file that was already there.
-pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str>) {
-    if let Some(path) = sidecar.filter(|_| exclusive) {
-        let _ = s.services.remove_file(path);
-    }
-}
-
-/// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
-fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
-    let format = settings.format;
+    let (sidecar, pending) = write_sidecar(s, &project, seq, &settings)?.unzip();
+    let pending = pending.flatten();
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
@@ -676,16 +682,20 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
         exporter.set_batch(1);
         s.jobs.push(job);
-        s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
-        return Ok(id);
+        s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res, sidecar: pending });
+        return Ok((id, sidecar));
     }
     let run = move || {
-        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
+        let mut r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
             .map_err(|e| e.to_string());
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
             prog.finished.store(true, Ordering::Relaxed);
+        }
+        // before the result, which tells that the export is over
+        if let (Ok(report), Some(pending)) = (&mut r, pending) {
+            pending.write(report);
         }
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
     };
@@ -696,7 +706,7 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     } else {
         spawn_job(s, id, "filmcraft-export", run)?;
     }
-    Ok(id)
+    Ok((id, sidecar))
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the
@@ -968,17 +978,6 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     it.reached = Some(reached);
                 }
             }
-            // Only successful bin exports offer the previously reserved sidecar for download.
-            // Failed and cancelled jobs release the file so a retry can use the same name.
-            if it.settings.exclusive_output
-                && let Some(sidecar) = bin::caption_sidecar(&it.project, it.sequence, &it.settings)
-            {
-                if it.status == QueueStatus::Done {
-                    s.services.publish_export_sidecar(&sidecar);
-                } else {
-                    discard_sidecar(s, true, Some(&sidecar));
-                }
-            }
             finished_any = true;
         }
         // an encode started earlier without waiting is still running: waiting means seeing it
@@ -1034,13 +1033,19 @@ fn queue_path_key(path: &str) -> String {
     path.to_lowercase()
 }
 
+/// Whether there is a file at `path`, natively or among the host's (web), which are not on the native
+/// file system. A link whose target is gone takes the name too: no new file can be made there.
+fn file_there(s: &Session, path: &str) -> bool {
+    Path::new(path).symlink_metadata().is_ok() || s.services.file_size(path).is_ok()
+}
+
 /// Whether an export to `path` would replace a file: the file itself, or for an image sequence any
 /// of its numbered stills ([`filmcraft_export::image_sequence_path`]: the stem, at least three
 /// digits, the extension). Asked of the host too, whose files (web) are not on the native file
 /// system: its listing is searched, and for a host that cannot list, the first still is checked
 /// at every padding width.
 fn output_occupied(s: &Session, path: &str, format: filmcraft_export::Format) -> bool {
-    let there = |f: &str| Path::new(f).exists() || s.services.file_size(f).is_ok();
+    let there = |f: &str| file_there(s, f);
     if !format.is_image_sequence() {
         return there(path);
     }

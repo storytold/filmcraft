@@ -227,12 +227,16 @@ impl FilmcraftApp {
                 self.play(1.0);
             }
         }
+        // The queue goes by a job's result, which comes after `finished`: a bin export writes its caption file in
+        // between. Look again until the item is over, or the next one waits for some input to start.
+        if running.is_some() || self.session.export_queue.is_active() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
         let job = running?;
         if job.kind == filmcraft_engine::JobKind::Preview && self.watched_render.is_none_or(|w| w.0 != job.id) {
             let from = self.session.active_sequence().and_then(|q| q.mark_in).unwrap_or(Tick::ZERO);
             self.watched_render = Some((job.id, from));
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(150));
         Some(job)
     }
 
