@@ -100,13 +100,12 @@ impl Mcp {
     /// Start the headless server (an empty project) and initialise the session. `data_dir` keeps
     /// user presets away from the real data directory.
     fn start(data_dir: &str) -> Self {
-        let mut child = crate::filmcraft_command()
-            .args(["--data-dir", data_dir, "mcp"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn filmcraft-cli mcp");
+        Self::with_args(&["--data-dir", data_dir, "mcp"])
+    }
+
+    fn with_args(args: &[&str]) -> Self {
+        let mut child =
+            crate::filmcraft_command().args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("spawn filmcraft-cli mcp");
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut m = Mcp { child, stdin, stdout, next_id: 1 };
@@ -148,6 +147,35 @@ impl Mcp {
     /// `command_run`: one engine command by id.
     fn run(&mut self, id: &str, params: Value) -> Value {
         self.tool("command_run", json!({"id": id, "params": params}))
+    }
+}
+
+#[test]
+fn bridge_methods_limit_discovery_and_calls() {
+    let bridge = |methods| Mcp::with_args(&["mcp", "--bridge", "127.0.0.1:1", "--methods", methods]);
+    let mut m = bridge("ui.inspect,ui.screenshot");
+    let list = m.request("tools/list", json!({}));
+    let listed = |name: &str| list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == name);
+    assert!(listed("ui_inspect") && listed("ui_screenshot") && listed("ui_control"));
+    assert!(!listed("ui_key") && !listed("command_run") && !listed("render_frame"));
+    let control = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "ui_control").unwrap();
+    assert_eq!(control["inputSchema"]["properties"]["method"]["enum"], json!(["ui.inspect", "ui.screenshot"]));
+    let resources = m.request("resources/list", json!({}));
+    assert!(resources["result"]["resources"].as_array().unwrap().is_empty());
+    let read = m.request("resources/read", json!({"uri":"filmcraft://document"}));
+    assert_eq!(read["error"]["code"], -32002, "unlisted resources stay unavailable");
+    for (name, args) in [("ui_key", json!({"key":"Escape"})), ("command_run", json!({"id":"file.exportMedia","params":{"wait":true}}))] {
+        let r = m.request("tools/call", json!({"name":name, "arguments":args}));
+        assert!(r["error"].is_object(), "{r}");
+    }
+    let r = m.request("tools/call", json!({"name":"ui_control","arguments":{"method":"ui.key"}}));
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("--methods"), "{r}");
+
+    let mut m = bridge("engine.execute, ui.screenshot");
+    let list = m.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    for name in ["command_run", "command_list", "render_preview", "render_frame"] {
+        assert!(tools.iter().any(|t| t["name"] == name), "{name}");
     }
 }
 

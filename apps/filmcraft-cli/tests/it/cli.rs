@@ -32,6 +32,10 @@ fn help_and_usage_errors() {
 /// is going away.
 #[test]
 fn mcp_window_options() {
+    assert_eq!(cli(&["mcp", "--headless", "--methods", "ui.inspect"]).status.code(), Some(2));
+    for bad in ["", "ui.key,", "ui.*", "ui. key"] {
+        assert_eq!(cli(&["mcp", "--bridge", "127.0.0.1:1", "--methods", bad]).status.code(), Some(2), "{bad}");
+    }
     assert_eq!(cli(&["mcp", "--when-closed", "later"]).status.code(), Some(2));
     assert_eq!(cli(&["mcp", "--headless", "--when-closed", "launch"]).status.code(), Some(2));
     assert_eq!(cli(&["mcp", "--bridge", "127.0.0.1:1", "--headless"]).status.code(), Some(2));

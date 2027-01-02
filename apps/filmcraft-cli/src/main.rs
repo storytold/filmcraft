@@ -102,6 +102,9 @@ SUBCOMMANDS
                                 Top-level duration is integer FilmCraft ticks (254016000000 per second).
                                 Convert to seconds: duration / 254016000000.0.
   bench-decode <media> [--frames N]
+  mcp --bridge ADDR [--methods LIST]
+                                Only offer tools backed by the comma-separated control methods
+                                in LIST, e.g. engine.execute,ui.inspect (deprecated bridge only)
   mcp [--headless] [--when-closed launch|headless|error]
                                 MCP server on stdio. While agents may use FilmCraft (Settings ›
                                 AI Integrations), each tool call goes to the open window (found by
@@ -410,6 +413,9 @@ async fn cli() {
     register_hardware_decoders();
     register_gpu_frame_renderer();
     let Some(cmd) = a.pos(0) else { usage("missing subcommand") };
+    if a.flag("--methods") && (cmd != "mcp" || a.opt("--bridge").is_none()) {
+        usage("--methods requires mcp --bridge ADDR");
+    }
     match cmd {
         "help" | "-h" => out!("{HELP}"),
         "version" => outln!("filmcraft-cli {}", env!("CARGO_PKG_VERSION")),
@@ -667,7 +673,7 @@ async fn cli_render(a: &Args) {
 
 async fn cli_mcp(a: &Args) {
     use filmcraft_automation::live;
-    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir", "--headless", "--when-closed"]) {
+    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir", "--headless", "--when-closed", "--methods"]) {
         usage(format!("unknown mcp option `{opt}`"));
     }
     let when_closed = match (a.flag("--when-closed"), a.opt("--when-closed")) {
@@ -686,7 +692,8 @@ async fn cli_mcp(a: &Args) {
         diag(format_args!(
             "filmcraft-cli: `mcp --bridge` is deprecated and goes away in the next release: turn on agents in FilmCraft's Settings › AI Integrations and run plain `filmcraft-cli mcp`, which finds the open window by itself"
         ));
-        filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e))
+        let methods = a.flag("--methods").then(|| a.opt("--methods").unwrap_or_else(|| usage("--methods takes a comma-separated list")));
+        filmcraft_automation::FilmcraftMcp::bridge_with_methods(addr, methods).unwrap_or_else(|e| usage(e))
     } else if !headless {
         filmcraft_automation::FilmcraftMcp::live(live_config(a, when_closed))
     } else {

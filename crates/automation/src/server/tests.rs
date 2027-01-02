@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn bridge_instructions_follow_engine_access() {
+    let guidance = |methods| FilmcraftMcp::bridge_with_methods("127.0.0.1:1", Some(methods)).unwrap().get_info().instructions.unwrap();
+    let engine = guidance("ui.inspect,engine.execute");
+    let inspect = guidance("ui.inspect");
+    for phrase in ["command_list", "command_run", "254016000000"] {
+        assert!(engine.contains(phrase), "{engine}");
+        assert!(!inspect.contains(phrase), "{inspect}");
+    }
+    for instructions in [engine, inspect] {
+        assert!(instructions.contains("tools/list"));
+        assert!(!instructions.contains("ui_click"));
+        assert!(!instructions.contains("render_preview"));
+    }
+}
+
+#[test]
 fn render_scale_zero_means_no_limit() {
     assert_eq!(render_scale(0, 1920, 1080), 1.0);
     assert_eq!(render_scale(960, 1920, 1080), 0.5);
