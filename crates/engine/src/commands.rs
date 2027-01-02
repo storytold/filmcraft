@@ -176,8 +176,8 @@ fn has_clip_or_caption_selection(s: &Session) -> std::result::Result<(), String>
         gap_closable(s)
     }
 }
-/// When only a gap is selected (Clear and Ripple Delete then close it), why it won't close: a
-/// sync-locked track with a clip in the way greys the commands out instead of failing silently (#2960).
+/// When only a gap is selected (Clear and Ripple Delete then close it), why it won't close:
+/// clips that would land on each other grey the commands out instead of failing silently (#2960).
 fn gap_closable(s: &Session) -> std::result::Result<(), String> {
     let (Some(g), true, true) = (s.state.gap_selection, s.state.selection.is_empty(), s.state.caption_selection.is_empty()) else {
         return Ok(());
