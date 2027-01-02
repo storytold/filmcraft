@@ -261,6 +261,8 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
                 Ok(json!({"dialog": "addGuide"}))
             }
         },
+        "guideTemplates.import" => guide_file(app, w, params, false),
+        "guideTemplates.export" => guide_file(app, w, params, true),
         "guideTemplates.save" => match params.get("name").and_then(Value::as_str) {
             Some(name) => save_template(app, w, name),
             None => {
@@ -340,6 +342,89 @@ fn set_display(app: &mut FilmcraftApp, w: Which, d: &str) -> Result<Value, Strin
         v.compare_ref = Some(ph.0);
     }
     Ok(json!({"monitor": prefix(w), "display": d}))
+}
+
+// A preferences Guide defaults missing fields for older projects. An exchanged
+// file must supply both fields or a typo would silently add a guide at zero.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuideFile {
+    guides: Vec<GuideLine>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuideLine {
+    vertical: bool,
+    position: f64,
+}
+
+const GUIDE_BYTES: usize = 128 * 1024;
+const GUIDE_COUNT: usize = 1024;
+
+fn valid_position(position: f64) -> bool {
+    position.is_finite() && position.abs() <= f64::from(u32::MAX)
+}
+
+fn load_guides(app: &mut FilmcraftApp, which: Which, bytes: &[u8]) -> Result<Value, String> {
+    if bytes.len() > GUIDE_BYTES {
+        return Err("guide file exceeds 128 KiB".into());
+    }
+    let file: GuideFile = serde_json::from_slice(bytes).map_err(|e| format!("invalid guide file: {e}"))?;
+    let monitor = view_mut(app, which);
+    let count = file.guides.len();
+    if count == 0 || monitor.guides.len().saturating_add(count) > GUIDE_COUNT {
+        return Err("import at least one line and keep at most 1024 guides per monitor".into());
+    }
+    if file.guides.iter().any(|line| !valid_position(line.position)) {
+        return Err("guide position outside the supported pixel range".into());
+    }
+    monitor.guides.extend(file.guides.into_iter().map(|line| Guide { vertical: line.vertical, position: line.position }));
+    monitor.show_guides = true;
+    Ok(json!({"monitor":prefix(which),"imported":count}))
+}
+
+fn read_guides(app: &mut FilmcraftApp, which: Which, path: &str) -> Result<Value, String> {
+    let bytes = app.session.services.read_file_bounded(path, GUIDE_BYTES as u64).map_err(|e| format!("reading guides: {e}"))?;
+    load_guides(app, which, &bytes)
+}
+
+fn guide_file(app: &mut FilmcraftApp, which: Which, params: &Value, export: bool) -> Result<Value, String> {
+    use craft::host::{PickRequest, Picked};
+    let path = match params.get("path") {
+        None => None,
+        Some(Value::String(path)) if !path.trim().is_empty() => Some(path.as_str()),
+        _ => return Err("expected a guide file path".into()),
+    };
+    if export {
+        let guides = &view(app, which).guides;
+        if !(1..=GUIDE_COUNT).contains(&guides.len()) || guides.iter().any(|g| !valid_position(g.position)) {
+            return Err("export requires 1 to 1024 guides with valid pixel positions".into());
+        }
+        let bytes = serde_json::to_vec(&json!({"guides":guides})).map_err(|e| format!("encoding guides: {e}"))?;
+        if let Some(path) = path {
+            app.session.services.write_file_new(path, &bytes).map_err(|e| format!("writing guides: {e}"))?;
+            return Ok(json!({"monitor":prefix(which),"exported":guides.len()}));
+        }
+        let save = PickRequest::save("monitor-guides").title(tl!("Export Guides…")).filter("JSON", &["json"]).file_name("guides.json");
+        return app.save_bytes(save, bytes, |_, _| {});
+    }
+    if let Some(path) = path {
+        return read_guides(app, which, path);
+    }
+    let open = PickRequest::open("monitor-guides").title(tl!("Import Guides…")).filter("JSON", &["json"]);
+    app.pick(open, move |app, picked| {
+        let result = match picked {
+            Picked::Contents(files) => files.first().map(|(_, data)| load_guides(app, which, data)),
+            Picked::Paths(paths) => {
+                paths.first().map(|path| path.to_str().ok_or_else(|| "invalid guide path".to_string()).and_then(|path| read_guides(app, which, path)))
+            }
+            _ => None,
+        };
+        if let Some(Err(error)) = result {
+            app.ui.status = error;
+        }
+    })
 }
 
 fn save_template(app: &mut FilmcraftApp, w: Which, name: &str) -> Result<Value, String> {
@@ -517,7 +602,7 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
 pub fn enabled(app: &FilmcraftApp, id: &str) -> bool {
     let v = view(app, which_of(app, &Value::Null));
     match id {
-        "view.lockGuides" | "view.clearGuides" | "view.guideTemplates.save" => !v.guides.is_empty(),
+        "view.lockGuides" | "view.clearGuides" | "view.guideTemplates.save" | "view.guideTemplates.export" => !v.guides.is_empty(),
         _ => true,
     }
 }

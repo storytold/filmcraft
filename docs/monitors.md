@@ -25,6 +25,12 @@ focused monitor (Program by default). Code: `crates/ui-egui/src/panels/monitor.r
 | `view.fullScreenProgram` | View ▸ Full Screen Program Monitor (Ctrl+`) | the Program's picture alone, full screen; the command again or Esc leaves it |
 | `view.safeMargins` | Guide Templates ▸ Safe Margins | action- and title-safe boxes |
 | `view.guideTemplates.save`, `.manage`, `.apply`, `.delete` | Guide Templates ▸ Save Guides as Template… / Manage Guides… | templates are stored in the user preferences (`guides.templates`) |
+| `view.guideTemplates.import`, `.export` | Guide Templates ▸ Import Guides… / Export Guides… | exchange the current monitor’s guides as JSON |
+
+Choose a file or pass `{"monitor":"program","path":"guides.json"}` to either command.
+An explicit export path must be new. Import adds to the existing lines and shows them.
+For example, `{"guides":[{"vertical":true,"position":320.5}]}` adds a vertical guide at
+320.5 pixels. Import accepts up to 128 KiB and a total of 1024 lines on the monitor.
 
 Guides are in frame pixels. Drag out of the top ruler for a horizontal guide or the left ruler for
 a vertical one; drag a guide to move it (unless locked) and drop it outside the picture to remove it.
