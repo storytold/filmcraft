@@ -63,10 +63,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_isobmff::{Brand, Chapter, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use filmcraft_project::{ItemId, MarkerKind, Project};
 use filmcraft_render::SourceProvider;
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, TimeRange};
 use rayon::prelude::*;
 
 use crate::audio_out::AudioOut;
@@ -79,6 +79,9 @@ use crate::{
     AudioEncoder, ColorSignal, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, HwEncodeWalk, Out, PrepareAhead,
     Progress, Report, Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, sound_span, timed, video_factories,
 };
+
+/// The report line for chapter markers the MP4/MOV format or the writer could not keep as requested.
+const CHAPTERS_ADJUSTED: &str = "Chapter markers were shortened or omitted to fit the MP4/MOV chapter format";
 
 /// Output frames per interleaved group: the video packets of these frames, then the audio up to
 /// their end, form one chunk of each track. Fixed (not the batch size, which follows the core
@@ -172,6 +175,7 @@ pub struct Exporter {
     settings: ExportSettings,
     f0: i64,
     f1: i64,
+    range: TimeRange,
     /// Next frame to encode.
     next: i64,
     batch: i64,
@@ -193,6 +197,8 @@ pub struct Exporter {
     first_pass: bool,
     /// For the report: the software encoder ran where a hardware one was asked for ([`software_fallback`]).
     warnings: Vec<String>,
+    /// Chapters still to check against the final movie duration, unless an adjustment was already reported.
+    chapters_to_verify: Vec<Chapter>,
     /// Encoded video packets not written yet (the current [`INTERLEAVE`] group).
     queued: Vec<EncodedPacket>,
     /// Created after the first group was encoded (encoders may finalise their codec config then).
@@ -383,6 +389,7 @@ impl Exporter {
             pipe,
             f0,
             f1,
+            range,
             next: f0,
             batch: rayon::current_num_threads().clamp(2, 16) as i64,
             overlap: true,
@@ -396,6 +403,7 @@ impl Exporter {
             measured,
             first_pass: two_pass,
             warnings,
+            chapters_to_verify: Vec::new(),
             queued: Vec::new(),
             mux: None,
             mux_entry_pending: false,
@@ -531,6 +539,49 @@ impl Exporter {
         Ok((start, q.settings.drop_frame))
     }
 
+    fn chapters(&self, movie_timescale: u32) -> Result<Vec<Chapter>> {
+        if !self.settings.include_chapters {
+            return Ok(Vec::new());
+        }
+        let sequence = self.project.sequence(self.seq).ok_or(ExportError::NoSequence)?;
+        let origin = self.pipe.rate.tick_of(self.f0);
+        let mut markers: Vec<_> = sequence.markers.iter().filter(|m| m.kind == MarkerKind::Chapter && self.range.contains(m.start)).collect();
+        markers.sort_by_key(|m| m.start);
+        Ok(markers
+            .into_iter()
+            .enumerate()
+            .map(|(index, marker)| {
+                let offset = (marker.start - origin).to_units_floor(i64::from(movie_timescale));
+                let name = marker.name.trim();
+                let title = if name.is_empty() { format!("Chapter {}", index + 1) } else { name.to_owned() };
+                Chapter { start: u64::try_from(offset).unwrap_or_default(), title }
+            })
+            .collect())
+    }
+
+    /// The writer keeps only chapters that start before the movie duration, which it knows once every track is written (the longest
+    /// track, audio included). Read that duration back from the finished file and report chapters the writer left out.
+    fn warn_if_writer_dropped_chapters(&mut self, file: &mut Out) {
+        if self.chapters_to_verify.is_empty() {
+            return;
+        }
+        let movie = filmcraft_isobmff::ReadSeekSource::new(&mut *file)
+            .map_err(|e| e.to_string())
+            .and_then(|source| filmcraft_isobmff::open(source).map_err(|e| e.to_string()));
+        let movie = match movie {
+            Ok(movie) => movie,
+            Err(e) => {
+                log::warn!("chapter markers not checked against the finished movie: {e}");
+                self.warnings.push("Chapter markers could not be verified in the exported movie".into());
+                return;
+            }
+        };
+        // the writer's own rule (`Mp4Writer::finish`): `normalize_chapters` against the movie duration
+        if filmcraft_isobmff::chapters::normalize_chapters(&self.chapters_to_verify, Some(movie.duration)) != self.chapters_to_verify {
+            self.warnings.push(CHAPTERS_ADJUSTED.into());
+        }
+    }
+
     /// Create the muxer and its tracks (after the first batch was encoded).
     fn open_mux(&mut self) -> Result<()> {
         if self.settings.effective_multiplexer() == crate::Multiplexer::Mkv {
@@ -578,9 +629,17 @@ impl Exporter {
             // opened with what is known now, and its sample entry is replaced after the flush.
             self.mux_entry_pending = true;
         }
-        let file = Out::create(&self.settings)?;
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
+        let chapters = self.chapters(opts.movie_timescale)?;
+        opts.chapters = filmcraft_isobmff::chapters::normalize_chapters(&chapters, None);
+        if opts.chapters != chapters {
+            self.warnings.push(CHAPTERS_ADJUSTED.into());
+        } else {
+            self.chapters_to_verify = chapters;
+        }
+        // MP4 fast-start moves the header ahead of the media. MOV only needs reads for chapter verification.
+        let file = Out::create_with_readback(&self.settings, self.brand == Brand::Mp4 || !self.chapters_to_verify.is_empty())?;
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
         let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());
         vcfg.media_start = self.venc.media_start();
@@ -710,7 +769,8 @@ impl Exporter {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
                     // The muxer relocates data in bounded chunks and adjusts every sample offset.
-                    let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                    let mut w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                    self.warn_if_writer_dropped_chapters(&mut w);
                     (w.finish(&self.settings)?, Vec::new())
                 }
             },

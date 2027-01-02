@@ -417,6 +417,17 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             TextField::new(label.to_string(), Bind::bound(&mut *v)).automation_key(format!("export.metadata.{key}")).show(ui);
                         });
                     }
+                    if !mkv {
+                        Checkbox::new(Bind::bound(&mut s.include_chapters))
+                            .label(tl!("Include Chapter Markers"))
+                            .automation_key("export.metadata.includeChapters")
+                            .show(ui);
+                        if s.include_chapters {
+                            Text::new(tl!("MP4 and MOV keep one chapter per millisecond, up to 255. Long titles are shortened."))
+                                .role(TypeRole::Caption)
+                                .show(ui);
+                        }
+                    }
                 });
             }
         })
