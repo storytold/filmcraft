@@ -901,8 +901,8 @@ impl FrameRenderer for FinalFrameRenderer {
 /// `gpu_hook_scenarios` case 6 (run from there: the registry is process-global).
 fn reuse_scenario() {
     // 6. Parts of a larger job (render-preview segments) reuse the renderers the previous part
-    //    built instead of building new ones; a standalone export frees them when it ends, and a
-    //    failed (panicked) pool is never kept.
+    //    built instead of building new ones; a standalone export frees them when it ends, except
+    //    one that draws on the CPU, and a failed (panicked) pool is never kept.
     crate::reset_frame_renderers_for_tests();
     BUILT.store(0, std::sync::atomic::Ordering::SeqCst);
     crate::register_frame_renderer(|| {
@@ -924,6 +924,11 @@ fn reuse_scenario() {
     part(&tmp("reuse-b.png"), true);
     assert_eq!(built(), first, "the next part reuses them instead of building new ones");
     assert_eq!(std::fs::read(tmp("reuse-a000.png")).unwrap(), std::fs::read(tmp("reuse-b000.png")).unwrap(), "a reused renderer draws the same");
+    // the tests that run beside this one end such exports at any moment
+    let range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(2)));
+    let on_the_cpu = ExportSettings { format: Format::PngSequence, path: tmp("reuse-cpu.png"), range, ..Default::default() };
+    export(&p, seq, &on_the_cpu, &m, &Progress::default()).unwrap();
+    assert_eq!(crate::idle_renderer_count(), first, "an export on the CPU leaves them alone");
     part(&tmp("reuse-c.png"), false);
     assert_eq!(built(), first, "a standalone export also takes the kept ones");
     assert_eq!(crate::idle_renderer_count(), 0, "and frees every renderer when it ends");
