@@ -1211,6 +1211,21 @@ mod tests {
         assert!(dir_names(at("gone").to_str().unwrap()).is_empty());
     }
 
+    /// No folder is asked what it is, as asking connects a network mount. With no search permission on the folder above
+    /// them, its folders can be listed but not asked.
+    #[cfg(unix)]
+    #[test]
+    fn dir_names_asks_no_folder_what_it_is() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("nas")).unwrap();
+        let mode = |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o400);
+        let names = dir_names(dir.path().to_str().unwrap());
+        mode(0o700);
+        assert_eq!(names, ["nas"]);
+    }
+
     #[test]
     fn format_date_is_utc_minutes() {
         // Pinned against the previous hand-rolled civil-from-days output.
