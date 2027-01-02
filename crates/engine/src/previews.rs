@@ -17,7 +17,7 @@
 //!
 //! Because files are named by content, an edit simply changes the hash of the segments it touches
 //! (their bar turns yellow/red again) while every other preview stays valid; undo brings the old
-//! hash back and the segment is green again. Files are written as `<hash>.mov.part` and renamed
+//! hash back and the segment is green again. Files are written to job-specific part files and renamed
 //! when complete, so an interrupted render never leaves a bad preview behind.
 //!
 //! Playback asks [`PreviewStore::frame`] first: when the frame lies in a segment with a preview, the
@@ -227,6 +227,8 @@ impl PreviewStore {
                 let name = e.file_name().to_string_lossy().to_string();
                 if parse_video_name(&name).is_some() || name.strip_suffix(".wav").is_some_and(is_hash) {
                     files.insert(name);
+                } else if name.ends_with(".part") || name.ends_with(".part.lock") {
+                    reclaim_video_part(d, &name);
                 }
             }
         }
@@ -348,7 +350,18 @@ impl PreviewStore {
                 None => files.iter().cloned().collect(),
             }
         };
-        self.delete_files(&victims)
+        let mut removed = self.delete_files(&victims);
+        if hashes.is_none()
+            && let Some(dir) = self.dir()
+            && let Ok(entries) = std::fs::read_dir(&dir)
+        {
+            for entry in entries.flatten() {
+                if reclaim_video_part(&dir, &entry.file_name().to_string_lossy()) {
+                    removed += 1;
+                }
+            }
+        }
+        removed
     }
 
     /// Delete the preview files named `names`. Returns how many were removed.
@@ -589,6 +602,121 @@ fn need_state(seg: &Segment) -> BarState {
     }
 }
 
+/// A stable file per directory serializes creation and removal of job
+/// names. It stays in the cache. Never wait for a render to finish here.
+fn lease_index(dir: &Path) -> std::io::Result<std::fs::File> {
+    let path = dir.join(".filmcraft-video.lock");
+    let invalid = || std::io::Error::other("invalid preview lock file");
+    if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(invalid());
+    }
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+    // The name may be replaced by a link between that check and the open: the handle must be the
+    // regular file at the name now, or the lock would be taken on some other file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (at_name, opened) = (path.symlink_metadata()?, file.metadata()?);
+        if !at_name.is_file() || (at_name.dev(), at_name.ino()) != (opened.dev(), opened.ino()) {
+            return Err(invalid());
+        }
+    }
+    Ok(file)
+}
+
+/// Hold a separate lock so encoders using a cloned output handle can still
+/// write on Windows. Each job creates its own lease before creating its part.
+struct VideoLease {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl VideoLease {
+    fn acquire(part: &Path) -> std::io::Result<Self> {
+        let path = part.with_extension("part.lock");
+        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        if let Err(e) = file.try_lock() {
+            let _ = std::fs::remove_file(&path);
+            return Err(e.into());
+        }
+        Ok(Self { path, _lock: file })
+    }
+}
+
+impl Drop for VideoLease {
+    fn drop(&mut self) {
+        // A panic or failed cleanup can leave the part behind. Keep its
+        // lease as proof that a later scan may reclaim it.
+        if matches!(self.path.with_extension("").try_exists(), Ok(false)) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// A process id may be reused. Skip occupied names without unlinking them. On a file system that won't
+/// lock an open file the part is still created exclusively, but without a lease: no scan can tell it
+/// from a live job's part there, so none reclaims it (a crash can leave it behind), and rendering
+/// previews works as it did before leases.
+fn create_video_part(dir: &Path, name: &str) -> std::io::Result<(PathBuf, Option<VideoLease>, std::fs::File)> {
+    let index = lease_index(dir)?;
+    let leased = index.lock().is_ok();
+    static VIDEO_PART: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..256 {
+        let part = dir.join(format!("{name}.{}-{}.part", std::process::id(), VIDEO_PART.fetch_add(1, Ordering::Relaxed)));
+        let lease = if leased {
+            match VideoLease::acquire(&part) {
+                Ok(lease) => Some(lease),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        } else if part.with_extension("part.lock").symlink_metadata().is_ok() {
+            continue;
+        } else {
+            None
+        };
+        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&part) {
+            Ok(file) => return Ok((part, lease, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no unused preview part name"))
+}
+
+/// Only reclaim a video part with a matching, unlocked job lease. Older
+/// versions did not take leases, so their parts might still be in use.
+fn reclaim_video_part(dir: &Path, name: &str) -> bool {
+    let name = name.strip_suffix(".lock").unwrap_or(name);
+    let Some((video, job)) = name.strip_suffix(".part").and_then(|s| s.rsplit_once('.')) else { return false };
+    let Some((pid, seq)) = job.split_once('-') else { return false };
+    if parse_video_name(video).is_none() || pid.parse::<u32>().is_err() || seq.parse::<u64>().is_err() {
+        return false;
+    }
+    let Ok(index) = lease_index(dir) else { return false };
+    if index.try_lock().is_err() {
+        return false;
+    }
+    let part = dir.join(name);
+    let lease = part.with_extension("part.lock");
+    if !lease.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+        return false;
+    }
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&lease) else { return false };
+    if file.try_lock().is_err() {
+        return false;
+    }
+    match part.symlink_metadata() {
+        Ok(m) if m.is_file() => {
+            if std::fs::remove_file(part).is_err() {
+                return false;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return false,
+    }
+    std::fs::remove_file(lease).is_ok()
+}
+
 fn is_hash(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -684,9 +812,16 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
             }
             *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Rendering segment {} of {nseg}", k + 1);
             let name = part_name(&t.seg.hash, t.off, t.len, t.seg.frames);
-            let part = dir.join(format!("{name}.part"));
+            let (part, _lease, part_file) = match create_video_part(&dir, &name) {
+                Ok((part, lease, file)) => (part, lease, Arc::new(file)),
+                Err(e) => {
+                    outcome = Err(format!("{}: {e}", dir.display()));
+                    break;
+                }
+            };
             let first = t.seg.first_frame.saturating_add(t.off);
             let settings = filmcraft_export::ExportSettings {
+                output_file: Some(part_file),
                 format: filmcraft_export::Format::ProRes,
                 path: part.to_string_lossy().to_string(),
                 range: Some(TimeRange::from_bounds(rate.tick_of(first), rate.tick_of(first.saturating_add(t.len)))),
@@ -707,6 +842,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
                     done_frames += r.frames;
                     let fin = dir.join(&name);
                     if let Err(e) = std::fs::rename(&part, &fin) {
+                        let _ = std::fs::remove_file(&part);
                         outcome = Err(e.to_string());
                         break;
                     }
@@ -792,7 +928,7 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
             let fin = dir.join(audio_name(&g.hash));
             let written = (|| -> std::io::Result<Option<u64>> {
                 use std::io::Write;
-                let mut file = std::io::BufWriter::new(std::fs::File::create(&part)?);
+                let mut file = std::io::BufWriter::new(create_part(&part)?);
                 file.write_all(&header)?;
                 let mut pos = g.first_sample;
                 let mut chunk = Vec::new();
@@ -863,6 +999,18 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
         crate::export_tools::spawn_job(s, id, "filmcraft-render-audio", run)?;
     }
     Ok(json!({"job": id, "segments": nseg, "samples": total}))
+}
+
+/// A new, empty preview part file at `path`, open for writing. A leftover from an earlier run (or whatever else
+/// holds the name, a symbolic link included, which is removed and never followed) is replaced, and the file is
+/// created exclusively, so what is written goes only to the file made here.
+fn create_part(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)
 }
 
 /// The header of a 32-bit float stereo WAV (WAVE_FORMAT_IEEE_FLOAT) of `frames` frames, from
@@ -955,4 +1103,75 @@ pub fn bar_json(s: &Session) -> Result<Value> {
             "hash": g.hash,
         })).collect::<Vec<_>>(),
     }))
+}
+
+#[cfg(all(test, unix))]
+mod part_file_tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_jobs_hold_separate_video_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "0123456789abcdef0123456789abcdef.mov";
+        let (a, _first, _file_a) = create_video_part(dir.path(), name).unwrap();
+        let (b, _second, _file_b) = create_video_part(dir.path(), name).unwrap();
+        assert_ne!(a, b);
+        for path in [a, b] {
+            assert!(!reclaim_video_part(dir.path(), &path.file_name().unwrap().to_string_lossy()));
+            assert!(path.exists());
+        }
+    }
+
+    #[test]
+    fn a_link_at_the_lease_index_name_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, b"").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join(".filmcraft-video.lock")).unwrap();
+        assert!(lease_index(dir.path()).is_err());
+        assert!(create_video_part(dir.path(), "0123456789abcdef0123456789abcdef.mov").is_err());
+    }
+
+    #[test]
+    fn reclaim_only_interrupted_video_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "0123456789abcdef0123456789abcdef-0-10.mov.42-1.part";
+        let part = dir.path().join(name);
+        let active = VideoLease::acquire(&part).unwrap();
+        std::fs::write(&part, b"active").unwrap();
+        assert!(!reclaim_video_part(dir.path(), name));
+        assert!(part.exists());
+        drop(active);
+        let guard = lease_index(dir.path()).unwrap();
+        guard.lock().unwrap();
+        assert!(!reclaim_video_part(dir.path(), name));
+        drop(guard);
+        assert!(reclaim_video_part(dir.path(), name));
+        std::fs::write(part.with_extension("part.lock"), b"").unwrap();
+        assert!(reclaim_video_part(dir.path(), &format!("{name}.lock")));
+        std::fs::write(&part, b"legacy").unwrap();
+        assert!(!reclaim_video_part(dir.path(), name));
+        std::fs::remove_file(&part).unwrap();
+        assert!(!part.exists());
+        assert!(!part.with_extension("part.lock").exists());
+    }
+
+    /// A link planted at the name of a preview part file is replaced, and the file it pointed at is left alone.
+    #[test]
+    fn a_part_file_is_new_and_never_written_through_a_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        let part = dir.path().join("seg.mov.part");
+        std::os::unix::fs::symlink(&victim, &part).unwrap();
+        {
+            use std::io::Write;
+            create_part(&part).unwrap().write_all(b"preview").unwrap();
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(!std::fs::symlink_metadata(&part).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&part).unwrap(), b"preview");
+        // a leftover of an earlier run is replaced by an empty file
+        assert_eq!(create_part(&part).unwrap().metadata().unwrap().len(), 0);
+    }
 }
