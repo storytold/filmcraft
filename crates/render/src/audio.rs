@@ -16,7 +16,7 @@ use filmcraft_frame::AudioBuffer;
 use filmcraft_project::{AudioChannels, Project, Sequence, Track, TrackId, TrackItem};
 use filmcraft_time::{Tick, TimeRange};
 
-use crate::mixer::Override;
+use crate::mixer::{MixContext, Override};
 use crate::{SourceProvider, transitions};
 
 /// Live Clip Mixer lanes ([`crate::mixer::LiveMix`] overrides keyed by the track id): the clip
@@ -33,7 +33,19 @@ pub fn db_to_gain(db: f64) -> f32 {
 /// the full mixer graph ([`crate::mixer`]). A 5.1 Mix is folded to stereo with the ITU-R BS.775
 /// downmix. Export and playback use [`mix_sequence_layout`] for other channel counts.
 pub fn mix_sequence(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> AudioBuffer {
-    to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), Layout::Stereo, Mixdown::FrontRear)
+    mix_sequence_layout(project, seq, start, frames, sources, Layout::Stereo, Mixdown::FrontRear)
+}
+
+/// [`mix_sequence`] that reports a refused mixer graph as [`crate::mixer::MixError`]
+/// instead of returning silence, for callers that write the mix down (export).
+pub fn mix_sequence_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+) -> Result<AudioBuffer, crate::mixer::MixError> {
+    Ok(to_layout(crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None)?, Layout::Stereo, Mixdown::FrontRear))
 }
 
 /// The sequence mix in `layout` (mono, stereo or 5.1): a 5.1 Mix is downmixed with `mixdown`
@@ -48,6 +60,20 @@ pub fn mix_sequence_layout(
     mixdown: Mixdown,
 ) -> AudioBuffer {
     to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), layout, mixdown)
+}
+
+/// [`mix_sequence_layout`] that reports a refused mixer graph as [`crate::mixer::MixError`]
+/// instead of returning silence, for callers that write the mix down (export).
+pub fn mix_sequence_layout_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    layout: Layout,
+    mixdown: Mixdown,
+) -> Result<AudioBuffer, crate::mixer::MixError> {
+    Ok(to_layout(crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None)?, layout, mixdown))
 }
 
 /// Convert a mixed buffer (2 or 6 channels) to `layout`.
@@ -82,7 +108,7 @@ pub fn track_input_live(
     sources: &dyn SourceProvider,
     ovs: &HashMap<(TrackId, String), Override>,
 ) -> AudioBuffer {
-    track_input_at(project, track, Window { start, frames, sr }, sources, ovs, 0)
+    track_input_at(project, track, Window { start, frames, sr }, sources, ovs, MixContext::default())
 }
 
 /// A run of `frames` samples starting at sample `start`, counted at `sr` samples per second.
@@ -100,12 +126,12 @@ pub(crate) fn track_input_at(
     win: Window,
     sources: &dyn SourceProvider,
     ovs: &HashMap<(TrackId, String), Override>,
-    depth: u32,
+    context: MixContext<'_>,
 ) -> AudioBuffer {
     let Window { start, frames, sr } = win;
     let w = crate::mixer::width_of(track.channels);
     let live =
-        ClipLive { vol: ovs.get(&(track.id, CLIP_LANE_VOLUME.to_string())).copied(), pan: ovs.get(&(track.id, CLIP_LANE_PAN.to_string())).copied(), depth };
+        ClipLive { vol: ovs.get(&(track.id, CLIP_LANE_VOLUME.to_string())).copied(), pan: ovs.get(&(track.id, CLIP_LANE_PAN.to_string())).copied(), context };
     let range = TimeRange::from_bounds(Tick::from_units(start, sr as i64), Tick::from_units(start + frames as i64, sr as i64));
     let mut dry = AudioBuffer::silence(sr, w, frames);
     for item in track.items.iter().filter(|i| i.enabled && i.range().overlaps(&range)) {
@@ -192,11 +218,11 @@ fn with_handles(item: &TrackItem, t0: Tick, t1: Tick) -> TrackItem {
 
 /// Held Clip Mixer controls of one track.
 #[derive(Default)]
-struct ClipLive {
+struct ClipLive<'a> {
     vol: Option<Override>,
     pan: Option<Override>,
     /// How many nested sequences deep this track is ([`crate::MAX_NEST_DEPTH`] ends the descent).
-    depth: u32,
+    context: MixContext<'a>,
 }
 
 /// Balance for stereo signals (clip Panner, stereo track pan): centre = unity on both sides, turning
@@ -210,7 +236,7 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
 
 /// `timing` is the clip as stored: keyframed volume and pan are evaluated on its media time, not on
 /// `item`'s, whose `source_in` a transition's handles have shifted.
-fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window, sources: &dyn SourceProvider, out: &mut AudioBuffer, live: &ClipLive) {
+fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window, sources: &dyn SourceProvider, out: &mut AudioBuffer, live: &ClipLive<'_>) {
     let Window { start, frames, sr } = win;
     let item_s0 = item.start.to_units_floor(sr as i64);
     let item_s1 = item.end().to_units_floor(sr as i64);
@@ -224,11 +250,12 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     }
     let w = out.channels.len();
     let n = (a1 - a0) as usize;
+    let window = Window { start: a0, frames: n, sr };
     let buf = if let Some(nested) = project.sequence(item.item) {
         // Past the depth limit a nest is silent, like its picture is empty, so a sequence that
         // contains itself (a damaged project; the editor refuses to make one) cannot recurse
         // without end.
-        if live.depth >= crate::MAX_NEST_DEPTH {
+        if live.context.depth >= crate::MAX_NEST_DEPTH {
             return;
         }
         // A multi-camera clip plays the audio of its source's audio setting: camera 1, all
@@ -240,14 +267,19 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         };
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
-        let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth));
-        effected(item, &read, a0, n, sr, w, None)
+        let read = |m0: i64, len: usize| {
+            if live.context.error().is_some() {
+                return None;
+            }
+            nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.context)
+        };
+        effected(item, timing, &read, window, w, None, live.context)
     } else {
         let Some(src) = sources.source(item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
-        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w, Some(&src))
+        effected(item, timing, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), window, w, Some(&src), live.context)
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
@@ -301,8 +333,8 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
 /// `len` samples of a nested sequence's mix starting at sample `m0` of its own time, counted at
 /// `sr` (the rate of the sequence the nest is in), as `w` channels. The nested sequence is mixed at
 /// its own sample rate and converted when the two differ; time before its start is silent.
-/// `depth` is the nesting depth of the sequence the nest is in.
-fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn SourceProvider, w: usize, depth: u32) -> AudioBuffer {
+/// The context carries the nesting depth and any checked mix refusal.
+fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn SourceProvider, w: usize, context: MixContext<'_>) -> Option<AudioBuffer> {
     let Window { start: m0, frames: len, sr } = win;
     // a damaged project can claim any rate: keep the buffer below sized by a real one
     let own = bounded_sample_rate(nested.settings.sample_rate);
@@ -315,7 +347,18 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
     let lead = first.min(0).unsigned_abs().min(count as u64) as usize;
     let mut mix = AudioBuffer::silence(own, w, count);
     if count > lead {
-        let b = crate::mixer::mix_graph_at(project, nested, first + lead as i64, count - lead, sources, None, depth + 1);
+        let child = MixContext { depth: context.depth + 1, ..context };
+        let b = match crate::mixer::mix_graph_at(project, nested, first + lead as i64, count - lead, sources, None, child) {
+            Ok(b) => b,
+            Err(e) => {
+                if let Some(refusal) = context.refusal {
+                    let _ = refusal.set(e);
+                } else {
+                    log::warn!("{e}");
+                }
+                return None;
+            }
+        };
         let b = to_layout(b, Layout::from_channels(w), Mixdown::FrontRear);
         for (dst, src) in mix.channels.iter_mut().zip(&b.channels) {
             let m = src.len().min(count - lead);
@@ -324,7 +367,7 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
     }
     if own == sr {
         mix.sample_rate = sr;
-        return mix;
+        return Some(mix);
     }
     let mut out = AudioBuffer::silence(sr, w, len);
     for (dst, src) in out.channels.iter_mut().zip(&mix.channels) {
@@ -337,7 +380,7 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
             *d = a + (b - a) * fr;
         }
     }
-    out
+    Some(out)
 }
 
 /// A clip's source sound: `len` samples from sample `m0` of the source's own time, at the
@@ -346,9 +389,18 @@ pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
 /// timeline samples `[a0, a0 + n)`, `w` channels.
-fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, source: Option<&filmcraft_media::SharedSource>) -> Vec<Vec<f32>> {
+fn effected(
+    item: &TrackItem,
+    timing: &TrackItem,
+    src: SourceAudio,
+    window: Window,
+    w: usize,
+    source: Option<&filmcraft_media::SharedSource>,
+    context: MixContext<'_>,
+) -> Vec<Vec<f32>> {
+    let Window { start: a0, frames: n, sr } = window;
     let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);
-    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, a0, n, sr, &read, source) } else { read(a0, n) }
+    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, timing, window, &read, source, context) } else { read(a0, n) }
 }
 
 /// One clip's own signal for timeline samples `[start, start + frames)` (sequence rate): clip gain
@@ -367,7 +419,15 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
-        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2, Some(&src));
+        let buf = effected(
+            item,
+            item,
+            &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(),
+            Window { start: a0, frames: n, sr },
+            2,
+            Some(&src),
+            MixContext::default(),
+        );
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;
@@ -565,6 +625,158 @@ mod tests {
     fn ramp(m: i64, len: usize) -> Option<AudioBuffer> {
         let ch: Vec<f32> = (0..len as i64).map(|k| (m + k) as f32 / 1e6).collect();
         Some(AudioBuffer { sample_rate: 48_000, channels: vec![ch.clone(), ch] })
+    }
+
+    #[test]
+    fn extending_handles_keeps_the_clip_sweep_phase() {
+        use filmcraft_project::ParamValue;
+        let window = Window { start: 84_000, frames: 512, sr: 48_000 };
+        for (id, rate) in [("phaser", "rate"), ("flanger", "rate"), ("chorus_flanger", "speed")] {
+            for animated in [false, true] {
+                let mut clip = item(1.0);
+                clip.start = Tick::from_seconds_f64(1.0);
+                clip.source_in = clip.start;
+                let mut fx = filmcraft_project::find_effect(id).unwrap().instance();
+                let param = fx.param_mut(rate).unwrap();
+                param.value = ParamValue::Float(1.0);
+                if animated {
+                    param.put_keyframe(clip.start, ParamValue::Float(0.5));
+                    param.put_keyframe(clip.end(), ParamValue::Float(2.0));
+                }
+                fx.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+                clip.effects.push(fx);
+                let extended = with_handles(&clip, Tick::from_seconds_f64(0.75), clip.end());
+                let render = |item: &TrackItem| effected(item, &clip, &ramp, window, 2, None, MixContext::default());
+                assert_eq!(render(&clip), render(&extended), "{id}, animated {animated}");
+            }
+        }
+    }
+
+    #[test]
+    fn editing_an_earlier_sweep_key_discards_the_cached_phase() {
+        use filmcraft_project::ParamValue;
+        let mut clip = item(1.0);
+        clip.id.0 = 651901;
+        let mut phaser = filmcraft_project::find_effect("phaser").unwrap().instance();
+        phaser.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+        phaser.param_mut("rate").unwrap().put_keyframe(Tick::ZERO, ParamValue::Float(0.5));
+        clip.effects.push(phaser);
+        let read = |start: i64, len: usize| {
+            let input: Vec<f32> = (0..len).map(|i| ((start + i as i64) as f32 * 0.1).sin() * 0.2).collect();
+            vec![input.clone(), input]
+        };
+        let _ = crate::audio_fx::process(&clip, 0, 16384, 48000, &read);
+        clip.effects[0].param_mut("rate").unwrap().put_keyframe(Tick::ZERO, ParamValue::Float(1.25));
+        let next = crate::audio_fx::process(&clip, 16384, 512, 48000, &read);
+        clip.id.0 += 1;
+        let fresh = crate::audio_fx::process(&clip, 16384, 512, 48000, &read);
+        assert_eq!(next, fresh);
+    }
+
+    #[test]
+    fn a_seek_restores_chorus_audio_paused_while_flanger_plays() {
+        use filmcraft_project::ParamValue;
+        let mut clip = item(1.0);
+        clip.duration = Tick::from_seconds_f64(2.0);
+        let mut effect = filmcraft_project::find_effect("chorus_flanger").unwrap().instance();
+        for (name, value) in [("width", 0.0), ("intensity", 0.0), ("transience", 0.0), ("mix", 100.0)] {
+            effect.param_mut(name).unwrap().value = ParamValue::Float(value);
+        }
+        let mode = effect.param_mut("mode").unwrap();
+        for (at, choice) in [(0, 0), (24576, 1), (73728, 0)] {
+            mode.put_keyframe(Tick::from_units(at, 48000), ParamValue::Choice(choice));
+        }
+        clip.effects.push(effect);
+        let read = |start: i64, len: usize| {
+            assert!(len <= 90000);
+            let mut input = vec![0.0; len];
+            if let Some(sample) = input.get_mut((24575 - start) as usize) {
+                *sample = 1.0;
+            }
+            vec![input.clone(), input]
+        };
+        let full = crate::audio_fx::process(&clip, 0, 74752, 48000, &read);
+        let cold = crate::audio_fx::process(&clip, 73728, 1024, 48000, &read);
+        assert!(cold[0].iter().any(|x| x.abs() > 0.001));
+        assert!(cold[0].iter().zip(&full[0][73728..]).all(|(a, b)| (a - b).abs() < 1e-5));
+    }
+
+    #[test]
+    fn a_seek_restores_the_paused_audio_of_an_upstream_chorus() {
+        use filmcraft_project::ParamValue;
+        let mut clip = item(1.0);
+        clip.id.0 = 651921;
+        clip.duration = Tick::from_seconds_f64(4.0);
+        // two Chorus inserts that pause one after the other, the second one hearing the first
+        for (pause, resume) in [(24576, 73728), (74240, 147456)] {
+            let mut effect = filmcraft_project::find_effect("chorus_flanger").unwrap().instance();
+            for (name, value) in [("width", 0.0), ("intensity", 0.0), ("transience", 0.0), ("mix", 100.0)] {
+                effect.param_mut(name).unwrap().value = ParamValue::Float(value);
+            }
+            let mode = effect.param_mut("mode").unwrap();
+            for (at, choice) in [(0, 0), (pause, 1), (resume, 0)] {
+                mode.put_keyframe(Tick::from_units(at, 48000), ParamValue::Choice(choice));
+            }
+            clip.effects.push(effect);
+        }
+        // the Chorus puts its voice in opposite channels: copy one so the second one hears it
+        clip.effects.insert(1, filmcraft_project::find_effect("fill_left").unwrap().instance());
+        let read = |start: i64, len: usize| {
+            let mut input = vec![0.0; len];
+            if let Some(sample) = input.get_mut((24575 - start) as usize) {
+                *sample = 1.0;
+            }
+            vec![input.clone(), input]
+        };
+        let full = crate::audio_fx::process(&clip, 0, 148480, 48000, &read);
+        let cold = crate::audio_fx::process(&clip, 147456, 1024, 48000, &read);
+        assert!(cold[0].iter().any(|x| x.abs() > 0.001));
+        assert!(cold[0].iter().zip(&full[0][147456..]).all(|(a, b)| (a - b).abs() < 1e-5));
+    }
+
+    #[test]
+    fn retiming_the_clip_discards_the_cached_phase() {
+        use filmcraft_project::ParamValue;
+        let mut clip = item(1.0);
+        clip.id.0 = 651911;
+        let mut phaser = filmcraft_project::find_effect("phaser").unwrap().instance();
+        phaser.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+        let rate = phaser.param_mut("rate").unwrap();
+        rate.put_keyframe(Tick::ZERO, ParamValue::Float(0.5));
+        rate.put_keyframe(Tick::from_seconds_f64(1.0), ParamValue::Float(4.0));
+        clip.effects.push(phaser);
+        let read = |start: i64, len: usize| {
+            let input: Vec<f32> = (0..len).map(|i| ((start + i as i64) as f32 * 0.1).sin() * 0.2).collect();
+            vec![input.clone(), input]
+        };
+        let _ = crate::audio_fx::process(&clip, 0, 16384, 48000, &read);
+        clip.speed = 2.0;
+        let next = crate::audio_fx::process(&clip, 16384, 512, 48000, &read);
+        clip.id.0 += 1;
+        let fresh = crate::audio_fx::process(&clip, 16384, 512, 48000, &read);
+        assert_eq!(next, fresh);
+    }
+
+    #[test]
+    fn classic_automation_keeps_the_handle_clock_in_a_mixed_rack() {
+        use filmcraft_project::ParamValue;
+        let mut clip = item(1000.0);
+        clip.start = Tick::from_seconds_f64(2.0);
+        clip.source_in = Tick::from_seconds_f64(600.0);
+        let mut gain = filmcraft_project::find_effect("amplify").unwrap().instance();
+        let value = gain.param_mut("gain").unwrap();
+        value.put_keyframe(clip.source_in, ParamValue::Float(-24.0));
+        value.put_keyframe(Tick::from_seconds_f64(900.0), ParamValue::Float(0.0));
+        clip.effects.push(gain);
+        let mut phaser = filmcraft_project::find_effect("phaser").unwrap().instance();
+        phaser.param_mut("mix").unwrap().value = ParamValue::Float(0.0);
+        clip.effects.push(phaser);
+        let extended = with_handles(&clip, Tick::from_seconds_f64(1.5), Tick::from_seconds_f64(3.0));
+        let window = Window { start: 96000, frames: 512, sr: 48000 };
+        let render =
+            |timing: &TrackItem| crate::audio_fx::process_for_source(&extended, timing, window, &|_, n| vec![vec![0.1; n]; 2], None, MixContext::default());
+        let output = render(&clip);
+        assert!((output[0][511] - 0.1).abs() < 0.001);
     }
 
     #[test]

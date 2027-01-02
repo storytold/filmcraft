@@ -2,6 +2,10 @@
 //! Delay. All modulated delays read with linear interpolation; feedback loops are bounded
 //! (|g| < 1, or saturating for the Analog Delay).
 
+use super::reference_mod::{
+    Biquad, ChorusSettings, ECHO_VOICES, FlangerSettings, MAX_SECTIONS as REF_SECTIONS, MODEL_CHOICES, PhaserSettings, RefChorus, RefFlanger, RefPhaser,
+    phaser_radius, trash_level,
+};
 use super::util::{AllPass1, DelayLine, Envelope, Lfo, OnePole, coef, uni_sine, uni_tri, wrap_phase};
 use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_to_gain, param_plumbing};
 
@@ -22,6 +26,7 @@ pub struct ChorusFlanger {
     width: Smoothed,
     intensity: Smoothed,
     speed: f32,
+    reference: RefChorus,
 }
 
 impl ChorusFlanger {
@@ -32,6 +37,8 @@ impl ChorusFlanger {
         ParamSpec::new("intensity", "Intensity", 0.0, 100.0, 50.0, Unit::Percent),
         ParamSpec::new("transience", "Transience", 0.0, 100.0, 20.0, Unit::Percent),
         ParamSpec::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
+        ParamSpec::choice("model", "Model", MODEL_CHOICES, 0),
+        ParamSpec::new("warmup", "Warm-up", -36000.0, 36000.0, 0.0, Unit::Seconds),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -49,6 +56,7 @@ impl ChorusFlanger {
             width: Smoothed::with_ms(0.0, sample_rate, SM),
             intensity: Smoothed::with_ms(0.0, sample_rate, SM),
             speed: 1.0,
+            reference: RefChorus::new(sample_rate),
         };
         s.apply_params(true);
         s
@@ -64,6 +72,19 @@ impl ChorusFlanger {
             self.width.snap();
             self.intensity.snap();
         }
+        let r = self.ref_settings();
+        self.reference.set(&r, snap);
+    }
+
+    fn ref_settings(&self) -> ChorusSettings {
+        ChorusSettings {
+            speed: self.pv.v("speed"),
+            width: self.pv.v("width") / 100.0,
+            intensity: self.pv.v("intensity") / 100.0,
+            transience: self.pv.v("transience") / 100.0,
+            mix: self.pv.v("mix") / 100.0,
+            warmup: self.pv.v("warmup"),
+        }
     }
 }
 
@@ -78,11 +99,17 @@ impl AudioEffect for ChorusFlanger {
         self.mix.snap();
         self.width.snap();
         self.intensity.snap();
+        self.reference.reset();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
         let nch = channels.len().min(self.lines.len());
         let flanger = self.pv.idx("mode") == 1;
+        if self.pv.idx("model") == 1 && !flanger {
+            let r = self.ref_settings();
+            self.reference.process(&mut channels[..nch], n, &r, self.sr);
+            return;
+        }
         let trans = self.pv.v("transience") / 100.0;
         let ms = self.sr * 0.001;
         let (fa, fr, sa, sr_) = (coef(0.5, self.sr), coef(20.0, self.sr), coef(30.0, self.sr), coef(200.0, self.sr));
@@ -225,6 +252,72 @@ impl AudioEffect for Flanger {
     }
 }
 
+// ------------------------------------------------------------------- flanger, reference model
+
+/// The Flanger fitted to the reference's processing (#6411). A separate effect rather than a mode
+/// of [`Flanger`]: its constant latency makes room for the early tap, and the latency of an effect
+/// does not depend on its parameters.
+pub struct ReferenceFlanger {
+    pv: ParamValues,
+    sr: f32,
+    engine: RefFlanger,
+}
+
+impl ReferenceFlanger {
+    pub const PARAMS: &'static [ParamSpec] = &[
+        ParamSpec::log("initial_delay", "Initial Delay", 0.1, 20.0, 1.0, Unit::Milliseconds),
+        ParamSpec::log("final_delay", "Final Delay", 0.1, 20.0, 5.0, Unit::Milliseconds),
+        ParamSpec::new("stereo_phasing", "Stereo Phasing", 0.0, 180.0, 90.0, Unit::None),
+        ParamSpec::new("feedback", "Feedback", -100.0, 100.0, 50.0, Unit::Percent),
+        ParamSpec::log("rate", "Modulation Rate", 0.01, 10.0, 0.5, Unit::Hertz),
+        ParamSpec::toggle("inverted", "Inverted", false),
+        ParamSpec::toggle("special", "Special Effects", false),
+        ParamSpec::toggle("sinusoidal", "Sinusoidal", true),
+        ParamSpec::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
+        ParamSpec::new("warmup", "Warm-up", -36000.0, 36000.0, 0.0, Unit::Seconds),
+    ];
+
+    pub fn new(sample_rate: f32, channels: usize) -> Self {
+        let mut s = ReferenceFlanger { pv: ParamValues::new(Self::PARAMS), sr: sample_rate, engine: RefFlanger::new(channels, sample_rate) };
+        s.apply_params(true);
+        s
+    }
+
+    fn apply_params(&mut self, snap: bool) {
+        let r = self.settings();
+        self.engine.set(&r, snap);
+    }
+
+    fn settings(&self) -> FlangerSettings {
+        FlangerSettings {
+            initial_ms: self.pv.v("initial_delay"),
+            final_ms: self.pv.v("final_delay"),
+            phasing_deg: self.pv.v("stereo_phasing"),
+            feedback: self.pv.v("feedback") / 100.0,
+            rate: self.pv.v("rate"),
+            inverted: self.pv.on("inverted"),
+            special: self.pv.on("special"),
+            linear_sweep: self.pv.on("sinusoidal"),
+            mix: self.pv.v("mix") / 100.0,
+            warmup: self.pv.v("warmup"),
+        }
+    }
+}
+
+impl AudioEffect for ReferenceFlanger {
+    param_plumbing!("flanger_reference");
+    fn reset(&mut self) {
+        self.engine.reset();
+    }
+    fn latency(&self) -> usize {
+        self.engine.latency()
+    }
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        let r = self.settings();
+        self.engine.process(channels, &r, self.sr);
+    }
+}
+
 // -------------------------------------------------------------------------------------- phaser
 
 const MAX_STAGES: usize = 12;
@@ -242,6 +335,7 @@ pub struct Phaser {
     mix: Smoothed,
     fb: Smoothed,
     out: Smoothed,
+    reference: RefPhaser,
 }
 
 impl Phaser {
@@ -255,6 +349,8 @@ impl Phaser {
         ParamSpec::new("feedback", "Feedback", -100.0, 100.0, 0.0, Unit::Percent),
         ParamSpec::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
         ParamSpec::new("output", "Output Gain", -24.0, 24.0, 0.0, Unit::Decibels),
+        ParamSpec::choice("model", "Model", MODEL_CHOICES, 0),
+        ParamSpec::new("warmup", "Warm-up", -36000.0, 36000.0, 0.0, Unit::Seconds),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -272,6 +368,7 @@ impl Phaser {
             mix: sm(0.0),
             fb: sm(0.0),
             out: sm(1.0),
+            reference: RefPhaser::new(ch, sample_rate),
         };
         s.apply_params(true);
         s
@@ -287,6 +384,23 @@ impl Phaser {
                 s.snap();
             }
         }
+        let r = self.ref_settings();
+        self.reference.set(&r, snap);
+    }
+
+    fn ref_settings(&self) -> PhaserSettings {
+        PhaserSettings {
+            stages: (self.pv.v("stages").round() as usize).clamp(1, REF_SECTIONS),
+            radius: phaser_radius(self.pv.v("intensity") / 100.0, self.sr),
+            upper: self.pv.v("upper_freq"),
+            depth: self.pv.v("depth") / 100.0,
+            rate: self.pv.v("rate"),
+            diff: self.pv.v("phase_diff") as f64 / 360.0,
+            warmup: self.pv.v("warmup"),
+            feedback: (self.pv.v("feedback") / 100.0).clamp(-0.95, 0.95),
+            mix: self.pv.v("mix") / 100.0,
+            gain: db_to_gain(self.pv.v("output")),
+        }
     }
 }
 
@@ -300,8 +414,14 @@ impl AudioEffect for Phaser {
         for s in [&mut self.intensity, &mut self.mix, &mut self.fb, &mut self.out] {
             s.snap();
         }
+        self.reference.reset();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
+        if self.pv.idx("model") == 1 {
+            let r = self.ref_settings();
+            self.reference.process(channels, &r, self.sr);
+            return;
+        }
         let n = block_len(channels);
         let nch = channels.len().min(self.ap.len());
         let stages = ((self.pv.v("stages").round() as usize / 2) * 2).clamp(2, MAX_STAGES);
@@ -347,6 +467,7 @@ pub struct AnalogDelay {
     sr: f32,
     lines: Vec<DelayLine>,
     lp: Vec<OnePole>,
+    echo: Vec<Biquad>,
     time: Smoothed,
     dry: Smoothed,
     wet: Smoothed,
@@ -365,6 +486,7 @@ impl AnalogDelay {
         ParamSpec::new("feedback", "Feedback", 0.0, 200.0, 40.0, Unit::Percent),
         ParamSpec::new("trash", "Trash", 0.0, 200.0, 0.0, Unit::Percent),
         ParamSpec::new("spread", "Spread", 0.0, 200.0, 0.0, Unit::Percent),
+        ParamSpec::choice("model", "Model", MODEL_CHOICES, 0),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -376,6 +498,7 @@ impl AnalogDelay {
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch],
             lp: vec![OnePole::default(); ch],
+            echo: vec![Biquad::default(); ch],
             time: Smoothed::with_ms(1.0, sample_rate, 100.0),
             dry: sm(1.0),
             wet: sm(0.0),
@@ -407,6 +530,7 @@ impl AudioEffect for AnalogDelay {
     fn reset(&mut self) {
         self.lines.iter_mut().for_each(DelayLine::reset);
         self.lp.iter_mut().for_each(OnePole::reset);
+        self.echo.iter_mut().for_each(Biquad::reset);
         for s in [&mut self.time, &mut self.dry, &mut self.wet, &mut self.fb, &mut self.drive, &mut self.spread] {
             s.snap();
         }
@@ -415,6 +539,10 @@ impl AudioEffect for AnalogDelay {
         let n = block_len(channels);
         let nch = channels.len().min(self.lines.len());
         let mode = self.pv.idx("mode");
+        if self.pv.idx("model") == 1 {
+            self.process_reference(channels, n, nch, mode);
+            return;
+        }
         let cutoff = [6500.0, 5000.0, 3200.0][mode.min(2)];
         let a = OnePole::alpha(cutoff, self.sr);
         for i in 0..n {
@@ -437,6 +565,33 @@ impl AudioEffect for AnalogDelay {
                 } / drive;
                 line.push(x + fb * sat);
                 channels[ch][i] = dry * x + wet * y;
+            }
+        }
+    }
+}
+
+impl AnalogDelay {
+    /// The reference model: the echo (not only the repeats) goes through the mode's filter and
+    /// level, Trash scales the echo, and Spread balances mid against side at the echo input.
+    fn process_reference(&mut self, channels: &mut [&mut [f32]], n: usize, nch: usize, mode: usize) {
+        let voice = &ECHO_VOICES[mode.min(ECHO_VOICES.len() - 1)];
+        let k = Biquad::lowpass(voice.cutoff, voice.q, self.sr);
+        for i in 0..n {
+            let (t, dry, wet, fb, drive, spread) = (self.time.tick(), self.dry.tick(), self.wet.tick(), self.fb.tick(), self.drive.tick(), self.spread.tick());
+            let level = voice.level * trash_level((drive - 1.0) * 0.25);
+            let (mid, side) = if nch >= 2 { (0.5 * (channels[0][i] + channels[1][i]), 0.5 * (channels[0][i] - channels[1][i])) } else { (0.0, 0.0) };
+            for ch in 0..nch {
+                let x = channels[ch][i];
+                let input = match ch {
+                    _ if nch < 2 => x,
+                    0 => mid + spread * side,
+                    1 => mid - spread * side,
+                    _ => x,
+                };
+                let line = &mut self.lines[ch];
+                let echo = self.echo[ch].tick(&k, line.read(t + voice.offset * self.sr / 48000.0 - 1.0) as f64) as f32 * level;
+                line.push(input + fb * echo.tanh());
+                channels[ch][i] = dry * x + wet * echo;
             }
         }
     }

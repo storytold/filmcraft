@@ -690,3 +690,15 @@ fn gain_db(x: f32) -> f32 {
 fn db_to_gain(x: f32) -> f32 {
     crate::db_to_gain(x)
 }
+
+#[test]
+fn reference_chorus_respects_the_configured_width_and_shortest_block() {
+    let mut chorus = fx("chorus_flanger", &[("model", 1.0)]);
+    let mut left = [0.5; 32];
+    let mut right = left;
+    let mut extra = [0.25; 11];
+    chorus.process(&mut [&mut left, &mut right, &mut extra]);
+    assert_ne!(left[0], 0.5);
+    assert_eq!(&left[11..], &[0.5; 21]);
+    assert_eq!(extra, [0.25; 11]);
+}

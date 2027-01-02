@@ -127,3 +127,48 @@ fn audio_effect_on_video_clip_applies_to_linked_audio() {
     assert_eq!(a.effects.last().unwrap().effect, "parametric_eq");
     assert!(v.effects.iter().all(|e| e.effect != "parametric_eq"), "EQ stays off the picture clip");
 }
+
+/// #6411, #6342: the hidden `reference_model` flag is not a parameter. A new Chorus/Flanger,
+/// Flanger, Phaser or Analog Delay carries it, `effects.setParam`, `mixer.setInsert` and the mixer
+/// lanes refuse it, Reset leaves it, and an instance saved without it sounds as it did.
+#[test]
+fn the_reference_model_flag_is_not_a_parameter_and_saved_instances_keep_their_sound() {
+    let mut s = demo();
+    let clip = a1_clip(&s);
+    s.execute("mixer.setStrip", json!({"strip": "A1", "solo": true})).unwrap();
+    let flag = |s: &Session, idx: usize| {
+        s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.get("reference_model").map(|p| p.value.clone())
+    };
+    for id in ["chorus_flanger", "flanger", "phaser", "analog_delay"] {
+        let r = s.execute("effects.apply", json!({"clips": [clip], "effect": id})).unwrap();
+        let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+        assert_eq!(flag(&s, idx), Some(ParamValue::Bool(true)), "{id}");
+        assert!(s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "reference_model", "value": false})).is_err(), "{id}");
+        // Float(1.0) would read as no flag at all: the clip mixer must not write it either
+        assert!(s.execute("clipMixer.set", json!({"clip": clip, "effect": id, "param": "reference_model", "value": 0.0})).is_err(), "{id}");
+        assert_eq!(flag(&s, idx), Some(ParamValue::Bool(true)), "{id}: clipMixer.set left the flag");
+        s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+        assert_eq!(flag(&s, idx), Some(ParamValue::Bool(true)), "{id}: Reset keeps the flag");
+        let new = render(&s, 24000);
+        s.edit_sequence("Old instance", |q, _, _| {
+            let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+            it.effects[idx].params.remove("reference_model");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(flag(&s, idx), None);
+        let old = render(&s, 24000);
+        assert!(new.channels != old.channels, "{id}: a new instance and a saved one sound alike");
+        s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+        assert_eq!(flag(&s, idx), None, "{id}: Reset gave a saved instance the new model");
+        s.execute("effects.remove", json!({"clip": clip, "index": idx})).unwrap();
+    }
+    // the mixer: an insert carries the flag, but offers no way to change it
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "phaser"})).unwrap();
+    let on_strip = |s: &Session| s.active_sequence().unwrap().audio_tracks[0].effects[0].params.get("reference_model").map(|p| p.value.clone());
+    assert_eq!(on_strip(&s), Some(ParamValue::Bool(true)));
+    assert!(s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"reference_model": false}})).is_err());
+    assert!(s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.reference_model", "value": 0.0})).is_err());
+    s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.rate", "value": 1.0})).unwrap();
+    assert_eq!(on_strip(&s), Some(ParamValue::Bool(true)));
+}

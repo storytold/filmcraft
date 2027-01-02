@@ -1592,6 +1592,37 @@ impl MediaSource for CrestSource {
 }
 
 #[test]
+fn audio_export_reports_a_refused_nested_mixer_even_on_retry() {
+    use filmcraft_project::{Track, TrackId};
+    let (mut project, inner, sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
+    let p = Arc::make_mut(&mut project);
+    // 234 FFT filters at 2048 samples plus a reference Flanger's 21 ms
+    // cross the 10 s graph limit at 48 kHz, but only inside the nest.
+    let fft = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+    let chain: Vec<_> = (0..47).map(|_| TrackId(p.alloc_id())).collect();
+    for (i, &id) in chain.iter().enumerate() {
+        let mut sub = Track::new(id, TrackKind::Audio, format!("S{i}"));
+        sub.effects = vec![fft.clone(); filmcraft_project::mixer::MAX_INSERTS];
+        if i == 0 {
+            sub.effects[0] = filmcraft_project::find_effect("flanger").unwrap().instance();
+        }
+        sub.mixer.output = chain.get(i + 1).copied();
+        p.sequence_mut(inner).unwrap().submix_tracks.push(sub);
+    }
+    p.sequence_mut(inner).unwrap().audio_tracks[0].mixer.output = Some(chain[0]);
+    let range = TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND));
+    let outer = p.new_sequence("outer", SequenceSettings::default(), 0, 1, None);
+    let nest = p.make_track_item(inner, TrackKind::Audio, Tick::ZERO, range, FrameRate::FPS_24).unwrap();
+    p.sequence_mut(outer).unwrap().audio_tracks[0].items.push(nest);
+    let mut audio = audio_out::AudioOut::new(project, outer, &ExportSettings::default(), range).unwrap();
+    for _ in 0..2 {
+        let error = audio.pull(1024, &sources).unwrap_err();
+        assert!(matches!(error, ExportError::Unsupported(message) if message.contains("mixer graph refused")));
+        assert_eq!(audio.out, 0, "no silent block was delivered");
+    }
+}
+
+#[test]
 fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() {
     use std::cell::Cell;
     let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
@@ -1613,7 +1644,7 @@ fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() 
             })
             .unwrap();
         let report = audio.loudness.unwrap();
-        let result = audio.rest(&sources).unwrap();
+        let result = audio.rest(&sources).unwrap().unwrap();
         let (integrated, peak) = lufs(&result, 48_000);
         eprintln!("target {target}: output {integrated:.3} LUFS, {peak:.3} dBTP, gain {:.3}, chunks {}", report.gain_db, chunks.get());
         assert!(chunks.get() <= 5, "one raw pass plus at most four limited trials");
@@ -1713,12 +1744,12 @@ fn export_audio(
     audio.measure(settings, sources, &|| false).unwrap();
     between();
     let Some(chunk) = chunk else {
-        return audio.rest(sources).unwrap();
+        return audio.rest(sources).unwrap().unwrap();
     };
     let mut out: Vec<Vec<f32>> = Vec::new();
     while audio.remaining() > 0 {
         let until = audio.out + chunk as i64;
-        if let Some(buf) = audio.pull(until, sources) {
+        if let Some(buf) = audio.pull(until, sources).unwrap() {
             out.resize(buf.len(), Vec::new());
             for (o, b) in out.iter_mut().zip(buf) {
                 o.extend(b);
@@ -1741,7 +1772,7 @@ fn loudness_normalization_mixes_the_range_once() {
     let mut plain = audio_out::AudioOut::new(p.clone(), *seq, &ExportSettings::default(), store_range()).unwrap();
     while plain.remaining() > 0 {
         let until = plain.out + plain.sr as i64;
-        plain.pull(until, sources);
+        plain.pull(until, sources).unwrap();
     }
     let one_pass = reads.swap(0, Ordering::Relaxed);
     assert!(one_pass > 0);
@@ -1832,7 +1863,7 @@ fn loudness_mix_store_file_is_removed_after_delivery_and_after_cancel() {
     audio.set_store_dir(dir.0.clone());
     audio.measure(&settings, sources, &|| false).unwrap();
     assert_eq!(files_of(&dir.0).len(), 1);
-    audio.rest(sources).unwrap();
+    audio.rest(sources).unwrap().unwrap();
     assert!(files_of(&dir.0).is_empty(), "{:?}", files_of(&dir.0));
 
     // cancelled in the first pass, after a chunk was written
