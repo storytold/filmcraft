@@ -21,6 +21,7 @@ use crate::state::Tool;
 
 mod clips;
 mod drops;
+pub(crate) use drops::numbered;
 mod edits;
 mod empty;
 pub(super) mod lines;

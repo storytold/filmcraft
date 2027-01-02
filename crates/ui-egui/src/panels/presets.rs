@@ -34,10 +34,22 @@ impl PresetNode {
     }
 }
 
-fn preset_tree(presets: &[EffectPreset], filter: &str) -> PresetNode {
+/// A preset's name inside its folder: the last part of its `Folder ▸ Name` path.
+fn leaf_name(name: &str) -> &str {
+    name.rsplit(" ▸ ").next().map(str::trim).filter(|leaf| !leaf.is_empty()).unwrap_or(name)
+}
+
+/// Whether the Effects panel's search shows `p` for `filter`: its whole name or, for a built-in, the
+/// label its row shows (with the English beside it when `show_english` is set).
+pub(super) fn matches_preset(p: &EffectPreset, filter: &str, show_english: bool) -> bool {
+    crate::i18n::matches_query(&p.name, filter)
+        || p.builtin && crate::i18n::matches_query(&super::effects::effect_display_label(leaf_name(&p.name), true, false, show_english), filter)
+}
+
+fn preset_tree(presets: &[EffectPreset], filter: &str, show_english: bool) -> PresetNode {
     let mut root = PresetNode::default();
     for (i, p) in presets.iter().enumerate() {
-        if !crate::i18n::matches_query(&p.name, filter) {
+        if !matches_preset(p, filter, show_english) {
             continue;
         }
         let parts: Vec<&str> = p.name.split(" ▸ ").map(str::trim).filter(|s| !s.is_empty()).collect();
@@ -68,7 +80,7 @@ pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effect
         for &index in &node.presets {
             if let Some(preset) = presets.get(index) {
                 // inside its folder a preset shows the last part of its `Folder ▸ Name` path; the tooltip keeps it whole
-                let shown = preset.name.rsplit(" ▸ ").next().map(str::trim).filter(|leaf| !leaf.is_empty()).unwrap_or(&preset.name);
+                let shown = leaf_name(&preset.name);
                 let mut row = Row::leaf(RowKind::Preset(preset.name.clone()), shown.to_owned(), depth);
                 row.tip = Some(if preset.description.is_empty() { preset.name.clone() } else { preset.description.clone() });
                 row.accent = !preset.builtin;
@@ -78,7 +90,7 @@ pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effect
         }
     }
     let presets = app.session.presets.all();
-    let tree = preset_tree(&presets, filter);
+    let tree = preset_tree(&presets, filter, app.session.prefs.general.show_english_labels);
     let mut rows = Vec::new();
     if filter.is_empty() {
         rows.push(Row::leaf(RowKind::Action("presets.import".into()), tl!("Import Presets…").into(), 1));

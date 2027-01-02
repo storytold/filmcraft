@@ -139,6 +139,347 @@ fn insert_ripples_sync_locked_tracks() {
     assert_eq!(fx.spans(v2), vec![(60, 10)], "not sync-locked: untouched");
 }
 
+fn split_before_dissolve(hold: Option<Tick>) -> (Fx, TrackId, ClipId, ClipId, Transition) {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    fx.seq.find_item_mut(a).unwrap().1.frame_hold = hold;
+    let mut next = fx.next + 1;
+    let split = razor_items(&mut fx.seq, &[a], f(54), &mut Fx::ctx(&mut next));
+    let transition = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(56),
+        duration: f(8),
+        from: Some(split[0]),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.next = next;
+    (fx, track, a, split[0], transition)
+}
+
+#[test]
+fn dissolve_stops_where_a_graphic_uses_clip_relative_time() {
+    let (mut fx, track, _, _, transition) = split_before_dissolve(None);
+    let t = fx.seq.track_mut(track).unwrap();
+    let span = |track: &Track| transitions::bounds(track, &transition).unwrap().0;
+    let mut meta = filmcraft_project::GraphicMeta::default();
+    t.items[0].graphic = Some(Box::new(meta.clone()));
+    assert_eq!(span(t), f(0));
+    meta.roll.mode = filmcraft_project::RollMode::Roll;
+    t.items[0].graphic = Some(Box::new(meta.clone()));
+    assert_eq!(span(t), f(54), "the endpoint cannot replace a rolling graphic");
+    t.items[1].graphic = Some(Box::new(meta));
+    assert_eq!(span(t), f(54), "even identical rolls restart at the split");
+    t.items[0].graphic = None;
+    t.items[1].graphic = Some(Box::new(filmcraft_project::GraphicMeta { intro: f(3), design_duration: f(60), ..Default::default() }));
+    assert_eq!(span(t), f(54), "a protected intro uses the endpoint's own start");
+}
+
+#[test]
+fn dissolve_bounds_respect_effect_time_on_a_slipped_hold() {
+    let (mut fx, track, a, right, transition) = split_before_dissolve(Some(f(20)));
+    let mut next = fx.next;
+    let span = |seq: &Sequence| transitions::bounds(seq.track(track).unwrap(), &transition).unwrap().0;
+    assert_eq!(span(&fx.seq), f(0));
+    assert_eq!(slip(&mut fx.seq, a, f(12), &mut Fx::ctx(&mut next)).unwrap(), f(12));
+    assert_eq!(span(&fx.seq), f(54), "the picture matches but filters animate at different times");
+    for id in [a, right] {
+        fx.seq.find_item_mut(id).unwrap().1.hold_filters = true;
+    }
+    assert_eq!(span(&fx.seq), f(0), "holding the filters makes the effect times agree again");
+}
+
+#[test]
+fn razor_preserves_the_crossfade_on_either_side_of_the_cut() {
+    for cut in [9, 11] {
+        let mut fx = Fx::new();
+        let track = fx.a(0);
+        let a = fx.put(track, 0, 10, 5);
+        let b = fx.put(track, 10, 10, 5);
+        let c = fx.put(track, 20, 10, 5);
+        let mut expected = Transition {
+            id: TransitionId(1),
+            effect: filmcraft_project::find_effect("constant_power").unwrap().instance(),
+            start: f(8),
+            duration: f(4),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse: false,
+        };
+        fx.seq.track_mut(track).unwrap().transitions.push(expected.clone());
+        // Fx stores the last used id, while EditCtx takes the first free one.
+        let mut next = fx.next + 1;
+        let ids = razor_items(&mut fx.seq, &[a, b], f(cut), &mut Fx::ctx(&mut next));
+        assert_eq!(ids.len(), 1);
+        if cut < 10 {
+            expected.from = Some(ids[0]);
+        }
+        let t = fx.seq.track_mut(track).unwrap();
+        remove_orphan_transitions(t);
+        assert_eq!(t.transitions.as_slice(), std::slice::from_ref(&expected));
+        // A ripple trim at a later edit point must not push this crossfade off-centre.
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Ripple, -f(2), &mut Fx::ctx(&mut next)).unwrap();
+        let t = fx.seq.track_mut(track).unwrap();
+        assert_eq!(t.transitions, [expected]);
+        assert_eq!(transitions::bounds(t, &t.transitions[0]), Some((f(0), f(10), f(20))));
+        let partner = if cut < 10 { 0 } else { 2 };
+        let mut sound = filmcraft_project::EssentialSound::new(filmcraft_project::AudioType::Ambience);
+        sound.mute = true;
+        t.items[partner].essential = Some(sound.clone());
+        let (lo, _, hi) = transitions::bounds(t, &t.transitions[0]).unwrap();
+        assert_eq!(if cut < 10 { lo } else { hi }, f(cut), "cannot play an unmuted handle over a muted piece");
+        sound.mute = false;
+        t.items[partner].essential = Some(sound);
+        assert_eq!(transitions::bounds(t, &t.transitions[0]), Some((f(0), f(10), f(20))));
+        // A different shot beside the split cannot supply the old handles.
+        t.items[partner].item = ItemId(99);
+        let (lo, _, hi) = transitions::bounds(t, &t.transitions[0]).unwrap();
+        assert_eq!(if cut < 10 { lo } else { hi }, f(cut));
+    }
+}
+
+/// `a` 0..60 and `b` 60..120 with a dissolve over 48..72, cut at frame 54. Returns the track, `a`
+/// (now the left piece), the right piece and `b`.
+fn dissolve_razored_at_54(mut fx: Fx, prepare: impl FnOnce(&mut TrackItem)) -> (Fx, TrackId, ClipId, ClipId, ClipId) {
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    prepare(fx.seq.find_item_mut(a).unwrap().1);
+    let dissolve = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(48),
+        duration: f(24),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+    let mut next = fx.next + 1;
+    let split = razor_items(&mut fx.seq, &[a], f(54), &mut Fx::ctx(&mut next));
+    fx.next = next;
+    (fx, track, a, split[0], b)
+}
+
+/// The dissolve is on the cut of `right` and `b`, inside the two pieces.
+fn assert_dissolve_on_cut(fx: &Fx, track: TrackId, right: ClipId, b: ClipId) {
+    let t = fx.seq.track(track).unwrap();
+    let [tr] = t.transitions.as_slice() else { panic!("the dissolve went: {:?}", t.transitions) };
+    assert_eq!((tr.from, tr.to), (Some(right), Some(b)));
+    let (r, b) = (t.item(right).unwrap(), t.item(b).unwrap());
+    assert_eq!(r.end(), b.start);
+    assert!(r.start <= tr.start && tr.end() <= b.end(), "the dissolve leaves its clips: {:?}..{:?}", tr.start, tr.end());
+    assert!(tr.start <= b.start && b.start <= tr.end(), "the dissolve left its cut");
+}
+
+#[test]
+fn a_razored_dissolve_follows_its_cut_when_the_left_piece_is_ripple_deleted() {
+    let (mut fx, track, left, right, b) = dissolve_razored_at_54(Fx::new(), |_| {});
+    ripple_delete_items(&mut fx.seq, &[left]).unwrap();
+    remove_orphan_transitions(fx.seq.track_mut(track).unwrap());
+    assert_eq!(fx.spans(track), vec![(0, 6), (6, 60)]);
+    assert_dissolve_on_cut(&fx, track, right, b);
+}
+
+#[test]
+fn a_razored_dissolve_stays_in_its_clips_when_the_left_piece_is_deleted() {
+    let (mut fx, track, left, right, b) = dissolve_razored_at_54(Fx::new(), |_| {});
+    delete_items(&mut fx.seq, &[left]);
+    remove_orphan_transitions(fx.seq.track_mut(track).unwrap());
+    assert_dissolve_on_cut(&fx, track, right, b);
+}
+
+#[test]
+fn a_razored_dissolve_stays_in_its_clips_when_the_left_piece_is_trimmed() {
+    let (mut fx, track, left, right, b) = dissolve_razored_at_54(Fx::new(), |_| {});
+    let mut next = fx.next;
+    trim(&mut fx.seq, left, Edge::Out, TrimMode::Regular, -f(4), &mut Fx::ctx(&mut next)).unwrap();
+    assert_dissolve_on_cut(&fx, track, right, b);
+}
+
+#[test]
+fn a_razor_hands_a_dissolve_to_the_right_piece_only_where_it_can_stand_in() {
+    let (fx, track, left, _, _) = dissolve_razored_at_54(Fx::new(), |_| {});
+    assert_ne!(fx.seq.track(track).unwrap().transitions[0].from, Some(left), "a plain razor hands it over");
+    let mut effect = filmcraft_project::find_effect("opacity").unwrap().instance();
+    effect.effect = "remix".into();
+    let (mut fx, track, left, _, _) = dissolve_razored_at_54(Fx::new(), |a| a.effects.push(effect));
+    let t = fx.seq.track_mut(track).unwrap();
+    assert_eq!(t.transitions[0].from, Some(left), "a remixed clip's right piece cannot play what the left one did");
+    remove_orphan_transitions(t);
+    assert!(t.transitions.is_empty());
+    let strobe = filmcraft_project::find_effect("strobe").unwrap().instance();
+    let (fx, track, left, _, _) = dissolve_razored_at_54(Fx::new(), |a| a.effects.push(strobe));
+    assert_eq!(fx.seq.track(track).unwrap().transitions[0].from, Some(left), "the right piece starts the strobe over");
+}
+
+#[test]
+fn a_razor_through_the_incoming_clip_does_not_move_its_dissolve() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    fx.seq.find_item_mut(b).unwrap().1.effects.push(filmcraft_project::find_effect("strobe").unwrap().instance());
+    let dissolve = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(48),
+        duration: f(24),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.seq.track_mut(track).unwrap().transitions.push(dissolve.clone());
+    let mut next = fx.next + 1;
+    razor_items(&mut fx.seq, &[b], f(66), &mut Fx::ctx(&mut next));
+    let t = fx.seq.track_mut(track).unwrap();
+    remove_orphan_transitions(t);
+    assert_eq!(t.transitions.as_slice(), std::slice::from_ref(&dissolve), "the left piece still plays past its end");
+    let (_, _, hi) = transitions::bounds(t, &dissolve).unwrap();
+    assert_eq!(hi, f(66), "resizing cannot reach over a piece that starts the strobe over");
+}
+
+#[test]
+fn split_items_drops_a_dissolve_that_starts_before_the_cut() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    let dissolve = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(48),
+        duration: f(24),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+    let mut next = fx.next + 1;
+    split_items(&mut fx.seq, &[a], f(54), &mut Fx::ctx(&mut next));
+    let t = fx.seq.track_mut(track).unwrap();
+    assert_eq!(t.transitions[0].from, Some(a), "the left piece keeps the outgoing side");
+    remove_orphan_transitions(t);
+    assert!(t.transitions.is_empty(), "a change to the right piece must not reach back into the dissolve");
+}
+
+#[test]
+fn a_change_of_look_does_not_move_a_razored_dissolve() {
+    // a 0..60 and b 60..120 with a dissolve over 48..72: razor a clip, then change one of its pieces
+    for (cut, changed) in [(54, 0), (54, 1), (66, 1), (66, 2)] {
+        let mut fx = Fx::new();
+        let track = fx.v(0);
+        let a = fx.put(track, 0, 60, 0);
+        let b = fx.put(track, 60, 60, 0);
+        let c = fx.put(track, 120, 60, 0);
+        let dissolve = Transition {
+            id: TransitionId(1),
+            effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+            start: f(48),
+            duration: f(24),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse: false,
+        };
+        fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+        let mut next = fx.next + 1;
+        razor_items(&mut fx.seq, &[if cut < 60 { a } else { b }], f(cut), &mut Fx::ctx(&mut next));
+        let t = fx.seq.track_mut(track).unwrap();
+        let piece = &mut t.items[changed];
+        piece.effects.push(filmcraft_project::find_effect("opacity").unwrap().instance());
+        piece.gain_db = -6.0;
+        piece.enabled = false;
+        piece.frame_hold = Some(piece.source_in);
+        remove_orphan_transitions(t);
+        let span = |t: &Track| t.transitions.iter().map(|x| (x.start, x.duration)).collect::<Vec<_>>();
+        assert_eq!(span(t), [(f(48), f(24))], "razor at {cut}, piece {changed}");
+        // trims elsewhere on the track fit every transition again
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Ripple, -f(2), &mut Fx::ctx(&mut next)).unwrap();
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Regular, -f(2), &mut Fx::ctx(&mut next)).unwrap();
+        assert_eq!(span(fx.seq.track(track).unwrap()), [(f(48), f(24))], "after trims: razor at {cut}, piece {changed}");
+    }
+}
+
+#[test]
+fn retiming_or_replacing_what_follows_a_razored_incoming_clip_does_not_move_its_dissolve() {
+    // a 0..60 and b 60..120 with a dissolve over 48..72; b razored at 66, then its right piece edited
+    for edit in ["speed", "overwrite", "flatten", "insert", "ripple delete"] {
+        let mut fx = Fx::new();
+        let track = fx.v(0);
+        let a = fx.put(track, 0, 60, 0);
+        let b = fx.put(track, 60, 60, 0);
+        let c = fx.put(track, 120, 60, 0);
+        let dissolve = Transition {
+            id: TransitionId(1),
+            effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+            start: f(48),
+            duration: f(24),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse: false,
+        };
+        fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+        let mut next = fx.next + 1;
+        let right = razor_items(&mut fx.seq, &[b], f(66), &mut Fx::ctx(&mut next))[0];
+        fx.next = next;
+        let mut shot = fx.item(66, if edit == "flatten" { 54 } else { 24 }, 0);
+        shot.item = ItemId(99);
+        let mut next = fx.next + 1;
+        let mut ctx = Fx::ctx(&mut next);
+        match edit {
+            "speed" => set_speed(&mut fx.seq, right, 2.0, false, false, &mut ctx).unwrap(),
+            "overwrite" => drop(overwrite(&mut fx.seq, vec![(track, shot)], &mut ctx).unwrap()),
+            "flatten" => drop(multicam::replace_with(&mut fx.seq, right, vec![(track, shot)], &mut ctx).unwrap()),
+            "insert" => drop(insert(&mut fx.seq, vec![(track, shot)], &mut ctx).unwrap()),
+            _ => drop(ripple_delete_items(&mut fx.seq, &[right]).unwrap()),
+        }
+        let span = |t: &Track| t.transitions.iter().map(|x| (x.start, x.duration)).collect::<Vec<_>>();
+        let t = fx.seq.track_mut(track).unwrap();
+        remove_orphan_transitions(t);
+        assert_eq!(span(t), [(f(48), f(24))], "{edit}");
+        // a trim elsewhere on the track fits every transition again
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Regular, -f(2), &mut ctx).unwrap();
+        assert_eq!(span(fx.seq.track(track).unwrap()), [(f(48), f(24))], "{edit}, then a trim");
+        trim(&mut fx.seq, c, Edge::Out, TrimMode::Ripple, -f(2), &mut ctx).unwrap();
+        assert_eq!(span(fx.seq.track(track).unwrap()), [(f(48), f(24))], "{edit}, then a ripple trim");
+    }
+}
+
+#[test]
+fn a_ripple_trim_of_the_incoming_clip_fits_its_dissolve_before_another_shot() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let a = fx.put(track, 0, 60, 0);
+    let b = fx.put(track, 60, 60, 0);
+    let other = fx.put(track, 120, 60, 0);
+    fx.seq.find_item_mut(other).unwrap().1.item = ItemId(99);
+    let dissolve = Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(48),
+        duration: f(24),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.seq.track_mut(track).unwrap().transitions.push(dissolve);
+    let mut next = fx.next + 1;
+    trim(&mut fx.seq, b, Edge::Out, TrimMode::Ripple, -f(54), &mut Fx::ctx(&mut next)).unwrap();
+    let t = fx.seq.track(track).unwrap();
+    assert!(t.transitions[0].end() <= t.item(b).unwrap().end(), "the dissolve reaches into the next shot");
+}
+
 #[test]
 fn razor_keeps_content_continuous() {
     let mut fx = Fx::new();
@@ -587,6 +928,349 @@ fn ripple_trim_shifts_following() {
     assert_eq!(fx.spans(a1), vec![(34, 5)]);
     trim(&mut fx.seq, a, Edge::In, TrimMode::Ripple, f(2), &mut Fx::ctx(&mut n)).unwrap();
     assert_eq!(fx.spans(v1), vec![(0, 12), (12, 10)]);
+}
+
+#[test]
+fn a_trim_to_the_media_end_of_a_speed_changed_clip_stops_on_a_frame() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    // 25 source frames over 43 timeline frames; 35 media frames remain past the Out point, which
+    // is 60.2 timeline frames at this speed
+    let a = fx.put(v1, 0, 43, 940);
+    let b = fx.put(v1, 50, 10, 0);
+    fx.seq.find_item_mut(a).unwrap().1.speed = 25.0 / 43.0;
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(60));
+    let it = fx.seq.find_item(a).unwrap().1;
+    assert_eq!((it.start, it.duration), (f(0), f(103)));
+    assert!(it.source_out() <= f(1000));
+    assert_eq!(fx.seq.find_item(b).unwrap().1.start, f(110));
+
+    // the In point: 35 media frames before source In
+    let c = fx.put(v1, 200, 43, 35);
+    fx.seq.find_item_mut(c).unwrap().1.speed = 25.0 / 43.0;
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -f(60));
+    let it = fx.seq.find_item(c).unwrap().1;
+    assert_eq!((it.start, it.duration), (f(200), f(103)));
+    assert!(it.source_in >= Tick::ZERO);
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn a_trim_to_the_media_end_keeps_a_frame_the_media_exactly_reaches() {
+    // 7 source frames at speed 0.07 are exactly 100 timeline frames, but 74_088_000_000 / 0.07
+    // lands a tick short of the 100th frame, so the boundary has to be checked against the media
+    // instead of being rounded away
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a = fx.put(v1, 0, 43, 0);
+    {
+        let it = fx.seq.find_item_mut(a).unwrap().1;
+        it.speed = 0.07;
+        // leave exactly 7 frames of media past the Out point
+        it.source_in = f(993) - src_of(it.duration, 0.07);
+    }
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(200), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(100));
+    let it = fx.seq.find_item(a).unwrap().1;
+    assert_eq!(it.duration, f(143));
+    assert_eq!(it.source_out(), f(1000), "the Out point reaches the last frame of the media");
+    fx.seq.check().unwrap();
+
+    // the In edge: 7 frames of head handle are exactly 100 timeline frames
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let c = fx.put(v1, 200, 43, 7);
+    fx.seq.find_item_mut(c).unwrap().1.speed = 0.07;
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(200), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -f(100));
+    let it = fx.seq.find_item(c).unwrap().1;
+    assert_eq!((it.start, it.duration), (f(200), f(143)));
+    assert_eq!(it.source_in, Tick::ZERO, "the In point reaches the first frame of the media");
+    fx.seq.check().unwrap();
+}
+
+/// The source In that leaves a clip of `duration` at `speed` less than one timeline frame of media
+/// (the media is `f(1000)` long) past its source Out.
+fn media_tail_start(duration: Tick, speed: f64) -> Tick {
+    let tail = Tick((f(1).0 as f64 * speed).floor() as i64);
+    f(1000) - tail - src_of(duration, speed)
+}
+
+#[test]
+fn a_trim_to_the_media_end_does_not_round_the_source_out_past_it() {
+    // at speed 25/43 one timeline frame costs 6_153_488_372.09 source ticks, so the 6_153_488_372
+    // ticks the media still reaches are not a whole frame. Rounded on its own the extension passes,
+    // but the source Out is rounded from the whole duration and lands a tick past the media (#4812).
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let speed = 25.0 / 43.0;
+    let a = fx.put(v1, 0, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(a).unwrap().1;
+        it.speed = speed;
+        it.source_in = media_tail_start(it.duration, speed);
+    }
+    let out_before = fx.seq.find_item(a).unwrap().1.source_out();
+    assert!(((f(1000) - out_before).0 as f64) < f(1).0 as f64 * speed, "less than one timeline frame of media is left");
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, Tick::ZERO, "the media does not reach another whole frame");
+    let it = fx.seq.find_item(a).unwrap().1;
+    assert_eq!(it.source_out(), out_before, "the Out point is unchanged");
+    assert!(it.source_out() <= f(1000), "the source Out stays inside the media");
+    fx.seq.check().unwrap();
+
+    // a reversed clip's In edge consumes the same media, after its source Out
+    let c = fx.put(v1, 200, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(c).unwrap().1;
+        it.speed = speed;
+        it.reverse = true;
+        it.source_in = media_tail_start(it.duration, speed);
+    }
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, Tick::ZERO, "the media does not reach another whole frame");
+    let it = fx.seq.find_item(c).unwrap().1;
+    assert!(it.source_out() <= f(1000), "the source Out stays inside the media");
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn a_standalone_audio_trim_keeps_sample_accurate_handles() {
+    let mut fx = Fx::new();
+    let a1 = fx.a(0);
+    let sample = Tick(filmcraft_time::TICKS_PER_SECOND / 48_000);
+    let media_10_plus_100 = f(10) + Tick(100 * sample.0);
+    let media_11_plus_100 = f(11) + Tick(100 * sample.0);
+
+    let dur = |id: ItemId| match id.0 {
+        1 => Some(f(1000)),
+        2 => Some(media_10_plus_100),
+        3 => Some(media_11_plus_100),
+        _ => None,
+    };
+    let mut n = fx.next;
+    fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+    }
+
+    // Out edge on a frame boundary with 100 samples (sub-frame) of unused source remaining
+    let out_clip = fx.put(a1, 0, 10, 0);
+    fx.seq.find_item_mut(out_clip).unwrap().1.item = ItemId(2);
+    let d = trim(&mut fx.seq, out_clip, Edge::Out, TrimMode::Regular, sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, sample, "standalone audio extends by 1 sample inside sub-frame handle");
+    let it = fx.seq.find_item(out_clip).unwrap().1;
+    assert_eq!(it.duration, f(10) + sample);
+    assert_eq!(it.source_out(), f(10) + sample);
+
+    let d = trim(&mut fx.seq, out_clip, Edge::Out, TrimMode::Regular, f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, Tick(99 * sample.0), "clamps to remaining 99 samples rather than rounding to frames");
+    assert_eq!(fx.seq.find_item(out_clip).unwrap().1.source_out(), media_10_plus_100);
+
+    // In edge on a frame boundary with 100 samples of head handle
+    let in_clip = fx.put(a1, 30, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(in_clip).unwrap().1;
+        it.item = ItemId(2);
+        it.source_in = Tick(100 * sample.0);
+    }
+    let d = trim(&mut fx.seq, in_clip, Edge::In, TrimMode::Regular, -sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -sample);
+    assert_eq!(fx.seq.find_item(in_clip).unwrap().1.source_in, Tick(99 * sample.0));
+
+    let d = trim(&mut fx.seq, in_clip, Edge::In, TrimMode::Regular, -f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -Tick(99 * sample.0));
+    assert_eq!(fx.seq.find_item(in_clip).unwrap().1.source_in, Tick::ZERO);
+
+    // Reversed standalone audio clip: In consumes media after source_out, Out consumes head before source_in
+    let rev_in = fx.put(a1, 60, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(rev_in).unwrap().1;
+        it.item = ItemId(2);
+        it.reverse = true;
+    }
+    let d = trim(&mut fx.seq, rev_in, Edge::In, TrimMode::Regular, -sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -sample);
+    assert!(fx.seq.find_item(rev_in).unwrap().1.source_out() <= media_10_plus_100);
+
+    let rev_out = fx.put(a1, 90, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(rev_out).unwrap().1;
+        it.item = ItemId(2);
+        it.reverse = true;
+        it.source_in = Tick(100 * sample.0);
+    }
+    let d = trim(&mut fx.seq, rev_out, Edge::Out, TrimMode::Regular, sample, &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, sample);
+    assert_eq!(fx.seq.find_item(rev_out).unwrap().1.source_in, Tick(99 * sample.0));
+
+    // Speed-changed standalone audio keeps exact-tick limits without rounding source_out past media
+    let spd_out = fx.put(a1, 120, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(spd_out).unwrap().1;
+        it.speed = 25.0 / 43.0;
+        it.source_in = media_tail_start(it.duration, 25.0 / 43.0);
+    }
+    let d = trim(&mut fx.seq, spd_out, Edge::Out, TrimMode::Regular, f(100), &mut ctx_with(&mut n, &dur)).unwrap();
+    let out = fx.seq.find_item(spd_out).unwrap().1.source_out();
+    assert!(d > Tick::ZERO && d < f(1), "standalone audio takes the sub-frame tail");
+    assert!(out <= f(1000), "the source Out stays inside the media");
+    assert!(f(1000) - out <= Tick(1), "the Out point reaches the media end to the tick");
+
+    let spd_rev_in = fx.put(a1, 140, 5, 0);
+    {
+        let it = fx.seq.find_item_mut(spd_rev_in).unwrap().1;
+        it.speed = 25.0 / 43.0;
+        it.reverse = true;
+        it.source_in = media_tail_start(it.duration, 25.0 / 43.0);
+    }
+    let d = trim(&mut fx.seq, spd_rev_in, Edge::In, TrimMode::Regular, -f(100), &mut ctx_with(&mut n, &dur)).unwrap();
+    let out = fx.seq.find_item(spd_rev_in).unwrap().1.source_out();
+    assert!(d < Tick::ZERO && d > -f(1), "standalone audio takes the sub-frame tail");
+    assert!(out <= f(1000), "the source Out stays inside the media");
+    assert!(f(1000) - out <= Tick(1), "the clip reaches the media end to the tick");
+
+    // Linked picture+audio keeps picture on the video frame grid when audio limits mid-frame
+    let v1 = fx.v(0);
+    let v_clip = fx.put(v1, 200, 10, 0);
+    let a_clip = fx.put(a1, 200, 10, 0);
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(2);
+    let d = ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, Tick::ZERO, "linked picture stays on frame grid when audio has < 1 frame left");
+
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(3);
+    let d = ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, f(1), "linked picture+audio stops at whole video frame inside audio handle");
+
+    let v_in = fx.put(v1, 0, 10, 5);
+    let a_in = fx.put(a1, 220, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(a_in).unwrap().1;
+        it.item = ItemId(3);
+        it.source_in = f(1) + Tick(100 * sample.0);
+    }
+    let d = ripple_trim_group(&mut fx.seq, &[v_in, a_in], Edge::In, -f(10), &mut ctx_with(&mut n, &dur)).unwrap();
+    assert_eq!(d, -f(1), "linked In ripple keeps picture on frame grid even when video starts at 0");
+    assert_eq!(fx.seq.find_item(v_in).unwrap().1.start, Tick::ZERO);
+    assert_eq!(fx.seq.find_item(v_in).unwrap().1.duration, f(11));
+
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn linked_group_trim_aligns_exact_audio_media_boundary_to_video_frame() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a1 = fx.a(0);
+    let sample = Tick(filmcraft_time::TICKS_PER_SECOND / 48_000);
+    let media_10_plus_100 = f(10) + Tick(100 * sample.0);
+    let media_11_plus_100 = f(11) + Tick(100 * sample.0);
+
+    let dur = |id: ItemId| match id.0 {
+        1 => Some(f(1000)),
+        2 => Some(media_10_plus_100),
+        3 => Some(media_11_plus_100),
+        _ => None,
+    };
+    let mut n = fx.next;
+    fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+    }
+
+    // Linked A/V pair where audio has 100 samples left past Out while video has plenty
+    let v_clip = fx.put(v1, 200, 10, 0);
+    let a_clip = fx.put(a1, 200, 10, 0);
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(2);
+    let exact = Tick(100 * sample.0);
+
+    assert_eq!(
+        clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, exact, &ctx_with(&mut n, &dur)).unwrap(),
+        Tick::ZERO,
+        "exact sub-frame audio media boundary aligns to video frame grid"
+    );
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, exact + Tick(1), &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, Tick(50 * sample.0), &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, exact, &mut ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(
+        clamp_trim_group(&fx.seq, &[a_clip], Edge::Out, TrimMode::Regular, exact, &ctx_with(&mut n, &dur)).unwrap(),
+        exact,
+        "standalone audio still trims to exact media boundary"
+    );
+
+    // 1 frame + 100 samples remaining past Out: exact request stops at 1 whole frame, matching +1 tick
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(3);
+    let one_frame_plus_100 = f(1) + exact;
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, f(1), &ctx_with(&mut n, &dur)).unwrap(), f(1));
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, one_frame_plus_100, &ctx_with(&mut n, &dur)).unwrap(), f(1));
+    assert_eq!(
+        clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, one_frame_plus_100 + Tick(1), &ctx_with(&mut n, &dur)).unwrap(),
+        f(1)
+    );
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, one_frame_plus_100, &mut ctx_with(&mut n, &dur)).unwrap(), f(1));
+    assert_eq!(fx.seq.find_item(v_clip).unwrap().1.end(), f(211));
+
+    // Linked In edge (Regular and Ripple)
+    let v_in = fx.put(v1, 30, 10, 5);
+    let a_in = fx.put(a1, 30, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(a_in).unwrap().1;
+        it.item = ItemId(2);
+        it.source_in = exact;
+    }
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_in, a_in], Edge::In, TrimMode::Regular, -exact, &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_in, a_in], Edge::In, TrimMode::Regular, -(exact + Tick(1)), &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+
+    let v_rip = fx.put(v1, 0, 10, 5);
+    let a_rip = fx.put(a1, 220, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(a_rip).unwrap().1;
+        it.item = ItemId(3);
+        it.source_in = one_frame_plus_100;
+    }
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v_rip, a_rip], Edge::In, -one_frame_plus_100, &mut ctx_with(&mut n, &dur)).unwrap(), -f(1));
+    assert_eq!(fx.seq.find_item(v_rip).unwrap().1.duration, f(11));
+
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn ripple_in_media_limit_bounds_from_moving_end_on_fractional_duration() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let c = fx.put(v1, 200, 43, 5);
+    let mut n = fx.next;
+    set_speed(&mut fx.seq, c, 2.0 / 3.0, false, false, &mut Fx::ctx(&mut n)).unwrap();
+    let half_frame = Tick(f(1).0 / 2);
+    assert_eq!(fx.seq.find_item(c).unwrap().1.duration, f(64) + half_frame);
+
+    assert_eq!(clamp_trim(&fx.seq, c, Edge::In, TrimMode::Regular, -f(100), &Fx::ctx(&mut n)).unwrap(), -f(7));
+
+    let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -(f(7) + half_frame));
+    let it = fx.seq.find_item(c).unwrap().1;
+    assert_eq!((it.start, it.duration, it.end(), it.source_in), (f(200), f(72), f(272), Tick::ZERO));
+    assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap(), Tick::ZERO);
+    fx.seq.check().unwrap();
+
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    let v = fx.put(v1, 200, 43, 5);
+    let a = fx.put(a1, 200, 43, 5);
+    for id in [v, a] {
+        fx.seq.find_item_mut(id).unwrap().1.link = Some(1);
+    }
+    let mut n = fx.next;
+    set_speed_group(&mut fx.seq, &[v, a], 2.0 / 3.0, false, false, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(clamp_trim_group(&fx.seq, &[v, a], Edge::In, TrimMode::Ripple, -f(100), &Fx::ctx(&mut n)).unwrap(), -(f(7) + half_frame));
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v, a], Edge::In, -f(100), &mut Fx::ctx(&mut n)).unwrap(), -(f(7) + half_frame));
+    let vit = fx.seq.find_item(v).unwrap().1;
+    assert_eq!((vit.end(), vit.source_in), (f(272), Tick::ZERO));
+    fx.seq.check().unwrap();
 }
 
 #[test]

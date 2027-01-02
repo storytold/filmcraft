@@ -687,6 +687,12 @@ pub const PLAYING_REVISION_LAG: u64 = 64;
 /// How many frames already played a playing monitor looks back for one of those older revisions.
 pub const PLAYING_RECENT_BACK: i64 = 6;
 
+/// Whether a new request for `key` at `prio` replaces the queued job `j`: the same frame of the
+/// same target at the same size and priority, for an older revision, not prefetched.
+fn superseded(key: FrameKey, prio: u32, j: &Job) -> bool {
+    !j.prefetch && j.prio == prio && j.key.revision < key.revision && j.key == FrameKey { revision: j.key.revision, ..key }
+}
+
 /// The frames [`FrameServer::recent`] looks for, in order: nearest frame first (`key.frame`, then
 /// the ones already played: lower frames, or higher ones when `dir` < 0), newest revision first.
 fn recent_keys(key: FrameKey, dir: i64, max_back: i64, lag: u64) -> impl Iterator<Item = FrameKey> {
@@ -866,7 +872,7 @@ impl FrameServer {
 
     pub fn set_context(&self, ctx: &egui::Context) {
         let mut g = self.repaint.lock().unwrap_or_else(PoisonError::into_inner);
-        if g.is_none() {
+        if g.is_none() && !self.shared.stop.load(Ordering::Relaxed) {
             *g = Some(ctx.clone());
         }
     }
@@ -1042,6 +1048,9 @@ impl FrameServer {
         // Queue before in-flight, as in the workers. Even a cache hit on a
         // reverse scrub must supersede the seek we just moved away from.
         let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.shared.stop.load(Ordering::Relaxed) {
+            return;
+        }
         let mut running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
         let running_hit = running.iter_mut().find(|(k, c, ..)| *k == key && !c.load(Ordering::Relaxed));
         let in_progress = running_hit.is_some();
@@ -1096,6 +1105,12 @@ impl FrameServer {
             return;
         }
         self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_misses += 1;
+        if prio != 0 && !prefetch {
+            // A value being dragged asks for each frame again at a new revision every pass: a
+            // queued job for an older revision of it is not wanted any more, and left queued the
+            // backlog renders before the newest one (#4567). Running jobs finish as stand-ins.
+            q.retain(|j| !superseded(key, prio, j));
+        }
         q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio, view });
         drop(q);
         self.shared.cv.notify_one();
@@ -1351,10 +1366,10 @@ impl FrameServer {
     }
 }
 
-impl Drop for FrameServer {
-    /// Stop the workers: queued jobs are dropped, running ones are cancelled, and each worker
-    /// returns once it has no job, releasing the frame cache, the media pool and the services.
-    fn drop(&mut self) {
+impl FrameServer {
+    /// Stop accepting work and cancel active decodes before the window and its
+    /// graphics resources go away. A decoder can be blocked, so never join here.
+    pub(crate) fn shutdown(&self) {
         let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         self.shared.stop.store(true, Ordering::Relaxed);
         q.clear();
@@ -1362,7 +1377,14 @@ impl Drop for FrameServer {
         for (_, c, ..) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             c.store(true, Ordering::Relaxed);
         }
+        self.repaint.lock().unwrap_or_else(PoisonError::into_inner).take();
         self.shared.cv.notify_all();
+    }
+}
+
+impl Drop for FrameServer {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -2401,6 +2423,44 @@ mod tests {
         assert_eq!((m.shown, m.dropped), (4, 0));
     }
 
+    /// The host can still own the app and Help can still share its frame server when exit runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn exit_cancels_frame_work_before_the_last_owner_drops() {
+        use super::{FrameKey, FrameServer};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let session = filmcraft_engine::Session::default();
+        let server = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), 0));
+        let mut app = crate::FilmcraftApp::with_frames(session, server.clone(), &ctx);
+        server.set_context(&ctx);
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        let project = app.session.project.clone();
+        let request = |frame| server.request(key(frame), Tick::ZERO, 1.0, &project, 1);
+        request(0);
+        let active = server.shared.queue.lock().unwrap().pop_front().unwrap();
+        super::claim_job(&server.shared, &active);
+        request(1);
+        assert_eq!(server.queue_len(), 1);
+        assert!(!active.cancel.load(Ordering::Relaxed));
+        assert!(server.wakes_ui());
+
+        let _guard = crate::exit_hook::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        eframe::App::on_exit(&mut app);
+        assert!(active.cancel.load(Ordering::Relaxed));
+        assert_eq!(server.queue_len(), 0);
+        server.set_context(&ctx);
+        assert!(!server.wakes_ui());
+        request(2);
+        assert_eq!(server.queue_len(), 0);
+    }
+
     /// The workers of a dropped server return and release its state (the frame cache, the media
     /// pool, the projects of queued jobs) instead of waiting for jobs for the rest of the process.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2492,6 +2552,37 @@ mod tests {
         assert!(job.cancel.load(Ordering::Relaxed), "the job ran without its cancel flag");
         assert!(!server.is_ready(&job.key), "a cancelled job's frame is not cached");
     }
+    /// #4567: a frame asked for again at a newer revision (a dragged value) drops the queued job
+    /// for the older one, but no other frame, size, priority or prefetch.
+    #[test]
+    fn a_newer_revision_supersedes_only_the_same_queued_request() {
+        use super::{Job, superseded};
+        use std::sync::Arc;
+
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        let key = FrameKey { target: Target::Sequence(ItemId(1)), frame: 3, size: 250, revision: 9, draft: false };
+        let job = |k: FrameKey, prio: u32, prefetch: bool| Job {
+            key: k,
+            queued: web_time::Instant::now(),
+            cancel: Default::default(),
+            prefetch,
+            catch_up: None,
+            time: filmcraft_time::Tick::ZERO,
+            scale: 0.25,
+            project: project.clone(),
+            prio,
+            view: 0,
+        };
+        let older = FrameKey { revision: 4, ..key };
+        assert!(superseded(key, 2, &job(older, 2, false)));
+        assert!(!superseded(key, 2, &job(FrameKey { revision: 10, ..key }, 2, false)), "a newer revision stays");
+        assert!(!superseded(key, 2, &job(FrameKey { frame: 4, ..older }, 2, false)), "another frame stays");
+        assert!(!superseded(key, 2, &job(FrameKey { size: 500, ..older }, 2, false)), "another size stays");
+        assert!(!superseded(key, 2, &job(FrameKey { target: Target::Sequence(ItemId(2)), ..older }, 2, false)), "another target stays");
+        assert!(!superseded(key, 2, &job(older, 1, false)), "another priority stays");
+        assert!(!superseded(key, 2, &job(older, 2, true)), "a prefetch stays");
+    }
+
     /// A sequence plan is made for the caps in its key: the same frame asked for a device without
     /// an effect stage and for one with it gives two cached plans, the CPU image and the plan with
     /// the adjustment step, so a plan made for one device is never shown on the other.

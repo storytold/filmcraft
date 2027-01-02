@@ -68,7 +68,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             }
                             if let Some(audio) = media.info.audio() {
                                 has_audio = true;
-                                line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
+                                line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, media.info.shown_channels(), audio.codec));
                             }
                         }
                         // counted as the media counts its timecode, drop-frame when it does, as the Metadata panel's Media Duration

@@ -565,6 +565,8 @@ fn dynamic_names() -> Vec<String> {
     }
     crate::dock::PanelKind::ALL.iter().for_each(|p| push(&mut out, p.title()));
     crate::dock::WORKSPACES.iter().for_each(|w| push(&mut out, w));
+    // the Timeline's title with no sequence open, shown through `i18n::display_name`
+    push(&mut out, "Timeline: (no sequences)");
     filmcraft_project::Label::ALL.iter().for_each(|l| push(&mut out, l.name()));
     crate::panels::panel_state::SCOPE_PRESETS.iter().for_each(|p| push(&mut out, p.0));
     filmcraft_time::TimeDisplay::ALL.iter().for_each(|d| push(&mut out, d.label()));

@@ -11,7 +11,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use filmcraft_project::{ClipId, ItemId, ItemKind, MediaRef, Project, TrackKind};
+use filmcraft_media::MediaInfo;
+use filmcraft_project::{ClipId, ItemId, ItemKind, MediaRef, Project, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,26 @@ impl EssenceKey {
     pub fn media(item: ItemId, stream: usize) -> Self {
         if stream == 0 { Self::Media(item) } else { Self::MediaStream { item, stream } }
     }
+}
+
+/// The channel of a multi-stream MXF, numbered through all its sound tracks, that a linked AAF source names for
+/// `clip`, with the file's channel count. `slot` is the channel of the clip's track broken out to mono, or `None` for
+/// the whole track. `None` when `info` is not such a file, or the whole track plays two or more channels, which one
+/// source cannot name.
+pub fn linked_mxf_channel(info: &MediaInfo, clip: &TrackItem, slot: Option<u32>) -> Option<(u32, u32)> {
+    let streams = crate::timeline_model::mxf_streams(info)?;
+    let own = streams.get(clip.audio_stream)?.channels;
+    if slot.is_none() && own > 1 && clip.source_channels.len() != 1 {
+        return None;
+    }
+    let picked = match slot {
+        Some(s) => clip.source_channels.get(s as usize).map_or(s, |&c| u32::from(c)),
+        None => clip.source_channels.first().map_or(0, |&c| u32::from(c)),
+    };
+    let first = streams.iter().take(clip.audio_stream).fold(0u32, |sum, a| sum.saturating_add(a.channels));
+    let total = streams.iter().fold(0u32, |sum, a| sum.saturating_add(a.channels));
+    // a channel the stream does not have plays its first, as in the renderer
+    Some((first.saturating_add(if picked < own { picked } else { 0 }), total))
 }
 
 /// One range of source audio an export references.

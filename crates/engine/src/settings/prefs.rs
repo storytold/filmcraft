@@ -11,6 +11,8 @@ pub struct GeneralPrefs {
     /// `zh-cn`, `de`, `ru`, `fr`, `id`, `it`, `ko`, `cs`, `pl`, `sv`, `tr`, `bs`, native `zh-tw`, or `system` (the default: the operating system's preferred language when the
     /// interface has it, otherwise English).
     pub interface_language: String,
+    /// Show English alongside translated menu, panel and effect names.
+    pub show_english_labels: bool,
     /// "At Startup": `showHome` (the Home page with no project open), `openMostRecent`, `emptyProject`.
     pub at_startup: String,
     /// "When Opening a Project": `showOpenDialog` | `showHome`.
@@ -46,6 +48,7 @@ impl Default for GeneralPrefs {
     fn default() -> Self {
         Self {
             interface_language: "system".into(),
+            show_english_labels: false,
             at_startup: "showHome".into(),
             when_opening_project: "showOpenDialog".into(),
             default_output_folder: String::new(),

@@ -315,11 +315,11 @@ fn thumbnails(
 /// The ink of a clip's fx badge on the clip's `fill`: the warning hue for standard effects, the name's ink as secondary
 /// ink for changed intrinsics, each moved only as far as it needs to hold the text minimum of `contrast` there. A
 /// clip's body keeps its label colour in every theme, so the badge starts from the inks drawn on strong fills
-/// (`status.warn.solid`, as the lane's trim mark; `text.on_strong`, as the clip's name), not the panel inks a light
+/// (`status.warn.solid`, as the lane's trim mark; `text.on_picture`, as the clip's name), not the panel inks a light
 /// theme darkens (`status.warn.fg`, `text.muted`), which vanish on the clip (row 1847).
 fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::theme::Rgba, contrast: craft::theme::Contrast) -> craft::theme::Rgba {
     use craft::theme::{Opacity, ensure_contrast, over, text_contrast_min};
-    let ink = if standard { tokens.color.status.warn.solid } else { over(tokens.color.text.on_strong.faded(Opacity::SECONDARY), fill) };
+    let ink = if standard { tokens.color.status.warn.solid } else { over(tokens.color.text.on_picture.faded(Opacity::SECONDARY), fill) };
     ensure_contrast(ink, fill, text_contrast_min(contrast))
 }
 
@@ -375,7 +375,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         let no_head = it.source_in <= Tick::ZERO;
         let no_tail = media_dur.is_some_and(|d| d.0 > 0 && it.source_out() >= d - rate.frame_duration());
         let tri = tokens.stroke.heavy;
-        let white = sx.color(tokens.color.text.on_strong).egui();
+        let white = sx.color(tokens.color.text.on_picture).egui();
         if no_head && w > 12.0 {
             cx.data_shapes([Shape::convex_polygon(vec![body.min, body.min + vec2(tri, 0.0), body.min + vec2(0.0, tri)], white, Stroke::NONE)]);
         }
