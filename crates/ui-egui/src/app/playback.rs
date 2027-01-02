@@ -16,6 +16,7 @@ impl FilmcraftApp {
             self.stop_source();
         }
         self.ui.mode = mode;
+        self.cancel_hidden_caption_text_focus();
     }
 
     pub fn toggle_play(&mut self, speed: f64) {
