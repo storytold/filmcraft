@@ -261,6 +261,7 @@ impl Exporter<'_> {
                 comp.tracks.push(CTrack { kind: CKind::Picture, name: "V1".into(), number: 1, channels: 0, items });
             } else if media.mixdown_video.is_none() {
                 for (i, t) in seq.video_tracks.iter().enumerate() {
+                    self.warn_switched_off(t);
                     let items = self.track(t, TrackKind::Video, None);
                     comp.tracks.push(CTrack { kind: CKind::Picture, name: format!("V{}", i + 1), number: i as u32 + 1, channels: 0, items });
                 }
@@ -268,6 +269,7 @@ impl Exporter<'_> {
         }
         let mut n = 0;
         for t in &seq.audio_tracks {
+            self.warn_switched_off(t);
             let ch = match t.channels {
                 AudioChannels::Mono => 1,
                 AudioChannels::Surround51 => 6,
@@ -287,6 +289,20 @@ impl Exporter<'_> {
         }
         self.seq_rate = outer_rate;
         comp
+    }
+
+    /// The formats have no switch for a clip or a track, so what is off on `t` plays in the file: say so.
+    fn warn_switched_off(&mut self, t: &Track) {
+        if t.items.iter().any(|i| !i.enabled) {
+            self.report.warn("disabled clips are exported as normal clips");
+        }
+        if !t.items.is_empty() {
+            match t.kind {
+                TrackKind::Video if !t.enabled => self.report.warn("hidden video tracks are exported as normal tracks"),
+                TrackKind::Audio if t.muted => self.report.warn("muted audio tracks are exported as normal tracks"),
+                _ => {}
+            }
+        }
     }
 
     /// The source behind a clip of the nested sequence `nested` (project item `item`): the

@@ -468,6 +468,27 @@ fn unsupported_clips_become_gaps_with_a_report() {
     assert_eq!(v.items[0].start, FrameRate::FPS_25.tick_of(25));
 }
 
+/// Disabled clips and tracks that are off play in the file, which has no switch for them: the
+/// report says so.
+#[test]
+fn the_report_names_what_is_switched_off() {
+    let what = ["disabled clips", "hidden video tracks", "muted audio tracks"];
+    let (mut p, s) = sample(FrameRate::FPS_25, false);
+    let reports = |p: &Project| [aaf::export(p, s, &AafOptions::default()).unwrap().1, omf::export(p, s, &OmfOptions::default()).unwrap().1];
+    for rep in reports(&p) {
+        assert!(what.iter().all(|w| !rep.mentions(w)), "everything is on: {rep}");
+    }
+    let q = p.sequence_mut(s).unwrap();
+    q.audio_tracks[0].items[0].enabled = false;
+    q.audio_tracks[1].muted = true;
+    q.video_tracks[1].enabled = false;
+    // tracks with nothing on them don't count
+    q.audio_tracks[3].muted = true;
+    let [aaf, omf] = reports(&p);
+    assert_eq!(what.map(|w| aaf.mentions(w)), [true; 3], "{aaf}");
+    assert_eq!(what.map(|w| omf.mentions(w)), [true, false, true], "OMF is sound only: {omf}");
+}
+
 // ---- nested sequences
 //
 // Premiere Pro 26.5.2 (observed in the files it exports): in AAF a nested sequence is a composition
