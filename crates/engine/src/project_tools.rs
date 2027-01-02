@@ -90,7 +90,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("file.closeAllOtherProjects", "Close All Other Projects", &["File"], None, "{}", only_one_project, |_, _| {
             Err(EngineError::Other("only one project is open".into()))
         }),
-        spec("file.saveAsTemplate", "Save as Template…", &["File"], None, r#"{"name":str?,"path":str?}"#, always, save_as_template),
+        spec("file.saveAsTemplate", "Save as Template…", &["File"], None, r#"{"name":str?,"path":str?,"overwrite":bool?}"#, always, save_as_template),
         query("file.templates", "List Project Templates", &[], None, "{}", always, list_templates),
         spec("file.newProjectFromTemplate", "New Project from Template", &[], None, r#"{"template":name|path,"name":str?}"#, always, new_from_template),
         spec(
@@ -677,11 +677,18 @@ pub fn templates_dir(s: &Session) -> Option<std::path::PathBuf> {
     s.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join("Templates"))
 }
 
+/// `file.saveAsTemplate`. A template that is in the templates folder already is replaced only with `overwrite`: the name
+/// starts as the project's, which two projects can share, and two names can give one file name. A `path` names the file to write.
 fn save_as_template(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| s.project.name.clone());
+    let mut replace = true;
     let path = match str_p(p, "path") {
         Some(x) => x.to_string(),
         None => {
+            replace = bool_p(p, "overwrite").unwrap_or(false);
+            if name.chars().all(names_no_file) {
+                return Err(bad("file.saveAsTemplate", "the template needs a name, not only spaces, dots or signs such as / : ? *"));
+            }
             let dir = templates_dir(s).ok_or_else(|| bad("file.saveAsTemplate", "need `path` (no data directory for templates)"))?;
             let _ = std::fs::create_dir_all(&dir);
             dir.join(format!("{}.fcproj", sanitize(&name))).to_string_lossy().to_string()
@@ -691,8 +698,20 @@ fn save_as_template(s: &mut Session, p: &Value) -> Result<Value> {
     proj.name = name.clone();
     proj.root.name = name.clone();
     let stored = crate::doc_path::project_for_document(&proj, Some(&path), |p| s.media.follow(p));
-    s.services.write_file(&path, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let bytes = filmcraft_format::encode(&stored, false);
+    let written = if replace { s.services.write_file(&path, &bytes) } else { s.services.write_file_new(&path, &bytes) };
+    written.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists if !replace => {
+            EngineError::Other(format!("a project template \"{}\" already exists: choose another name, or choose to replace it", sanitize(&name)))
+        }
+        _ => EngineError::Other(format!("{path}: {e}")),
+    })?;
     Ok(json!({"path": path, "name": name}))
+}
+
+/// Whether a file name made of `c` alone is none, or says nothing: `.fcproj` is a hidden file that no list of templates shows.
+fn names_no_file(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || r#"./\:*?"<>|"#.contains(c)
 }
 
 fn sanitize(n: &str) -> String {

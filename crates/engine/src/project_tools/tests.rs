@@ -3,7 +3,7 @@
 use filmcraft_media::DemoScene;
 use filmcraft_project::{ItemId, ItemKind};
 use filmcraft_time::Tick;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::Session;
 use crate::media_test_util::{make_movie, session_with, tmp_dir};
@@ -184,6 +184,56 @@ fn close_commands_and_templates() {
     assert_eq!(s.project.items.len(), n);
     assert_eq!(s.project.name, "Ep 2");
     assert!(s.path.is_none() && !s.is_dirty());
+}
+
+/// The name of a new template starts as the project's, so two projects can come to one file name, as can two names.
+#[test]
+fn a_new_template_replaces_no_saved_one_unasked() {
+    let dir = tmp_dir("templates-same-name");
+    let mut s = demo();
+    s.prefs_path = Some(dir.join("prefs.json"));
+    let first = s.execute("file.saveAsTemplate", json!({"name": "News/Intro"})).unwrap()["path"].as_str().unwrap().to_string();
+    let kept = std::fs::read(&first).unwrap();
+    s.execute("file.closeAllProjects", json!({"force": true})).unwrap();
+    for name in ["News/Intro", "News:Intro"] {
+        let refused = s.execute("file.saveAsTemplate", json!({"name": name})).unwrap_err().to_string();
+        assert!(refused.contains("already exists"), "{refused}");
+        assert!(std::fs::read(&first).unwrap() == kept, "{name}: the saved template is as it was");
+    }
+    s.execute("file.saveAsTemplate", json!({"name": "Other"})).unwrap();
+    assert_eq!(s.execute("file.templates", json!({})).unwrap().as_array().unwrap().len(), 2);
+    // asked to, it replaces the template
+    s.execute("file.saveAsTemplate", json!({"name": "News/Intro", "overwrite": true})).unwrap();
+    assert!(std::fs::read(&first).unwrap() != kept);
+}
+
+/// A template without a name would be the file `.fcproj`, which the list of templates does not show.
+#[test]
+fn a_template_needs_a_name() {
+    let dir = tmp_dir("templates-no-name");
+    let mut s = demo();
+    s.prefs_path = Some(dir.join("prefs.json"));
+    // one that was saved before
+    let nameless = dir.join("Templates").join(".fcproj");
+    std::fs::create_dir_all(dir.join("Templates")).unwrap();
+    std::fs::write(&nameless, b"an earlier template").unwrap();
+    let refused = |s: &mut Session, p: Value| {
+        let e = s.execute("file.saveAsTemplate", p.clone()).unwrap_err().to_string();
+        assert!(e.contains("the template needs a name"), "{p}: {e}");
+    };
+    for name in ["", "  ", ".", " .. ", "///", "\\", ":*?\"<>|", "\t\n"] {
+        refused(&mut s, json!({"name": name}));
+        refused(&mut s, json!({"name": name, "overwrite": true}));
+    }
+    // nor does the project's name stand in for one when it is blank too
+    std::sync::Arc::make_mut(&mut s.project).name = " ".into();
+    refused(&mut s, json!({}));
+    assert_eq!(std::fs::read_dir(dir.join("Templates")).unwrap().count(), 1, "nothing is written");
+    assert_eq!(std::fs::read(&nameless).unwrap(), b"an earlier template", "and the earlier one is as it was");
+    for name in ["7", "-", "\u{c81c}\u{baa9}", "A/B"] {
+        s.execute("file.saveAsTemplate", json!({"name": name})).unwrap();
+    }
+    assert_eq!(s.execute("file.templates", json!({})).unwrap().as_array().unwrap().len(), 4);
 }
 
 #[test]
