@@ -299,6 +299,73 @@ fn audio_multicam_recognition_runs_in_the_cancellable_sync_job() {
 }
 
 #[test]
+fn background_camera_sync_preserves_new_selection_on_window_poll() {
+    let Some((a, b, rec)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b, &rec]);
+    on_items(&mut s, "clip.createMulticam", &items[..2], json!({"method":"audio","wait":false})).unwrap();
+    s.state.project_selection = vec![items[2]];
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    assert_eq!(s.state.project_selection, [items[2]]);
+    s.execute("project.delete", json!({})).unwrap();
+    assert!(s.project.item(items[2]).is_none());
+    assert!(s.project.items.keys().any(|id| s.project.sequence(*id).is_some_and(|q| q.multicam.is_some())));
+}
+
+#[test]
+fn background_camera_sync_checks_recordings_instead_of_project_identity() {
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    let start = |s: &mut Session| on_items(s, "clip.createMulticam", &items, json!({"method":"audio","wait":false})).unwrap();
+    start(&mut s);
+    s.media_revisions.insert(items[0], 1);
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    assert!(s.jobs.last().unwrap().progress.error.lock().unwrap().is_some());
+    start(&mut s);
+    // Naming an untitled project on its first save must not throw away the analysis.
+    std::sync::Arc::make_mut(&mut s.project).name = "Interview".into();
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    assert_eq!(s.project.name, "Interview");
+    assert!(s.jobs.last().unwrap().progress.error.lock().unwrap().is_none());
+    assert!(s.project.sequence(s.state.project_selection[0]).unwrap().multicam.is_some());
+}
+
+#[test]
+fn background_camera_sync_stops_when_the_document_changes() {
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio","wait":false})).unwrap();
+    s.begin_document();
+    assert!(s.multicam_sync.is_none());
+    let job = s.jobs.last().unwrap();
+    assert!(job.progress.cancel.load(std::sync::atomic::Ordering::Acquire));
+    assert!(job.progress.finished.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
+fn background_camera_sync_reports_a_poor_match_in_the_job_and_window() {
+    let Some((a, _, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let dir = tmp_dir("multicam-bad-match");
+    let music = dir.join("music.wav");
+    std::fs::write(&music, filmcraft_media::wav::write_wav16(&noise(5 * SR as usize, 99), 1, SR as u32)).unwrap();
+    let items = import(&mut s, &[&a, &music]);
+    let started = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio","wait":false})).unwrap();
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    let job = jobs.as_array().unwrap().iter().find(|j| j["id"] == started["job"]).unwrap();
+    assert_eq!(job["multicam"]["sequence"], s.state.project_selection[0].0);
+    assert_eq!(job["multicam"]["clips"][1]["audio"]["reliable"], false);
+    assert!(s.jobs.last().unwrap().progress.status.lock().unwrap().contains("unreliable"));
+}
+
+#[test]
 fn audio_multicam_completion_preserves_the_next_commands_selection() {
     let Some((a, b, rec)) = fixtures() else { return };
     let mut s = Session::default();

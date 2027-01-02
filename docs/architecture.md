@@ -721,8 +721,12 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   first angle (`Project::make_track_item`). Project schema v7.
 - The desktop Create Multi-Camera Source Sequence dialog starts audio sync with
   `wait: false`. The command returns a job ID and reports progress per source. The session applies
-  the result on the next poll as a single undoable edit. Cancelling or changing the project
-  discards the result. Direct commands default to waiting for the sequence.
+  the result on the next poll as a single undoable edit without replacing a newer selection.
+  Cancelling, switching projects or changing the recordings, their ranges or camera order
+  discards the result. A save or an unrelated transcript can finish during analysis.
+  Direct commands default to waiting for the sequence. For background jobs, `jobs.list`
+  includes the same sequence ID, camera names and per-clip audio reliability under `multicam`.
+  The status message warns when an audio match is unreliable.
 - **Sync** (`engine::sync`). Each method reduces a clip to an *anchor* (the media time that lines up
   with the common instant). Audio uses `audio_dsp::sync::find_offset`: DC removal, windowed-sinc
   decimation to ≤ 8 kHz, GCC-PHAT-β (β = 0.75) via one packed complex FFT for the coarse lag, then

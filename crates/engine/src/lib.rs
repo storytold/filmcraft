@@ -726,6 +726,8 @@ pub struct Session {
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     pub(crate) multicam_sync: Option<multicam::PendingSync>,
+    /// Successful camera jobs keep the same reply as the waiting command, keyed by job id.
+    pub(crate) multicam_results: std::collections::HashMap<u64, Value>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
@@ -860,6 +862,7 @@ impl Default for Session {
 impl Session {
     /// Replacing a document invalidates all outstanding work and its backing revision.
     fn begin_document(&mut self) {
+        multicam::cancel_for_new_document(self);
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
         #[cfg(not(target_arch = "wasm32"))]
@@ -914,6 +917,7 @@ impl Session {
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             multicam_sync: None,
+            multicam_results: Default::default(),
             stabilizer_jobs: Vec::new(),
             pending_reads: Default::default(),
             transcribe_jobs: Vec::new(),
