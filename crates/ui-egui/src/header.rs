@@ -5,18 +5,21 @@
 use craft::theme_store::Scope;
 use std::cell::RefCell;
 
+use craft::behavior::overlay::{Align as OverlayAlign, Side};
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::menu::MenuBarUi;
-use craft::theme::variant::Tone;
-use craft::theme::{CustomVariant, Emphasis, RadiusStep, Tokens, VariantLook};
-use craft::ui::buttons::button::ButtonStyleKey;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{BodyCx, CollectionEvent, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::contract::overlay::{Anchor, Place};
+use craft::ui::contract::{
+    Bind, BodyCx, CollectionEvent, LeastWidth, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+};
+use craft::ui::display::{Shade, Text};
 use craft::ui::patterns::dock::{SwitcherActions, SwitcherKind, WorkspaceSwitcher};
+use craft::ui::popover::Popover;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::with_env;
 use craft::ui::shell::{Title, TitleBar, TitleCentre};
-use craft::ui::style::{GlyphRole, TypeRole, Variant};
+use craft::ui::style::{GlyphRole, TypeRole};
 use craft::ui::tabs::{Tab, TabKind, TabStrip, TextTabLook};
 
 use crate::FilmcraftApp;
@@ -61,19 +64,12 @@ fn mode_key(mode: Mode) -> &'static str {
     }
 }
 
-/// Production's Discord button: the solid accent face as a full pill, apart from the app's squarer buttons.
-const DISCORD_PILL: CustomVariant = CustomVariant::new::<ButtonStyleKey>("filmcraft.discord-pill", discord_pill);
-
-fn discord_pill(tokens: &Tokens) -> VariantLook {
-    VariantLook::of(Emphasis::Solid, Tone::Accent, tokens).radius(RadiusStep::Full)
-}
-
 /// Draws the header in the title slot: Home, the mode tabs and the menus at the start, the
 /// document title in the gap, then Discord, the workspace switcher with its commands (Reset to
 /// Saved Layout, Save Changes to this Workspace, Save as New Workspace…, Edit Workspaces…) and the
 /// quick actions at the end. A move band and the window's caption buttons are the title bar's.
 ///
-/// With no project open (the launch screen) the bar keeps every control, Progress only while a job runs: Discord,
+/// With no project open (the launch screen) the bar keeps every control, Progress only once there are jobs: Discord,
 /// switching workspaces (their Reset, Save and Edit commands act on a project's layout), Appearance Mode and Full
 /// screen work, and the mode tabs, Quick Export, Search and Volume, which act on a project, show disabled with a
 /// tooltip that says to open or create one. On Home no mode tab is the shown one.
@@ -153,11 +149,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             let mut guard = app.borrow_mut();
             let app: &mut FilmcraftApp = &mut guard;
             let ctx = ui.ctx().clone();
-            // Community: a labelled Discord button, always one click away (Home's footer has it too).
-            let discord = Button::new("Discord")
-                .icon(IconId::new("chat"))
-                .variant(Variant::Custom(DISCORD_PILL))
+            // Community: the Discord invite one click away as a quiet icon, like the header's other tools, so it does
+            // not draw the eye from the work (Home's sidebar has it too).
+            let discord = IconButton::new(IconId::new("chat"))
+                .label(tl!("ArtCraft Discord").to_string())
                 .tooltip(tl!("Join the ArtCraft Discord (discord.gg/artcraft)").to_string())
+                .glyphs(GlyphRole::Header)
                 .automation_key("header.discord")
                 .show(ui);
             if clicked(&discord) {
@@ -179,28 +176,35 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             }
             // Appearance Mode: click for the next one (Auto, Light, Dark); the icon shows the current one.
             // The mode the theme selection shows, which a theme picked from any surface sets, not the saved preference.
-            let (icon, mode) = match app.theme.shown(&Scope::Suite).mode {
+            // The tip names the mode a click moves to, so the button says what it will do.
+            let shown = app.theme.shown(&Scope::Suite).mode;
+            let mode_name = |mode: Option<craft::theme::ModeChoice>| match mode {
                 Some(craft::theme::ModeChoice::System) => ("monitor", tl!("Sync with system")),
                 Some(craft::theme::ModeChoice::Light) => ("sun", tl!("Light")),
                 _ => ("moon", tl!("Dark")),
             };
-            let tip = format!("{}: {mode}", tl!("Appearance Mode"));
+            let ((icon, mode), (_, next)) = (mode_name(shown), mode_name(Some(crate::panels::settings::next_mode(shown))));
+            let label = format!("{}: {mode}", tl!("Appearance Mode"));
+            let tip = tlf!("{label}. Click for {next}; right-click for Appearance Settings and favorite themes", label = label, next = next);
             let appearance =
-                IconButton::new(IconId::new(icon)).label(tip.clone()).tooltip(tip).glyphs(GlyphRole::Header).automation_key("header.appearance").show(ui);
+                IconButton::new(IconId::new(icon)).label(label).tooltip(tip).glyphs(GlyphRole::Header).automation_key("header.appearance").show(ui);
             let _ =
                 craft::ui::menu::Menu::context(tl!("Appearance Mode"), &appearance).show(ui, |ui, _| crate::panels::settings::appearance_context_menu(app, ui));
             if clicked(&appearance) {
                 crate::panels::settings::cycle_appearance(app, &ctx);
             }
             quick_actions(app, ui, project_open);
+            // While the window is full screen the button shows pressed and says it leaves it.
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            let full_name = if fullscreen { tl!("Exit Full Screen") } else { tl!("Full Screen") };
             let full = IconButton::new(IconId::new("maximize_2"))
-                .label(tl!("Full screen").to_string())
-                .tooltip(tl!("Full screen").to_string())
+                .label(full_name.to_string())
+                .tooltip(full_name.to_string())
+                .selected(fullscreen)
                 .glyphs(GlyphRole::Header)
                 .automation_key("header.fullscreen")
                 .show(ui);
             if clicked(&full) {
-                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
             }
         },
@@ -235,7 +239,7 @@ fn quick_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, project_open: bool) 
     if project_open {
         crate::panels::export_mode::quick_export(app, ui, &quick);
     }
-    if project_open || app.background_job_running() {
+    if project_open || !app.session.jobs.is_empty() {
         progress_button(app, ui);
     }
     let search = IconButton::new(IconId::new("search"))
@@ -262,15 +266,64 @@ fn quick_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, project_open: bool) 
     }
 }
 
-/// Progress: the Export page, where the queue's jobs show.
+/// Progress: how the background jobs (exports, previews, proxies, transcripts) stand. A dot marks it while one
+/// runs, and its name says how many run and how far a lone one is; a click opens the jobs with their progress and Cancel, and
+/// the Export page one click further.
 fn progress_button(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let views = crate::jobs::job_views(app);
+    let running: Vec<&crate::jobs::JobView> = views.iter().filter(|job| job.phase == crate::jobs::JobPhase::Running).collect();
+    let label = match running.as_slice() {
+        [] => tl!("Progress: no jobs running").to_string(),
+        [job] => match job.fraction {
+            Some(f) => tlf!("Progress: {label}, {pct} %", label = job.label, pct = format!("{:.0}", f * 100.0)),
+            None => tlf!("Progress: {label}", label = job.label),
+        },
+        many => tlf!("Progress: {count} jobs running", count = many.len()),
+    };
+    let open = app.ui.panels.progress.popover_open;
     let progress = IconButton::new(IconId::new("bell"))
-        .label(tl!("Progress").to_string())
-        .tooltip(tl!("Progress").to_string())
+        .label(label.clone())
+        .tooltip(label)
+        .popup(PopupKind::Dialog)
+        .expanded(open)
+        .selected(open)
         .glyphs(GlyphRole::Header)
         .automation_key("header.notifications")
         .show(ui);
+    // A running job puts an accent dot on the bell's top corner, so progress shows without opening anything.
+    if !running.is_empty() {
+        let env = craft::ui::runtime::env::Env::of(ui);
+        let sx = craft::ui::style::StyleCx::of_env(ui.ctx(), &env);
+        let rect = progress.response.rect;
+        let radius = rect.height() * 0.12;
+        let centre = egui::pos2(rect.right() - radius * 2.0, rect.top() + radius * 2.0);
+        ui.painter().circle_filled(centre, radius, sx.color(sx.tokens.color.accent.indicator).egui());
+    }
     if clicked(&progress) {
+        app.ui.panels.progress.popover_open = !open;
+    }
+    if !app.ui.panels.progress.popover_open {
+        return;
+    }
+    let mut to_export = false;
+    let mut shown = app.ui.panels.progress.popover_open;
+    let popover = Popover::new(tl!("Progress"), Bind::bound(&mut shown))
+        .automation_key("progressPopover")
+        .opened_by(&progress)
+        .overlay(|overlay| overlay.place(Place::anchored(Anchor::Response, Side::Below, OverlayAlign::End)))
+        .least_width(LeastWidth::Popover)
+        .max_width(LeastWidth::Popover);
+    let _ = popover.show(ui, |ui, _| {
+        Text::new(tl!("Progress")).role(TypeRole::Title).show(ui);
+        if views.is_empty() {
+            Text::new(tl!("No jobs yet. Exports, previews and transcripts show here while they run.")).shade(Shade::Muted).show(ui);
+        } else {
+            crate::panels::events::job_list(app, ui, "progressPopover.jobs");
+        }
+        to_export = Button::new(tl!("Open Export Page")).automation_key("progressPopover.export").show(ui).clicked();
+    });
+    app.ui.panels.progress.popover_open = shown && !to_export;
+    if to_export {
         app.set_mode(Mode::Export);
     }
 }

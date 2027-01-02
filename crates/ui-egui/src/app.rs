@@ -192,11 +192,6 @@ impl FilmcraftApp {
         })
     }
 
-    /// Whether a background job (an export, a render, a media job) is still running.
-    pub(crate) fn background_job_running(&self) -> bool {
-        self.session.jobs.iter().any(|job| !job.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
-    }
-
     /// Notes a project that opened since the last pass while none was open, however it opened (a Home card, a menu,
     /// a dropped file, the automation interface): from Home, the editor shows it.
     pub(crate) fn settle_project_open(&mut self) {

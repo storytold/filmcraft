@@ -294,10 +294,13 @@ pub(crate) fn event_level_name(level: EventLevel) -> String {
 pub struct ProgressState {
     /// Also list finished jobs.
     pub show_finished: bool,
+    /// The header's Progress popover is open.
+    #[serde(skip)]
+    pub popover_open: bool,
 }
 
 impl Default for ProgressState {
     fn default() -> Self {
-        ProgressState { show_finished: true }
+        ProgressState { show_finished: true, popover_open: false }
     }
 }
