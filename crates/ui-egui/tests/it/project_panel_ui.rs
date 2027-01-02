@@ -655,6 +655,59 @@ fn new_bin_then_clear_removes_the_bin() {
     assert_eq!(d.app().session.project.items.len(), items0, "clips already in the project stay");
 }
 
+/// Delete acts on what is selected. Closing a bin hides the selected clip and leaves the List view's keyboard lead on
+/// a bin nobody selected: Delete removes nothing there.
+#[test]
+fn delete_after_closing_a_bin_never_removes_an_unselected_row() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.frames(3);
+    let (footage, items) = d.footage();
+    twirl(&mut d, footage);
+    d.frames(3);
+    d.click(&format!("project.item.{}", items[0]));
+    d.frames(2);
+    twirl(&mut d, footage);
+    d.frames(3);
+    let project = d.app().session.project.clone();
+    d.key("Delete");
+    d.frames(2);
+    assert_eq!(d.app().session.project.root, project.root, "every bin and clip stays");
+    assert_eq!(d.app().session.project.items.len(), project.items.len());
+}
+
+/// A row Cmd/Ctrl-clicked out of the selection keeps the keyboard lead: Delete there removes neither it nor anything
+/// else, and Delete on a selected row still removes it.
+#[test]
+fn delete_on_a_deselected_row_removes_nothing() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.frames(3);
+    let (footage, items) = d.footage();
+    twirl(&mut d, footage);
+    d.frames(3);
+    d.click(&format!("project.item.{}", items[0]));
+    d.frames(2);
+    for _ in 0..2 {
+        let r = d.rect(&format!("project.item.{}", items[1]));
+        d.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "command": true}));
+        // apart, so the two clicks are not a double click
+        d.frames(30);
+    }
+    assert_eq!(d.app().session.state.project_selection, [ItemId(items[0])], "the second row is deselected again");
+    let count = d.app().session.project.items.len();
+    d.key("Delete");
+    d.frames(2);
+    assert_eq!(d.app().session.project.items.len(), count, "nothing is removed");
+
+    d.click(&format!("project.item.{}", items[2]));
+    d.frames(2);
+    d.key("Delete");
+    d.frames(2);
+    assert!(d.app().session.project.item(ItemId(items[2])).is_none(), "Delete still removes a selected row");
+    assert_eq!(d.app().session.project.items.len(), count - 1);
+}
+
 // ------------------------------------------------------------------------------------ Media Browser
 
 fn media_dir(tag: &str) -> std::path::PathBuf {

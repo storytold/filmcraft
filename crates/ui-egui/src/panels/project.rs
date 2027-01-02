@@ -1078,8 +1078,16 @@ fn apply_events(
                 actions.push(("project.moveToBin".into(), json!({"items": ids_of(&items), "bin": bin})));
             }
             BinEvent::Remove(keys) => {
-                app.ui.project_panel.rename = None;
-                actions.push(("project.delete".into(), json!({"items": ids_of(&keys)})));
+                // With no selected row under it the list names its keyboard lead, a row that is not shown as selected
+                // (closing a bin can leave the lead on the bin): a delete that holds nothing selected removes nothing.
+                let selected = |key: &ProjectKey| match key {
+                    ProjectKey::Item(id) => app.session.state.project_selection.contains(&ItemId(*id)),
+                    ProjectKey::Bin(bin) => app.ui.project_panel.selected_bin == Some(*bin),
+                };
+                if keys.iter().any(selected) {
+                    app.ui.project_panel.rename = None;
+                    actions.push(("project.delete".into(), json!({"items": ids_of(&keys)})));
+                }
             }
             BinEvent::Scrub { key: ProjectKey::Item(id), fraction, .. } => {
                 if let Some(time) = crate::panels::project_views::hover_time(&app.session.project, ItemId(id), fraction) {
