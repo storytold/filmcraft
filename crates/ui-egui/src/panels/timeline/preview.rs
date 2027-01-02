@@ -215,20 +215,28 @@ impl ClipGesture {
         match edit {
             // a drop past the last track shows the track it adds, in the panel's gesture bands
             ClipEdit::Move { clips, delta, new_track: true, .. } => {
+                let drag_kind = clips.first().and_then(|c| seq.find_item(app_clip(*c))).and_then(|(tid, _)| seq.track(tid)).map(|t| t.kind);
                 for c in clips.iter().map(|c| app_clip(*c)) {
                     if let Some((tid, it)) = seq.find_item(c)
                         && let Some(track) = seq.track(tid)
                     {
-                        g.new_tracks.push((c, track.kind, (it.start + *delta).max(Tick::ZERO), it.duration));
+                        if drag_kind.is_none_or(|k| track.kind == k) {
+                            g.new_tracks.push((c, track.kind, (it.start + *delta).max(Tick::ZERO), it.duration));
+                        } else {
+                            g.spans.insert(c, ((it.start + *delta).max(Tick::ZERO), it.duration, Some(tid)));
+                        }
                     }
                 }
             }
             ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
                 g.copy = *copy;
                 let clips: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
+                let drag_kind = clips.first().and_then(|c| seq.find_item(*c)).and_then(|(tid, _)| seq.track(tid)).map(|t| t.kind);
                 for c in &clips {
                     if let Some((tid, it)) = seq.find_item(*c) {
-                        let dest = shift_track(seq, tid, *track_delta);
+                        let same_kind = drag_kind.is_none_or(|k| seq.track(tid).is_some_and(|t| t.kind == k));
+                        let eff_delta = if same_kind { *track_delta } else { 0 };
+                        let dest = shift_track(seq, tid, eff_delta);
                         g.spans.insert(*c, ((it.start + *delta).max(Tick::ZERO), it.duration, dest));
                     }
                 }
