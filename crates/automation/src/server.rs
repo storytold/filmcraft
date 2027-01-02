@@ -63,6 +63,13 @@ pub struct ListParams {
     pub enabled_only: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SequenceInspectParams {
+    /// Item id of the sequence to inspect (default: the active sequence). Inspecting a sequence does not open it.
+    #[serde(default)]
+    pub item: Option<u64>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunParams {
     /// Command id, e.g. `sequence.addEdit`, `timeline.trim`, `effects.apply`, `file.import`.
@@ -177,6 +184,25 @@ fn media_import_params(p: MediaImportParams) -> Value {
         params["imageSequence"] = json!(seq);
     }
     params
+}
+
+/// `sequence.inspect` params for a `sequence_inspect` call.
+fn sequence_inspect_params(p: &SequenceInspectParams) -> Value {
+    p.item.map_or_else(|| json!({}), |item| json!({"item": item}))
+}
+
+/// The answer for a sequence named by `item`, without selections that may not be its own. An app older than this
+/// server reports the active sequence's selections for every sequence, and does not say whether the one it read is
+/// `active`.
+fn own_selection_only(mut sequence: Value) -> Value {
+    if let Some(fields) = sequence.as_object_mut()
+        && !fields.contains_key("active")
+    {
+        for key in ["selection", "transitionSelection", "gapSelection"] {
+            fields.remove(key);
+        }
+    }
+    sequence
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -432,11 +458,12 @@ impl FilmcraftMcp {
 
     #[tool(
         title = "Inspect the active sequence",
-        description = "The active sequence as JSON: settings, tracks, clips (ids, start/duration in ticks and frames, effects), transitions, markers, in/out, playhead, selection. 254016000000 ticks = 1 second.",
+        description = "The active sequence, or the sequence `item`, as JSON: settings, tracks, clips (ids, start/duration in ticks and frames, effects), transitions, markers, in/out, playhead, selection. 254016000000 ticks = 1 second.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn sequence_inspect(&self) -> Result<CallToolResult, McpError> {
-        wrap(self.run("sequence.inspect", json!({})).await)
+    async fn sequence_inspect(&self, Parameters(p): Parameters<SequenceInspectParams>) -> Result<CallToolResult, McpError> {
+        let sequence = self.run("sequence.inspect", sequence_inspect_params(&p)).await;
+        wrap(if p.item.is_some() { sequence.map(own_selection_only) } else { sequence })
     }
 
     #[tool(

@@ -503,6 +503,69 @@ async fn failed_output_stops_the_reader() {
     assert!(ended.is_ok(), "the server kept reading after its output failed");
 }
 
+/// `sequence_inspect` reads a sequence that is not the active one through `item`, as
+/// `sequence.inspect` does, without opening it; with no arguments it still reads the active one.
+/// The editor's selection belongs to the active sequence, so another sequence reports none.
+#[tokio::test(flavor = "multi_thread")]
+async fn sequence_inspect_reads_the_sequence_named_by_item() {
+    let mut s = demo();
+    let demo_seq = s.execute("project.inspect", json!({})).unwrap()["activeSequence"].as_u64().unwrap();
+    let other = s.execute("file.newSequence", json!({"name": "Other", "video": 1, "audio": 1})).unwrap()["sequence"].as_u64().unwrap();
+    assert_ne!(demo_seq, other);
+    s.execute("sequence.open", json!({"item": demo_seq})).unwrap();
+    let picked = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("timeline.select", json!({"clips": [picked]})).unwrap();
+    let mut c = Client::start(s);
+    c.init().await;
+    let read = |r: Value| -> Value { serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{r}"))).unwrap() };
+    let named = read(c.call(1, "sequence_inspect", json!({"item": other})).await);
+    assert_eq!(named["id"].as_u64(), Some(other), "{named}");
+    assert_eq!(named["active"], false, "{named}");
+    assert_eq!(named["selection"], json!([]), "the active sequence's selection is not the named one's: {named}");
+    assert!(named["gapSelection"].is_null(), "{named}");
+    let active = read(c.call(2, "sequence_inspect", json!({})).await);
+    assert_eq!(active["id"].as_u64(), Some(demo_seq), "{active}");
+    assert_eq!(active["active"], true, "{active}");
+    assert!(active["video"][0]["items"].as_array().is_some_and(|a| !a.is_empty()), "the demo sequence's clips: {active}");
+    assert!(active["selection"].as_array().is_some_and(|a| a.contains(&json!(picked))), "{active}");
+    let project = read(c.call(3, "project_inspect", json!({})).await);
+    assert_eq!(project["activeSequence"].as_u64(), Some(demo_seq), "inspecting a sequence does not open it: {project}");
+    let r = c.call(4, "sequence_inspect", json!({"item": 999_999})).await;
+    assert_eq!(r["result"]["isError"], true, "an id that is not a sequence is an error: {r}");
+}
+
+/// An open app older than this server answers a named sequence with the active one's selections and no `active`
+/// field. `sequence_inspect` leaves those selections out; without `item` they are the active sequence's own and stay.
+#[tokio::test]
+async fn sequence_inspect_leaves_out_selections_an_older_app_cannot_attribute() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        let (r, mut w) = s.into_split();
+        let mut lines = tokio::io::BufReader::new(r).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let id = req["params"]["params"]["item"].as_u64().unwrap_or(54);
+            let gap = json!({"track": 1, "start": 0, "end": 9});
+            let result = json!({"id": id, "video": [], "selection": [7], "transitionSelection": [8], "gapSelection": gap});
+            let line = format!("{}\n", json!({"id": req["id"], "ok": true, "result": result}));
+            w.write_all(line.as_bytes()).await.unwrap();
+        }
+    });
+    let m = FilmcraftMcp::bridge(&addr).unwrap();
+    let mut read = Vec::new();
+    for item in [Some(21), None] {
+        let r = m.sequence_inspect(Parameters(SequenceInspectParams { item })).await.unwrap();
+        read.push(serde_json::from_str::<Value>(&r.content[0].as_text().unwrap().text).unwrap());
+    }
+    assert_eq!(read[0], json!({"id": 21, "video": []}), "selections of an unknown sequence are left out");
+    assert_eq!(read[1]["id"], 54, "{}", read[1]);
+    assert_eq!(read[1]["selection"], json!([7]), "the active sequence keeps its own selection: {}", read[1]);
+    assert_eq!(read[1]["gapSelection"]["track"], 1, "{}", read[1]);
+}
+
 // ---- live mode: the open window through the ArtCraft Launcher's switch ----
 
 use crate::bridge::tests::{TOKEN, agent_server};
