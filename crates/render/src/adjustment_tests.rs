@@ -490,6 +490,20 @@ fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
                 fx(s, a, "transform");
                 set(s, a, "transform", "shutter_override", ParamValue::Bool(true));
                 set(s, a, "transform", "shutter_angle", ParamValue::Float(180.0));
+                s.p.sequence_mut(s.seq)
+                    .unwrap()
+                    .find_item_mut(a)
+                    .unwrap()
+                    .1
+                    .effect_mut("transform")
+                    .unwrap()
+                    .params
+                    .get_mut("scale_height")
+                    .unwrap()
+                    .keyframes = vec![
+                    filmcraft_project::Keyframe::new(Tick::ZERO, ParamValue::Float(100.0)),
+                    filmcraft_project::Keyframe::new(R.tick_of(24), ParamValue::Float(150.0)),
+                ];
             }),
         ),
         ("opacity 50 %", Box::new(|s, a| set(s, a, "opacity", "opacity", ParamValue::Float(50.0)))),
@@ -501,6 +515,18 @@ fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
         let (s, _) = base();
         assert!(!matches!(crate::plan::plan_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL, &s.map), crate::plan::FramePlan::Image(_)));
         assert!(!crate::plan::is_cpu_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL), "at {scale}: the plain layer goes to the GPU");
+        let (mut s, adj) = base();
+        fx(&mut s, adj, "transform");
+        set(&mut s, adj, "transform", "shutter_override", ParamValue::Bool(true));
+        set(&mut s, adj, "transform", "shutter_angle", ParamValue::Float(180.0));
+        assert!(
+            !matches!(crate::plan::plan_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL, &s.map), crate::plan::FramePlan::Image(_)),
+            "at {scale}: a static Transform with shutter override goes to the GPU"
+        );
+        assert!(
+            !crate::plan::is_cpu_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL),
+            "at {scale}: a static Transform with shutter override is GPU-eligible"
+        );
         for (what, change) in &cases {
             let (mut s, adj) = base();
             change(&mut s, adj);
