@@ -2128,6 +2128,15 @@ fn merge_ingest(earlier_ingest: Value, current_ingest: Value) -> Value {
             let current_copied = current.get("copied").and_then(Value::as_array).cloned().unwrap_or_default();
             let earlier_copied = earlier.get("copied").and_then(Value::as_array).cloned().unwrap_or_default();
             let had_copied = earlier.get("copied").is_some() || current.get("copied").is_some();
+            // what either attempt refused to transcode stays reported
+            let current_refused = current.get("notTranscoded").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut not_transcoded = earlier.get("notTranscoded").and_then(Value::as_array).cloned().unwrap_or_default();
+            let had_refused = earlier.get("notTranscoded").is_some() || current.get("notTranscoded").is_some();
+            for refused in current_refused {
+                if !not_transcoded.contains(&refused) {
+                    not_transcoded.push(refused);
+                }
+            }
             if let Some(obj) = earlier.as_object_mut() {
                 if let Some(skipped) = current.get("skipped") {
                     obj.insert("skipped".into(), skipped.clone());
@@ -2139,6 +2148,9 @@ fn merge_ingest(earlier_ingest: Value, current_ingest: Value) -> Value {
             copied.extend(current_copied);
             if had_copied {
                 earlier["copied"] = json!(copied);
+            }
+            if had_refused {
+                earlier["notTranscoded"] = json!(not_transcoded);
             }
             let mut jobs = ingest_jobs(&earlier);
             for job in current_jobs {
