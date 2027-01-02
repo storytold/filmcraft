@@ -1,5 +1,9 @@
+use filmcraft_render::graphic_clip::item_layer_specs;
+use filmcraft_render::{RenderOptions, render_clip};
+
 use super::{
-    Affine, ClipId, FilmcraftApp, ItemKind, LayerView, Pos2, Rect, Vec2, eval_layer, layer_indices, layer_local_bounds, layer_matrix, pos2, selected_graphic,
+    Affine, ClipId, FilmcraftApp, ItemKind, LayerView, Pos2, Rect, TrackItem, Vec2, eval_layer, layer_indices, layer_local_bounds, layer_matrix, pos2,
+    selected_graphic,
 };
 
 pub(super) fn sp(a: &Affine, x: f32, y: f32) -> Pos2 {
@@ -47,6 +51,34 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
         }
     }
     out
+}
+
+/// Whether `at` (graphic pixels) is in the text or shape box of a visible layer of the graphic clip `it`, gaps included.
+pub(crate) fn layer_box_at(app: &FilmcraftApp, it: &TrackItem, size: (u32, u32), at: Vec2) -> bool {
+    let layers = item_layer_specs(it, it.effect_time_at(app.session.playhead()), size);
+    layers.iter().filter(|(_, spec)| spec.enabled).any(|(_, spec)| {
+        let [left, top, right, bottom] = layer_local_bounds(spec).map(f64::from);
+        let inside = |p: Vec2| (left..=right).contains(&p.x) && (top..=bottom).contains(&p.y);
+        layer_matrix(spec).inverse().is_some_and(|m| inside(m.apply(at)))
+    })
+}
+
+/// Whether the rendered clip `it` shows something at the document point `p` or close to it. Strokes, shadows, slanted
+/// letters and effects reach out of a layer's box, move it or fill the frame, so only the picture tells.
+pub(crate) fn rendered_near(app: &FilmcraftApp, it: &TrackItem, p: Vec2) -> bool {
+    // One step of an 8-bit alpha: a faint layer still shows.
+    const VISIBLE_ALPHA: f32 = 1.0 / 255.0;
+    const HEIGHT: f32 = 540.0;
+    let (Some(seq), Some(seq_id)) = (app.session.active_sequence(), app.session.state.active_sequence) else { return false };
+    // Wide enough for the gaps in and between letters.
+    let reach = f64::from(HEIGHT) / 60.0;
+    let scale = (HEIGHT / seq.settings.height.max(1) as f32).min(1.0);
+    let sources = app.session.media.provider(app.session.project.clone(), app.session.services.clone());
+    let options = RenderOptions { scale, ..Default::default() };
+    let Some(picture) = render_clip(&app.session.project, seq_id, it.id, app.session.playhead(), options, &sources) else { return false };
+    let center = p * f64::from(scale);
+    let pixels = |middle: f64, len: usize| (middle - reach).max(0.0) as usize..((middle + reach).max(0.0) as usize).min(len);
+    pixels(center.y, picture.h).any(|y| pixels(center.x, picture.w).any(|x| picture.get(x, y)[3] >= VISIBLE_ALPHA))
 }
 
 /// Screen → graphic-canvas mapping for new layers: the selected graphic clip under the playhead

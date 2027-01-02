@@ -25,12 +25,12 @@ use craft::draw::ui::transform::{ApplyBy, HandlePlacement, RotateZone, Transform
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::pointer::with_pass_pointer;
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{ClipId, EffectDef, EffectInstance, TrackItem};
+use filmcraft_project::{ClipId, EffectDef, EffectInstance, ItemKind, TrackItem};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::panels::graphics::unscale;
+use crate::panels::graphics::{layer_box_at, rendered_near, unscale};
 use crate::state::Tool;
 
 /// The `merge` key of a drag's changes: one undo step, whichever parameters the drag changes.
@@ -505,13 +505,22 @@ fn pin_changes(pins: &Pins, part: BoxPart, start: &BoxState, now: &BoxState) -> 
         .collect()
 }
 
-/// The top-most clip at the playhead whose picture is under the document point `p`.
+/// The top-most clip at the playhead whose picture is under the document point `p`. A graphic's picture is its layers:
+/// the rest of its frame is empty and shows the clip below (#7364).
 fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
     let seq = app.session.active_sequence()?;
     let t = app.session.playhead();
     let frame = (seq.settings.width, seq.settings.height);
     let project = &app.session.project;
     seq.video_tracks.iter().rev().filter(|tr| tr.enabled).filter_map(|tr| tr.item_at(t)).filter(|it| it.enabled).find_map(|it| {
+        let graphic = project.item(it.item).is_some_and(|item| matches!(item.kind, ItemKind::Graphic { .. }));
+        if graphic && rendered_near(app, it, p) {
+            return Some(it.id);
+        }
+        // The effects can have moved the layers away from their boxes.
+        if graphic && it.has_standard_effects() {
+            return None;
+        }
         let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
         let mt = it.effect_time_at(t);
         let m = filmcraft_render::layer_matrix(project, seq, it, size, filmcraft_render::source_par(project, it.item), mt);
@@ -519,7 +528,8 @@ fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
         if !(0.0..=f64::from(size.0)).contains(&at.x) || !(0.0..=f64::from(size.1)).contains(&at.y) {
             return None;
         }
-        pin_picture_at(&it.effects, mt, size, at).then_some(it.id)
+        let shows = if graphic { layer_box_at(app, it, size, at) } else { pin_picture_at(&it.effects, mt, size, at) };
+        shows.then_some(it.id)
     })
 }
 

@@ -780,6 +780,221 @@ fn double_click_picks_the_top_picture_after_corner_pin() {
     }
 }
 
+/// The clips selected by a double click at `x, y` of the picture `pic` (0 to 1), with nothing selected before.
+fn double_click_at(d: &mut Driver, pic: [f64; 4], [x, y]: [f64; 2]) -> Vec<u64> {
+    d.exec("timeline.select", json!({"clips": []}));
+    d.exec("effects.select", json!({"none": true}));
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y, "count": 2}));
+    d.frames(20);
+    d.harness.state().session.state.selection.iter().map(|clip| clip.0).collect()
+}
+
+/// A graphic's picture is its visible layers (#7364): a double click on the empty rest of its frame selects the Motion
+/// of the clip below, or nothing, and one on a shape selects the graphic's own Motion, also after Corner Pin moved it.
+#[test]
+fn a_double_click_beside_a_graphics_layers_goes_through_it() {
+    let mut d = Driver::demo();
+    let (video, _) = d.first_clip();
+    let shape = json!({"shape": "rectangle", "position": [480, 270], "size": [240, 160], "seconds": 1});
+    let graphic = d.exec("graphics.newShape", shape)["clip"].as_u64().unwrap();
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    // Which of the two a double click leaves selected, with nothing selected before.
+    let double_click = |d: &mut Driver, x: f64, y: f64| {
+        let selected = double_click_at(d, pic, [x, y]).into_iter();
+        selected.filter(|clip| [graphic, video].contains(clip)).collect::<Vec<_>>()
+    };
+    assert_eq!(double_click(&mut d, 0.22, 0.22), [graphic], "on the shape");
+    assert_eq!(double_click(&mut d, 0.75, 0.75), [video], "beside it");
+    assert_eq!(d.selected_effect(), json!({"clip": video, "effect": "motion", "instance": 0}));
+
+    let set = |d: &mut Driver, effect: &str, param: &str, value: Value| {
+        d.exec("effects.setParam", json!({"clip": graphic, "effect": effect, "param": param, "value": value}));
+        d.frames(3);
+    };
+    assert_eq!(double_click(&mut d, 0.35, 0.22), [video], "72 px right of the shape");
+    set(&mut d, "graphic_shape", "background_size", json!(100.0));
+    set(&mut d, "graphic_shape", "background", json!(true));
+    assert_eq!(double_click(&mut d, 0.35, 0.22), [graphic], "on the shape's background");
+    set(&mut d, "graphic_shape", "background", json!(false));
+
+    d.exec("graphics.setRoll", json!({"clip": graphic, "mode": "roll", "startOffScreen": true}));
+    let start = d.harness.state().session.playhead().0;
+    d.exec("playhead.set", json!({"time": start + filmcraft_time::TICKS_PER_SECOND / 2}));
+    d.frames(3);
+    let rolling = [0.45, 0.55, 0.65, 0.75, 0.85, 0.95].map(|y| double_click(&mut d, 0.22, y));
+    assert!(rolling.contains(&vec![graphic]) && rolling.contains(&vec![video]), "on the shape halfway its roll, and beside it: {rolling:?}");
+    d.exec("graphics.setRoll", json!({"clip": graphic, "mode": "off"}));
+    d.exec("playhead.set", json!({"time": start}));
+
+    for (param, value) in [("shadow_angle", 90.0), ("shadow_distance", 960.0), ("shadow_blur", 0.0), ("shadow_opacity", 100.0)] {
+        set(&mut d, "graphic_shape", param, json!(value));
+    }
+    set(&mut d, "graphic_shape", "shadow", json!(true));
+    assert_eq!(double_click(&mut d, 0.75, 0.22), [graphic], "on the shape's own shadow");
+    assert_eq!(double_click(&mut d, 0.5, 0.22), [video], "between the shape and its own shadow");
+    set(&mut d, "graphic_shape", "shadow", json!(false));
+
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "corner_pin"}));
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "corner_pin", "param": "upper_left", "value": [960.0, 540.0]}));
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "corner_pin", "param": "upper_right", "value": [1920.0, 540.0]}));
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "corner_pin", "param": "lower_left", "value": [960.0, 1080.0]}));
+    d.frames(3);
+    assert_eq!(double_click(&mut d, 0.62, 0.62), [graphic], "on the shape in its pinned place");
+    assert_eq!(double_click(&mut d, 0.9, 0.9), [video], "beside it in the pinned frame");
+
+    d.exec("timeline.select", json!({"clips": [video]}));
+    d.exec("clip.enable", json!({"clips": [video]}));
+    d.frames(3);
+    assert_eq!(double_click(&mut d, 0.9, 0.9), Vec::<u64>::new(), "with no picture below");
+}
+
+/// With effects, what the renderer draws counts, wherever that is.
+#[test]
+fn a_double_click_on_a_graphic_with_effects_follows_the_rendered_picture() {
+    let mut d = Driver::demo();
+    let (video, _) = d.first_clip();
+    let shape = json!({"shape": "rectangle", "position": [480, 270], "size": [240, 160], "seconds": 1});
+    let graphic = d.exec("graphics.newShape", shape)["clip"].as_u64().unwrap();
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    let shadow = |softness: f64, only: bool| json!({"direction": 90.0, "distance": 960.0, "softness": softness, "opacity": 100.0, "only": only});
+    let (on_shape, near_it, right, middle, corner) = ([0.25, 0.25], [0.335, 0.25], [0.75, 0.25], [0.5, 0.25], [0.9, 0.9]);
+    let flip = ("horizontal_flip", json!({}));
+    // Squeezes the frame into its left half: the shape is then around x 0.125.
+    let pin = ("corner_pin", json!({"upper_right": [960.0, 0.0], "lower_right": [960.0, 1080.0]}));
+    for (effects, on, beside) in [
+        (vec![("gaussian_blur", json!({"blurriness": 100.0}))], near_it, right),
+        (vec![flip.clone()], right, on_shape),
+        (vec![("crop", json!({"right": 50.0, "zoom": true}))], middle, corner),
+        (vec![("invert", json!({"channel": 4}))], right, on_shape),
+        (vec![("drop_shadow", shadow(0.0, false))], right, middle),
+        (vec![("drop_shadow", shadow(40.0, true))], right, on_shape),
+        (vec![("drop_shadow", shadow(0.0, true)), flip], on_shape, right),
+        (vec![("drop_shadow", json!({"distance": 960.0, "direction": 90.0, "opacity": 0.0}))], on_shape, right),
+        (vec![pin.clone(), ("horizontal_flip", json!({}))], [0.875, 0.25], [0.125, 0.25]),
+        (vec![pin, ("drop_shadow", shadow(0.0, false))], [0.625, 0.25], [0.375, 0.25]),
+    ] {
+        for (effect, params) in &effects {
+            d.exec("effects.apply", json!({"clips": [graphic], "effect": effect}));
+            for (param, value) in params.as_object().unwrap() {
+                d.exec("effects.setParam", json!({"clip": graphic, "effect": effect, "param": param, "value": value}));
+            }
+        }
+        d.frames(3);
+        for (at, expected) in [(on, graphic), (beside, video)] {
+            let selected = double_click_at(&mut d, pic, at);
+            assert!(selected.contains(&expected), "{effects:?} at {at:?}: {selected:?}, not {expected}");
+        }
+        for (effect, _) in &effects {
+            let index = d.app().session.active_sequence().unwrap().find_item(ClipId(graphic)).unwrap().1.effects.iter().position(|e| e.effect == *effect);
+            d.exec("effects.remove", json!({"clip": graphic, "index": index}));
+        }
+    }
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "graphic_shape", "param": "opacity", "value": 3.0}));
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "horizontal_flip"}));
+    d.frames(3);
+    assert!(double_click_at(&mut d, pic, right).contains(&graphic), "on a faint shape");
+}
+
+/// A blur over the whole graphic fills the gap between two of its shapes, outside both boxes.
+#[test]
+fn a_double_click_between_two_blurred_shapes_selects_their_graphic() {
+    let mut d = Driver::demo();
+    let (video, _) = d.first_clip();
+    // 240 x 160 px each, with 80 px between them.
+    let shape = |x: i32| json!({"shape": "rectangle", "position": [x, 270], "size": [240, 160], "seconds": 1});
+    let graphic = d.exec("graphics.newShape", shape(340))["clip"].as_u64().unwrap();
+    let mut second = shape(660);
+    second["clip"] = json!(graphic);
+    assert_eq!(d.exec("graphics.newShape", second), json!({"clip": graphic, "layer": 1}));
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    let gap = [500.0 / 1920.0, 0.25];
+    assert!(double_click_at(&mut d, pic, gap).contains(&video), "nothing is drawn between the sharp shapes");
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "gaussian_blur"}));
+    d.exec("effects.setParam", json!({"clip": graphic, "effect": "gaussian_blur", "param": "blurriness", "value": 100.0}));
+    d.frames(3);
+    assert!(double_click_at(&mut d, pic, gap).contains(&graphic), "the blur of both shapes meets there");
+}
+
+/// The rendered clip at the playhead, in the sequence's pixels.
+fn rendered_clip(d: &mut Driver, clip: u64) -> filmcraft_render::Image {
+    let session = &d.app().session;
+    let sources = session.media.provider(session.project.clone(), session.services.clone());
+    let sequence = session.state.active_sequence.unwrap();
+    filmcraft_render::render_clip(&session.project, sequence, ClipId(clip), session.playhead(), Default::default(), &sources).unwrap()
+}
+
+/// A graphic stretched four times as wide as high: a click past the end of its soft shadow goes through it.
+#[test]
+fn a_double_click_past_the_shadow_of_a_stretched_graphic_goes_through_it() {
+    let mut d = Driver::demo();
+    let (video, _) = d.first_clip();
+    let shape = json!({"shape": "rectangle", "position": [840, 540], "size": [80, 400], "seconds": 1});
+    let graphic = d.exec("graphics.newShape", shape)["clip"].as_u64().unwrap();
+    d.exec("effects.apply", json!({"clips": [graphic], "effect": "drop_shadow"}));
+    for (effect, param, value) in [
+        ("motion", "uniform_scale", json!(false)),
+        ("motion", "scale", json!(50.0)),
+        ("motion", "scale_width", json!(200.0)),
+        ("drop_shadow", "direction", json!(90.0)),
+        ("drop_shadow", "distance", json!(120.0)),
+        ("drop_shadow", "softness", json!(40.0)),
+        ("drop_shadow", "opacity", json!(100.0)),
+        ("drop_shadow", "only", json!(true)),
+    ] {
+        d.exec("effects.setParam", json!({"clip": graphic, "effect": effect, "param": param, "value": value}));
+    }
+    d.frames(3);
+    let picture = rendered_clip(&mut d, graphic);
+    let row = picture.h / 2;
+    let drawn: Vec<usize> = (0..picture.w).filter(|x| picture.get(*x, row)[3] >= 1.0 / 255.0).collect();
+    let (first, last) = (drawn[0], *drawn.last().unwrap());
+    let pic = d.rect("program.picture");
+    let at = |x: usize| [x as f64 / picture.w as f64, 0.5];
+    assert!(double_click_at(&mut d, pic, at((first + last) / 2)).contains(&graphic), "on the shadow at x {first} to {last}");
+    // A click counts up to 18 px from the picture; the stretch must not widen that.
+    for x in [first - 24, last + 24] {
+        assert!(double_click_at(&mut d, pic, at(x)).contains(&video), "at x {x}, past the shadow at x {first} to {last}");
+    }
+}
+
+/// Small text with Echo is still drawn in the picture the click is checked against. The flip takes it out of its box,
+/// where a click finds the text without that picture.
+#[test]
+fn a_double_click_on_small_text_with_echo_selects_the_title() {
+    let mut d = Driver::demo();
+    let title = d.exec("graphics.newText", json!({"text": "small", "position": [400, 540], "size": 12, "seconds": 1}))["clip"].as_u64().unwrap();
+    d.exec("effects.setParam", json!({"clip": title, "effect": "motion", "param": "scale", "value": 20.0}));
+    d.exec("effects.apply", json!({"clips": [title], "effect": "horizontal_flip"}));
+    d.exec("effects.apply", json!({"clips": [title], "effect": "echo"}));
+    d.exec("effects.setParam", json!({"clip": title, "effect": "echo", "param": "count", "value": 30.0}));
+    d.frames(3);
+    let picture = rendered_clip(&mut d, title);
+    let ink = (0..picture.h).flat_map(|y| (0..picture.w).map(move |x| (x, y)));
+    let (x, y) = ink.max_by(|a, b| picture.get(a.0, a.1)[3].total_cmp(&picture.get(b.0, b.1)[3])).unwrap();
+    assert!(picture.get(x, y)[3] > 0.0);
+    let at = [x as f64 / picture.w as f64, y as f64 / picture.h as f64];
+    let pic = d.rect("program.picture");
+    assert!(double_click_at(&mut d, pic, at).contains(&title), "at {at:?}");
+}
+
+/// The top of a slanted last letter leans out of the text's box, and it can be clicked too.
+#[test]
+fn a_double_click_on_the_overhang_of_a_slanted_letter_selects_the_title() {
+    let mut d = Driver::demo();
+    let title = d.exec("graphics.newText", json!({"text": "l", "position": [600, 900], "size": 800, "seconds": 1}))["clip"].as_u64().unwrap();
+    d.exec("effects.setParam", json!({"clip": title, "effect": "graphic_text", "param": "faux_italic", "value": true}));
+    d.frames(3);
+    let picture = rendered_clip(&mut d, title);
+    let ink = (0..picture.h).flat_map(|y| (0..picture.w).map(move |x| (x, y))).filter(|(x, y)| picture.get(*x, *y)[3] > 0.9);
+    let (x, y) = ink.max_by_key(|(x, _)| *x).unwrap();
+    let at = [x as f64 / picture.w as f64, y as f64 / picture.h as f64];
+    let pic = d.rect("program.picture");
+    assert!(double_click_at(&mut d, pic, at).contains(&title), "at {at:?}");
+}
+
 /// Corner Pin gets a handle on each corner while it is the selected effect, on the corners of the
 /// picture; dragging one moves only that corner, and dragging inside the outline moves all four,
 /// each drag in one undo step (#776).
