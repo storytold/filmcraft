@@ -135,22 +135,54 @@ fn push(t: &Tx) -> Image {
     })
 }
 
+#[inline]
+fn film_component(x: f32, y: f32, p: f32) -> f32 {
+    let g = 1.0 / 2.2;
+    let v = x.max(0.0).powf(g) * (1.0 - p) + y.max(0.0).powf(g) * p;
+    v.powf(2.2)
+}
+
+fn film_row(row: &mut [f32], from: &[f32], to: &[f32], p: f32) {
+    for (dst, (x, y)) in row.iter_mut().zip(from.iter().zip(to)) {
+        *dst = film_component(*x, *y, p);
+    }
+}
+
+fn film_opaque_row(row: &mut [[f32; 4]], from: &[[f32; 4]], to: &[[f32; 4]], p: f32) {
+    for (dst, (x, y)) in row.iter_mut().zip(from.iter().zip(to)) {
+        *dst = [film_component(x[0], y[0], p), film_component(x[1], y[1], p), film_component(x[2], y[2], p), 1.0];
+    }
+}
+
+/// Keep the original gamma-2.2 mix, including for alpha. Solid rows need only
+/// one mix, and a pair of opaque rows needs no powers for the alpha channel.
+fn film_dissolve(a: &Image, b: &Image, p: f32) -> Image {
+    let mut out = Image::new(a.w, a.h);
+    let rows = out.px.as_chunks_mut::<4>().0.par_chunks_mut(a.w);
+    let from = a.px.as_chunks::<4>().0.par_chunks(a.w);
+    let to = b.px.as_chunks::<4>().0.par_chunks(a.w);
+    rows.zip(from).zip(to).for_each(|((row, from), to)| {
+        if let (Some(x), Some(y)) = (from.first(), to.first())
+            && from.iter().all(|v| v == x)
+            && to.iter().all(|v| v == y)
+        {
+            row.fill(std::array::from_fn(|i| film_component(x[i], y[i], p)));
+        } else if from.iter().zip(to).all(|(x, y)| x[3] == 1.0 && y[3] == 1.0) {
+            film_opaque_row(row, from, to, p);
+        } else {
+            film_row(row.as_flattened_mut(), from.as_flattened(), to.as_flattened(), p);
+        }
+    });
+    out
+}
+
 fn legacy(id: &str, e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
     let (w, h) = (a.w as f64, a.h as f64);
     let aspect = (a.w as f32) / (a.h as f32).max(1.0);
     let pd = p as f64;
     match id {
         "cross_dissolve" => masked(a, b, |_, _| p),
-        "film_dissolve" => {
-            // blend in a gamma-2.2-like space for a filmic, less-dippy dissolve
-            let mut out = Image::new(a.w, a.h);
-            out.px.par_iter_mut().zip(a.px.par_iter().zip(b.px.par_iter())).for_each(|(o, (x, y))| {
-                let g = 1.0 / 2.2;
-                let v = x.max(0.0).powf(g) * (1.0 - p) + y.max(0.0).powf(g) * p;
-                *o = v.powf(2.2);
-            });
-            out
-        }
+        "film_dissolve" => film_dissolve(a, b, p),
         "additive_dissolve" => {
             let (ka, kb) = ((2.0 * (1.0 - p)).min(1.0), (2.0 * p).min(1.0));
             let mut out = Image::new(a.w, a.h);

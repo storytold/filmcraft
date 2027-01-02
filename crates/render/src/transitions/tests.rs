@@ -40,6 +40,32 @@ fn mean_abs(a: &Image, b: &Image) -> f32 {
     a.px.iter().zip(&b.px).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.px.len() as f32
 }
 
+#[test]
+fn film_dissolve_matches_the_component_mix_on_flat_opaque_and_translucent_rows() {
+    // Include a solid row, above-white and negative colours, and a single translucent
+    // pixel right at the end of an otherwise opaque row.
+    let mut a = Image::filled(193, 3, [0.2, 0.1, 0.0, 0.4]);
+    let mut b = Image::filled(a.w, a.h, [1.4, 0.5, 0.13, 1.0]);
+    for y in 1..a.h {
+        for x in 0..a.w {
+            let t = x as f32 / a.w as f32;
+            a.px.as_chunks_mut::<4>().0[y * a.w + x] = [t, -t, t * 1.25, 1.0];
+            b.px.as_chunks_mut::<4>().0[y * b.w + x] = [0.25, 1.0 - t, t, 1.0];
+        }
+    }
+    b.px.as_chunks_mut::<4>().0[b.w * b.h - 1] = [0.0; 4];
+    for id in ["film_dissolve", "film_dissolve_legacy"] {
+        let e = filmcraft_project::find_effect(id).unwrap().instance();
+        for p in [0.07, 0.5, 0.83] {
+            let result = apply(&e, &a, &b, p);
+            for (actual, (x, y)) in result.px.iter().zip(a.px.iter().zip(&b.px)) {
+                let v = x.max(0.0).powf(1.0 / 2.2) * (1.0 - p) + y.max(0.0).powf(1.0 / 2.2) * p;
+                assert_eq!(actual.to_bits(), v.powf(2.2).to_bits(), "{id} at {p}");
+            }
+        }
+    }
+}
+
 fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
     filmcraft_project::Transition {
         id: filmcraft_project::TransitionId(1),
