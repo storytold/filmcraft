@@ -417,8 +417,8 @@ pub fn hover_time(project: &filmcraft_project::Project, item: ItemId, fraction: 
 
 // ------------------------------------------------------------------------------------ commands
 
-/// Parameters for `project.delete`: the selected items, else the selected bin by id (the engine
-/// deletes a named bin with everything in it). `None` when nothing is selected.
+/// Parameters for `project.delete`: the selected items and bins, else the bin selected alone by id (the
+/// engine deletes a named bin with everything in it). `None` when nothing is selected.
 pub fn clear_params(selection: &[filmcraft_project::ItemId], selected_bin: Option<u64>) -> Option<serde_json::Value> {
     if !selection.is_empty() {
         return Some(json!({}));
@@ -455,8 +455,8 @@ fn on_items(items: &[u64], command: &str, params: Value, label: &str, key: Strin
 }
 
 /// The rows of an item's context menu; `targets` are what it acts on (the selection when the item
-/// is in it, else the item).
-pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec<Node> {
+/// is in it, else the item), and `clear` what its Clear removes (`targets` and the bins selected beside them).
+pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64], clear: &[u64]) -> Vec<Node> {
     let Some(kind) = app.session.project.item(id).map(|item| item.kind.clone()) else { return Vec::new() };
     let k = |part: &str| format!("project.itemMenu.{part}");
     let one = [id.0];
@@ -519,7 +519,7 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         nodes.push(Node::submenu(I18N.t(lang(), "Proxy").to_string(), proxy).keyed(k("proxy")));
     }
     nodes.push(Node::Separator);
-    nodes.push(on_items(targets, "project.delete", json!({"items": targets}), "Clear", k("clear")));
+    nodes.push(on_items(clear, "project.delete", json!({"items": clear}), "Clear", k("clear")));
     nodes
 }
 
@@ -544,8 +544,9 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
     Node::submenu(I18N.t(lang(), "Label").to_string(), children).keyed(prefix)
 }
 
-/// The rows of a bin's context menu in the panel keyed `prefix`.
-pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
+/// The rows of a bin's context menu in the panel keyed `prefix`; `clear` is what its Clear removes: every
+/// selected bin and item when the bin is among them, else the bin (#4382).
+pub(crate) fn bin_nodes(prefix: &str, bin: u64, clear: &[u64]) -> Vec<Node> {
     let k = |part: &str| format!("{prefix}.binMenu.{part}");
     vec![
         row("projectPanel.queueBin", json!({"bin": bin}), "Send to Export Queue", k("queue")),
@@ -557,7 +558,7 @@ pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
         row("projectPanel.rename", json!({"bin": bin}), "Rename", k("rename")),
         row("file.newBin", json!({"parent": bin}), "New Bin", k("newBin")),
         Node::Separator,
-        row("project.delete", json!({"items": [bin]}), "Clear", k("clear")),
+        row("project.delete", json!({"items": clear}), "Clear", k("clear")),
     ]
 }
 
@@ -595,8 +596,8 @@ pub(crate) fn background_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
 }
 
 /// The rows of a Freeform card's menu: stacking and card size for `targets` in `bin`, whose canvas
-/// is `width` wide (unscaled), then the item's own rows.
-pub(crate) fn card_nodes(app: &FilmcraftApp, prefix: &str, id: ItemId, targets: &[u64], bin: BinId, width: f32) -> Vec<Node> {
+/// is `width` wide (unscaled), then the item's own rows ([`item_nodes`], which `clear` is for).
+pub(crate) fn card_nodes(app: &FilmcraftApp, prefix: &str, id: ItemId, (targets, clear): (&[u64], &[u64]), bin: BinId, width: f32) -> Vec<Node> {
     let k = |part: &str| format!("{prefix}.cardMenu.{part}");
     // the targets' cards in this bin: its width lays them out, not another bin's cards
     let here: Vec<u64> = targets.iter().copied().filter(|i| app.session.project.root.parent_of(ItemId(*i)) == Some(bin)).collect();
@@ -613,7 +614,7 @@ pub(crate) fn card_nodes(app: &FilmcraftApp, prefix: &str, id: ItemId, targets: 
         Node::submenu(I18N.t(lang(), "Clip Size").to_string(), size).keyed(k("size")),
         Node::Separator,
     ];
-    nodes.extend(item_nodes(app, id, targets));
+    nodes.extend(item_nodes(app, id, targets, clear));
     nodes
 }
 

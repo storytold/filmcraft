@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use craft::behavior::DropOperation;
 use craft::behavior::dock::Action;
-use craft::behavior::{ColumnKey, ColumnWidth, GesturePhase, IconId, Selection};
+use craft::behavior::{ColumnKey, ColumnWidth, GesturePhase, IconId, Selection, SelectionChange};
 use craft::browse::ui::bin::{BinEvent, BinSettings, BinState, BinView, MediaBin, OpenHow};
 use craft::browse::ui::{FreePlacement, FreeformCard};
 use craft::keymap::{CommandRef, Mods};
@@ -123,7 +123,10 @@ pub struct ProjectPanelUi {
     pub active_tab: Option<u32>,
     /// The number the next bin panel takes.
     pub next_bin: u32,
-    /// The bin selected in the panel (rename, Clear); the items' selection is the engine's.
+    /// The bin selected alone (rename, open, Clear). Bins selected together, or beside items, are in the engine's
+    /// `project_selection` with the items (#4382). Once anything else fills that selection (Select All,
+    /// `project.select` from the control channel, CLI or MCP), [`settle_selected_bin`] clears this, so Delete and
+    /// Clear act on that selection only and never take the bin along.
     pub selected_bin: Option<u64>,
     pub hover: Option<Hover>,
     /// The Project panel's zoom while a drag of its size slider holds it: the cards show it, and the preference is
@@ -133,8 +136,8 @@ pub struct ProjectPanelUi {
     pub rename: Option<ProjectKey>,
     /// Reveal in Project: the item the Project panel scrolls into view in its next pass.
     pub reveal: Option<u64>,
-    /// The panels' selection with its lead and anchor; its keys follow the engine's item
-    /// selection and `selected_bin`.
+    /// The panels' selection with its lead and anchor; its keys follow the engine's selection
+    /// (items and bins) and `selected_bin`.
     selection: Selection<ProjectKey>,
     menu: Option<HeldMenu>,
     /// The project all this is of.
@@ -340,7 +343,7 @@ pub(crate) fn navigate(app: &mut FilmcraftApp, panel: Panel, bin: Option<u64>) {
         state.shown = bin.filter(|b| *b != top).map(ProjectKey::Bin);
         state.search.clear();
     }
-    app.ui.project_panel.selected_bin = None;
+    deselect_bins(app);
 }
 
 /// How a Settings ▸ General ▸ Bins choice opens a bin.
@@ -588,11 +591,12 @@ pub(crate) fn command_states(app: &FilmcraftApp, states: &mut craft::ui::runtime
             states.set(CommandRef::new(command), CommandState::new().enabled(true).checked(view == shown));
         }
     }
-    // A bin's menu clears the bin it was opened on, which `project.delete` takes by id without a selection.
+    // A bin's menu clears the bin it was opened on (the whole selection when the bin is in it), which
+    // `project.delete` takes by id without a selection.
     if let Some(MenuTarget::Entry(ProjectKey::Bin(bin))) = app.ui.project_panel.menu.as_ref().map(|menu| &menu.target)
         && app.session.project.root.find_bin(BinId(*bin)).is_some()
     {
-        states.set(CommandRef::with_params("project.delete", json!({"items": [bin]})), CommandState::new().enabled(true));
+        states.set(CommandRef::with_params("project.delete", json!({"items": clear_targets(app, *bin)})), CommandState::new().enabled(true));
     }
 }
 
@@ -709,10 +713,46 @@ fn payload_of(drag: &ListDrag<ProjectKey>) -> Option<DragPayload> {
     (!bins.is_empty()).then_some(DragPayload::Bin(bins))
 }
 
-/// The panels' selection as the engine holds it: the selected items, then the selected bin. The
+/// The entry `id` of the engine's selection names: bins and items share one id space, and the selection holds both.
+fn key_of(project: &filmcraft_project::Project, id: ItemId) -> ProjectKey {
+    let bin = || project.root.find_bin(BinId(id.0)).is_some() || project.search_bins.iter().any(|bin| bin.id.0 == id.0);
+    if project.item(id).is_none() && bin() { ProjectKey::Bin(id.0) } else { ProjectKey::Item(id.0) }
+}
+
+/// A bin selected alone stops counting once anything (Select All, `project.select`) fills the engine's selection, so
+/// Clear cannot take it along (#4382).
+pub(crate) fn settle_selected_bin(app: &mut FilmcraftApp) {
+    if !app.session.state.project_selection.is_empty() {
+        app.ui.project_panel.selected_bin = None;
+    }
+}
+
+/// Take the bins out of the selection and leave the items: a panel that goes to another bin no longer shows them.
+fn deselect_bins(app: &mut FilmcraftApp) {
+    app.ui.project_panel.selected_bin = None;
+    let project = app.session.project.clone();
+    app.session.state.project_selection.retain(|id| matches!(key_of(&project, *id), ProjectKey::Item(_)));
+}
+
+/// The ids of everything selected in the panels: items and bins, or the bin selected alone.
+fn selected_ids(app: &FilmcraftApp) -> Vec<u64> {
+    let mut ids: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
+    ids.extend(app.ui.project_panel.selected_bin.filter(|bin| !ids.contains(bin)));
+    ids
+}
+
+/// What Clear in the context menu of the item or bin `id` removes: every selected item and bin when `id` is among
+/// them, else `id` alone (Premiere's rule, #4382).
+fn clear_targets(app: &FilmcraftApp, id: u64) -> Vec<u64> {
+    let selected = selected_ids(app);
+    if selected.contains(&id) { selected } else { vec![id] }
+}
+
+/// The panels' selection as the engine holds it: the selected items and bins, else the bin selected alone. The
 /// lead and anchor stay while they are still selected.
 fn sync_selection(app: &mut FilmcraftApp) {
-    let mut keys: Vec<ProjectKey> = app.session.state.project_selection.iter().map(|i| ProjectKey::Item(i.0)).collect();
+    let project = &app.session.project;
+    let mut keys: Vec<ProjectKey> = app.session.state.project_selection.iter().map(|i| key_of(project, *i)).collect();
     keys.extend(app.ui.project_panel.selected_bin.map(ProjectKey::Bin));
     let held = &mut app.ui.project_panel.selection;
     if held.items != keys {
@@ -721,15 +761,27 @@ fn sync_selection(app: &mut FilmcraftApp) {
     }
 }
 
-/// Write a selection the panel made back to the engine and `selected_bin`.
+/// Write a selection the panel made back to the engine: its items, then its bins, so the commands that act on the
+/// first selected item find one. A bin alone goes to `selected_bin` instead (#587).
 fn apply_selection(app: &mut FilmcraftApp, selection: Selection<ProjectKey>, actions: &mut Actions) {
-    let items: Vec<u64> = selection.items.iter().filter_map(|k| if let ProjectKey::Item(i) = k { Some(*i) } else { None }).collect();
-    let bin = selection.items.iter().find_map(|k| if let ProjectKey::Bin(b) = k { Some(*b) } else { None });
-    if items.iter().copied().ne(app.session.state.project_selection.iter().map(|i| i.0)) {
-        actions.push(("project.select".into(), json!({"items": items})));
+    let alone = if let [ProjectKey::Bin(bin)] = selection.items.as_slice() { Some(*bin) } else { None };
+    let (mut keys, bins): (Vec<ProjectKey>, Vec<ProjectKey>) = selection.items.iter().partition(|k| matches!(k, ProjectKey::Item(_)));
+    if alone.is_none() {
+        keys.extend(bins);
     }
-    app.ui.project_panel.selected_bin = bin;
+    let ids = ids_of(&keys);
+    if ids.iter().copied().ne(app.session.state.project_selection.iter().map(|i| i.0)) {
+        actions.push(("project.select".into(), json!({"items": ids})));
+    }
+    app.ui.project_panel.selected_bin = alone;
     app.ui.project_panel.selection = selection;
+}
+
+/// Whether one of `events` is the list's own Select All, which it runs when it has the keyboard focus: several rows
+/// set at once by a key without Shift. A range takes Shift, and a marquee the pointer.
+fn selects_all(ctx: &egui::Context, events: &[BinEvent<ProjectKey>]) -> bool {
+    events.iter().any(|event| matches!(event, BinEvent::Selection(SelectionChange::Set(keys)) if keys.len() > 1))
+        && ctx.input(|i| !i.modifiers.shift && !i.pointer.any_down() && !i.pointer.any_released())
 }
 
 /// The automation prefix of a panel's ids.
@@ -880,6 +932,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     };
     let mut actions: Actions = Vec::new();
     let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
+    if selects_all(&ctx, &out.events) {
+        // Select All takes the shown items and no bin, as the command does (`select_all_command`)
+        selection.items.retain(|key| matches!(key, ProjectKey::Item(_)));
+    }
     let new_item = out.footer.get(NEW_ITEM).map(|button| button.rect);
     apply_events(app, &ctx, panel, width, out.events, new_item, &mut actions);
     forget_stale_hover(app, &ctx);
@@ -968,14 +1024,15 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
         MenuTarget::Entry(ProjectKey::Bin(b)) if app.session.project.search_bins.iter().any(|sb| sb.id.0 == *b) => {
             crate::panels::project_views::search_bin_nodes(&prefix, *b)
         }
-        MenuTarget::Entry(ProjectKey::Bin(b)) => crate::panels::project_views::bin_nodes(&prefix, *b),
+        MenuTarget::Entry(ProjectKey::Bin(b)) => crate::panels::project_views::bin_nodes(&prefix, *b, &clear_targets(app, *b)),
         MenuTarget::Entry(ProjectKey::Item(i)) => {
-            let selected: Vec<u64> = app.session.state.project_selection.iter().map(|s| s.0).collect();
-            let targets = if selected.contains(i) { selected } else { vec![*i] };
+            // Clear takes the bins selected beside the item too; the other rows act on items only
+            let clear = clear_targets(app, *i);
+            let targets: Vec<u64> = clear.iter().copied().filter(|id| app.session.project.item(ItemId(*id)).is_some()).collect();
             if freeform {
-                crate::panels::project_views::card_nodes(app, &prefix, ItemId(*i), &targets, shown, width)
+                crate::panels::project_views::card_nodes(app, &prefix, ItemId(*i), (&targets, &clear), shown, width)
             } else {
-                crate::panels::project_views::item_nodes(app, ItemId(*i), &targets)
+                crate::panels::project_views::item_nodes(app, ItemId(*i), &targets, &clear)
             }
         }
         MenuTarget::Background if freeform => crate::panels::project_views::canvas_nodes(app, &prefix, shown, width),
@@ -1038,12 +1095,12 @@ fn apply_events(
             BinEvent::OpenBin { key: ProjectKey::Bin(bin), how, .. } => {
                 // in place, the bin's state already shows it
                 if how == OpenHow::InPlace {
-                    app.ui.project_panel.selected_bin = None;
+                    deselect_bins(app);
                 } else if let Err(e) = open_bin(app, ctx, panel, bin, how) {
                     app.ui.status = e;
                 }
             }
-            BinEvent::Navigate(_) => app.ui.project_panel.selected_bin = None,
+            BinEvent::Navigate(_) => deselect_bins(app),
             BinEvent::View(view) if main => actions.push(("project.view.set".into(), json!({"view": view_mode(view)}))),
             // a drag's in-flight value is its gesture's: the preference is written once, when it
             // commits, and not at all when it is cancelled
@@ -1079,7 +1136,11 @@ fn apply_events(
             }
             BinEvent::Remove(keys) => {
                 app.ui.project_panel.rename = None;
-                actions.push(("project.delete".into(), json!({"items": ids_of(&keys)})));
+                // The list names the row clicked last when it is not selected (a bin Ctrl/Cmd-clicked out of the
+                // selection, or clicked before Select All): Delete then takes the selection, as Clear does (#4382).
+                let (named, selected) = (ids_of(&keys), selected_ids(app));
+                let ids = if selected.is_empty() || named.iter().any(|id| selected.contains(id)) { named } else { selected };
+                actions.push(("project.delete".into(), json!({"items": ids})));
             }
             BinEvent::Scrub { key: ProjectKey::Item(id), fraction, .. } => {
                 if let Some(time) = crate::panels::project_views::hover_time(&app.session.project, ItemId(id), fraction) {
@@ -1449,7 +1510,8 @@ fn move_selection(app: &mut FilmcraftApp, panel: Panel, op: &str) -> Result<Valu
         "extendRight" => (Some(across), true),
         _ => (None, false),
     };
-    let selection = &app.session.state.project_selection;
+    // the bins selected beside the items take no part: only items are stepped through
+    let selection: Vec<ItemId> = app.session.state.project_selection.iter().copied().filter(|id| app.session.project.item(*id).is_some()).collect();
     let at = |id: Option<&ItemId>| id.and_then(|id| items.iter().position(|item| item == id));
     let target = match (step, at(selection.last())) {
         (None, _) if op == "moveHome" => 0,
@@ -1489,8 +1551,11 @@ fn start_rename(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String>
     let bin = params.get("bin").and_then(Value::as_u64);
     let (item, bin) = match (item, bin) {
         (None, None) => match (app.session.state.project_selection.first(), app.ui.project_panel.selected_bin) {
-            // an item selection wins over a bin clicked earlier
-            (Some(i), _) => (Some(i.0), None),
+            // the selection wins over a bin clicked earlier; its first entry is a bin when no item is selected
+            (Some(i), _) => match key_of(&app.session.project, *i) {
+                ProjectKey::Item(item) => (Some(item), None),
+                ProjectKey::Bin(bin) => (None, Some(bin)),
+            },
             (None, Some(b)) => (None, Some(b)),
             _ => return Err("select an item or bin to rename".into()),
         },
