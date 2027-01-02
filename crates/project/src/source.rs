@@ -9,33 +9,38 @@ pub fn resolve_auto_points(e: &mut EffectInstance, frame: (u32, u32), source: (u
 
 /// [`resolve_auto_points`] for the points measured in the frame only: `anchor`, measured in the
 /// source, stays "auto" and the renderer centres it in whatever size the source has.
+/// Resolve each imported key before interpolation so an automatic coordinate cannot
+/// turn the whole interval into NaN.
 pub fn resolve_frame_auto_points(e: &mut EffectInstance, frame: (u32, u32)) {
-    resolve_auto_points_sized(e, Some(frame), None);
+    for (k, p) in &mut e.params {
+        if k != "anchor" {
+            resolve_point(&mut p.value, &e.effect, k, frame);
+            for key in &mut p.keyframes {
+                resolve_point(&mut key.value, &e.effect, k, frame);
+            }
+        }
+    }
 }
 
 /// [`resolve_auto_points`] for sizes that may not be known (`None`): the points measured in the
 /// frame (`frame`) or in the source (`anchor`, `source`) then stay "auto".
 fn resolve_auto_points_sized(e: &mut EffectInstance, frame: Option<(u32, u32)>, source: Option<(u32, u32)>) {
-    for (k, p) in e.params.iter_mut() {
-        if let ParamValue::Vec2(v) = &mut p.value {
-            let Some((w, h)) = (if k == "anchor" { source } else { frame }) else { continue };
-            if let Some((fx, fy)) = effect::auto_point(&e.effect, k) {
-                if v.x.is_nan() {
-                    v.x = w as f64 * fx;
-                }
-                if v.y.is_nan() {
-                    v.y = h as f64 * fy;
-                }
-            }
-            if v.x.is_nan() {
-                v.x = w as f64 / 2.0;
-            }
-            if v.y.is_nan() {
-                v.y = if k == "end" { h as f64 } else { h as f64 / 2.0 };
-            }
+    for (k, p) in &mut e.params {
+        if let Some(size) = if k == "anchor" { source } else { frame } {
+            resolve_point(&mut p.value, &e.effect, k, size);
         }
     }
-    let _ = Vec2::ZERO;
+}
+
+fn resolve_point(value: &mut ParamValue, id: &str, k: &str, (w, h): (u32, u32)) {
+    let ParamValue::Vec2(Vec2 { x, y }) = value else { return };
+    let (fx, fy) = effect::auto_point(id, k).unwrap_or((0.5, if k == "end" { 1.0 } else { 0.5 }));
+    if x.is_nan() {
+        *x = w as f64 * fx;
+    }
+    if y.is_nan() {
+        *y = h as f64 * fy;
+    }
 }
 
 impl Project {
