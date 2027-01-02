@@ -286,7 +286,8 @@ impl EffectInstance {
         self.params.get_mut(id)
     }
     /// Values for fields absent from a saved instance. Older Flicker transitions
-    /// sampled every frame and used only the shot chosen by the pattern.
+    /// sampled every frame and used only the shot chosen by the pattern. Clone, Burn-in and Simple
+    /// Text defaults changed for new instances; saved ones without the field keep the old look.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
             ("light_leaks", _) if !self.uses_light_leak_washes() => match pd.id {
@@ -305,6 +306,9 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            ("clone", "columns") => &ParamValue::Float(2.0),
+            ("metadata_burnin", "opacity") => &ParamValue::Float(60.0),
+            ("simple_text", "bg_opacity") => &ParamValue::Float(0.0),
             // the Scientific Filter, Chorus/Flanger, Flanger and Phaser started at these before #6411; a saved instance or preset without the field keeps them
             ("scientific_filter", "order") => &ParamValue::Float(6.0),
             ("scientific_filter", "cutoff") => &ParamValue::Float(1000.0),
