@@ -1,7 +1,7 @@
 use super::common::media_root;
 use super::{
-    BTreeMap, ClipId, EngineError, FieldOptions, FieldProcessing, FrameRate, ParamValue, Result, Session, TICKS_PER_SECOND, Tick, TimeInterpolation, TrackItem,
-    Value, bad, bool_p, clips_p, edit, f64_p, json, parse_timecode, str_p, time_p,
+    BTreeMap, ClipId, EngineError, FieldOptions, FieldProcessing, FrameRate, ItemId, ParamValue, Result, Session, TICKS_PER_SECOND, Tick, TimeInterpolation,
+    TrackItem, Value, bad, bool_p, clips_p, edit, f64_p, json, parse_timecode, str_p, time_p,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -156,6 +156,143 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
     Ok(json!({"clip": id.0, "duration": dur.0}))
 }
 
+/// A deferral seen while resolving a clip's status: enough to set the thread's pending flag again.
+type ProbeDeferral = (Option<u64>, Option<u64>);
+
+/// Run `f` with a clean pending-read scope, then put the earlier state back. The returned
+/// deferral, if any, is this probe's own.
+fn isolate_probe<T>(f: impl FnOnce() -> T) -> (T, Option<ProbeDeferral>) {
+    let earlier = filmcraft_media::pending::save();
+    let result = f();
+    let deferred = filmcraft_media::pending::take();
+    let own = deferred.then(|| (filmcraft_media::pending::available_bytes(), filmcraft_media::pending::requested_chunk()));
+    filmcraft_media::pending::restore(earlier);
+    (result, own)
+}
+
+fn signal_probe_deferral(deferral: Option<ProbeDeferral>) {
+    if let Some((available, chunk)) = deferral {
+        match (available, chunk) {
+            (Some(available), Some(chunk)) => {
+                let _ = filmcraft_media::pending::would_block_with_request(available, chunk);
+            }
+            (Some(available), None) => {
+                let _ = filmcraft_media::pending::would_block_with(available);
+            }
+            _ => filmcraft_media::pending::mark(),
+        }
+    }
+}
+
+/// What the deinterlacing source stage does for `clip` in the active sequence, for the results of the
+/// commands that change it and for the Effect Controls: whether it runs, where it comes from, the
+/// field order it uses (and whether that is a guess) and notes on what it can't do.
+pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
+    let (status, field_deferral, proxy_deferral) = deinterlace_status_inner(s, clip);
+    signal_probe_deferral(field_deferral.or(proxy_deferral));
+    status
+}
+
+fn deinterlace_status_inner(s: &Session, clip: ClipId) -> (Option<Value>, Option<ProbeDeferral>, Option<ProbeDeferral>) {
+    let q = match s.active_sequence() {
+        Some(q) => q,
+        None => return (None, None, None),
+    };
+    let (_, item) = match q.find_item(clip) {
+        Some(item) => item,
+        None => return (None, None, None),
+    };
+    let ((status, field_deferral), proxy_deferral) = isolate_probe(|| deinterlace_status_of(s, clip, item));
+    let status = match status {
+        Some(mut value) if field_deferral.is_some() => {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("fieldOrderPending".into(), json!(true));
+                if let Some(notes) = object.get_mut("notes").and_then(Value::as_array_mut) {
+                    notes.retain(|note| {
+                        note.as_str()
+                            .is_none_or(|text| !text.contains("(assumed: the media does not say)") && !text.contains("(the media says it is progressive)"))
+                    });
+                    notes.push(json!("Field order detection is pending: the media header is still loading."));
+                }
+            }
+            Some(value)
+        }
+        other => other,
+    };
+    (status, field_deferral, proxy_deferral)
+}
+
+fn deinterlace_status_of(s: &Session, clip: ClipId, item: &filmcraft_project::TrackItem) -> (Option<Value>, Option<ProbeDeferral>) {
+    // A project saved before field orders were recorded has none: the file is asked, and only then
+    // (never when the project opens). Its deferral is kept separate from a proxy open's: a known
+    // field order must not report pending detection while a proxy is loading.
+    let (opened, field_deferral) = if filmcraft_render::deinterlace::needs_opened_info(&s.project, item) {
+        isolate_probe(|| s.media.full_res_source(&s.project, item.item, &*s.services))
+    } else {
+        (None, None)
+    };
+    let mut st = filmcraft_render::deinterlace::status(&s.project, item, opened.as_ref().map(|o| o.info()));
+    let method = filmcraft_render::deinterlace::params_of(item).map(|p| p.method.id());
+    // the original is missing or damaged and its proxy is what the monitors show: no stage there
+    let mut proxy_unknown = false;
+    if st.active {
+        let damaged = s.media.original_damaged_cached(&s.project, item.item);
+        let cached_proxy = s.media.proxy_in_use(&s.project, item.item, &*s.services, false).is_some();
+        let offline = original_is_offline(s, item.item);
+        let original_known = original_is_known(s, item.item, opened.as_ref());
+        // A cached, healthy original is shown regardless of its proxy: proxy loading can only
+        // affect source selection when the original is unknown, offline or confirmed damaged.
+        let proxy_can_matter = !original_known || offline || damaged;
+        let (proxy_opened, proxy_deferral) =
+            if proxy_can_matter { isolate_probe(|| s.media.proxy_in_use(&s.project, item.item, &*s.services, true)) } else { (None, None) };
+        let proxy_pending = proxy_deferral.is_some();
+        let bypassed = s.media.proxy_standing_in(&s.project, item.item, &*s.services, false).is_some()
+            || (damaged && (cached_proxy || proxy_opened.is_some()))
+            || (offline && proxy_opened.is_some());
+        if bypassed {
+            st.bypassed_for_proxy();
+        } else if offline && !proxy_pending {
+            // missing original with no proxy that opens: the monitors show the offline slate, not the stage
+            st.skipped_for_offline_slate();
+        } else if proxy_pending || (s.media.has_current_proxy(&s.project, item.item) && !original_known) {
+            // the original was never read here, or its configured proxy is still loading: whether
+            // the proxy stands in stays unknown until the open settles. A resolved original with
+            // a completed unsuccessful proxy open is known not to be bypassed.
+            proxy_unknown = true;
+        }
+    }
+    (
+        Some(json!({
+            "clip": clip.0,
+            "active": st.active,
+            "bypassed": if proxy_unknown { Value::Null } else { json!(st.bypassed) },
+            "proxyUnknown": proxy_unknown,
+            "source": st.origin.map(|o| match o {
+                filmcraft_render::deinterlace::Origin::FieldOptions => "fieldOptions",
+            }),
+            "method": method,
+            "fieldOrder": st.field_order.label(),
+            "fieldOrderAssumed": st.assumed,
+            "fieldOrderPending": false,
+            "notes": st.notes.iter().map(|n| n.text()).collect::<Vec<_>>(),
+        })),
+        field_deferral,
+    )
+}
+
+/// Whether the original of `item` was resolved (or is recorded offline) without opening it again:
+/// a deferred open's temporary slate says nothing, and the monitors may have read it since.
+fn original_is_known(s: &Session, item: ItemId, opened: Option<&filmcraft_media::SharedSource>) -> bool {
+    let root = s.project.resolve_media(item).map_or(item, |(root, _, _)| root);
+    opened.is_some_and(|o| !o.is_offline_slate()) || s.media.offline_status(root).is_some() || s.media.cached(root).is_some_and(|c| !c.is_offline_slate())
+}
+
+/// Whether the original of `item` is recorded offline (missing or unreadable), from the cache only.
+fn original_is_offline(s: &Session, item: ItemId) -> bool {
+    let root = s.project.resolve_media(item).map_or(item, |(root, _, _)| root);
+    s.media.offline_status(root).is_some_and(|st| !st.frame_level)
+}
+
 pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = video_clips(s, p);
     if clips.is_empty() {
@@ -176,7 +313,11 @@ pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"clips": clips.len()}))
+    // what the setting does, per clip (Flicker Removal is stored but nothing applies it yet)
+    let earlier = filmcraft_media::pending::save();
+    let status: Vec<Value> = clips.iter().filter_map(|c| deinterlace_status_inner(s, *c).0).collect();
+    filmcraft_media::pending::restore(earlier);
+    Ok(json!({"clips": clips.len(), "status": status}))
 }
 
 pub(super) fn set_interpolation(s: &mut Session, p: &Value, m: TimeInterpolation) -> Result<Value> {

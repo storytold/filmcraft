@@ -257,6 +257,7 @@ impl AnimatedSource {
                 color_assumed: None,
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                field_order: None,
             }),
             audio_streams: Vec::new(),
             container: format.codec().into(),
@@ -369,6 +370,11 @@ impl MediaSource for AnimatedSource {
     }
 
     /// Animated image files do not provide audio.
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let index = self.index_at(req.time);
+        index < self.starts.len() && self.is_cached(index)
+    }
+
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<AudioBuffer> {
         Err(MediaError::NoStream("audio"))
     }

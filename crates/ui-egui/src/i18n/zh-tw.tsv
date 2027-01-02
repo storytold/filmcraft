@@ -3602,3 +3602,5 @@
 	Color Grading Section	色彩分級區段
 	Read Video Scopes	讀取視訊示波器
 audio.volume	Level	音量
+	Warning: {warning}	警告: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	匯出缺少字幕：{error}

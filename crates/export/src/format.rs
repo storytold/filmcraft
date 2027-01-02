@@ -1,4 +1,4 @@
-use super::output::OutputSink;
+use super::output::{OutputSink, SinkExclusiveBatch, SinkExclusiveStaged, SinkStaging};
 use super::run::validate_range;
 use super::{
     Arc, AudioCodec, AudioSettings, BitrateMode, Deserialize, ExportEffects, ExportError, ExportMetadata, ExrCompression, FieldOrder, FrameRate, GpuRendering,
@@ -413,6 +413,16 @@ pub struct ExportSettings {
     /// writing `path` (hosts without a filesystem: the web app offers the file as a download).
     #[serde(skip)]
     pub sink: Option<OutputSink>,
+    /// Host-backed temporary storage for a filesystem-free sink's stills.
+    #[serde(skip)]
+    pub sink_staging: Option<SinkStaging>,
+    /// Atomic publication of an exclusive in-memory export's whole file set, when the host offers it.
+    #[serde(skip)]
+    pub sink_exclusive_batch: Option<SinkExclusiveBatch>,
+    /// Atomic publication of host-staged export files without copying their payloads, when the host
+    /// offers it. Such exports are staged in the host's staging area instead of in memory.
+    #[serde(skip)]
+    pub sink_exclusive_staged: Option<SinkExclusiveStaged>,
     /// An already-created primary output file. Internal callers use this to retain an exclusive
     /// reservation made while choosing an output name, rather than reopening that path later.
     /// MP4 video outputs require read and write access for fast-start finalization.
@@ -526,6 +536,9 @@ impl Default for ExportSettings {
             h264_pass: H264Pass::Single,
             signal: ColorSignal::default(),
             sink: None,
+            sink_staging: None,
+            sink_exclusive_batch: None,
+            sink_exclusive_staged: None,
             output_file: None,
             exclusive_output: false,
         }

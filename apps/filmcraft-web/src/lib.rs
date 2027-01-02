@@ -215,6 +215,7 @@ pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), 
     // project opens and nothing from an earlier visit is recovered.
     let host = host::Bridge::connect(&canvas);
     let in_host_mode = host.is_some();
+    fs::set_hosted(in_host_mode);
 
     let isolated = js_sys::Reflect::get(&js_sys::global(), &"crossOriginIsolated".into()).ok().and_then(|v| v.as_bool()).unwrap_or(false);
     // Frame rendering runs cooperatively on this thread. wasm threads need a cross-origin
@@ -271,8 +272,6 @@ pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), 
                 filmcraft_ui_egui::framework::install_web(&cc.egui_ctx, services);
                 set_context(cc.egui_ctx.clone());
                 let ctx = cc.egui_ctx.clone();
-                let data_wake = ctx.clone();
-                fs::set_on_data(move || data_wake.request_repaint());
                 // Host mode: written files (saved projects, exports, …) are handed to the host
                 // instead of downloading, and it opens the files it sends. Otherwise the app
                 // offers what it writes as a browser download.
@@ -301,6 +300,11 @@ pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), 
                 }
                 let mut app = FilmcraftApp::new(session, &ctx)
                     .with_font_source(filmcraft_ui_egui::appearance::FontSource::default().with_fetcher(Arc::new(fonts::BrowserFetcher)));
+                let data_wake = ctx.clone();
+                fs::set_on_data(move || {
+                    filmcraft_ui_egui::frames::FrameServer::media_data_arrived();
+                    data_wake.request_repaint();
+                });
                 app.hooks.request_language_font = Some(Box::new(request_language_font));
                 let wake = ctx.clone();
                 let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::new(move || wake.request_repaint()));

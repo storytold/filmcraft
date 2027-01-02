@@ -3734,3 +3734,5 @@
 	{added} added to the export queue	{added} adicionados à fila de exportação
 	{added} added to the export queue, {skipped} skipped: {details}	{added} adicionados à fila de exportação, {skipped} ignorados: {details}
 	bin must be a Project bin id, not {value}	A pasta deve ser um ID de pasta do projeto, não {value}
+	Warning: {warning}	Aviso: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	Faltam legendas na exportação: {error}

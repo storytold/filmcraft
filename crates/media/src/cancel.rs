@@ -34,6 +34,7 @@ thread_local! {
     static DRAFT: Cell<bool> = const { Cell::new(false) };
     static BACKGROUND: Cell<bool> = const { Cell::new(false) };
     static EXACT: Cell<bool> = const { Cell::new(false) };
+    static PLAYBACK: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run `f` as background work when `on` (restoring the previous hint after): a thumbnail, not a
@@ -108,6 +109,23 @@ pub fn catch_up() -> Option<Tick> {
     CATCH_UP.with(Cell::get)
 }
 
+/// Mark the work running on this thread as playback catch-up (restoring the previous hint after).
+pub fn with_playback<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PLAYBACK.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(PLAYBACK.with(|c| c.replace(on)));
+    f()
+}
+
+/// Whether the work running on this thread is playback catch-up.
+pub fn playback() -> bool {
+    PLAYBACK.with(Cell::get)
+}
+
 /// The hints of the work running on this thread ([`with_cancel`], [`with_catch_up`],
 /// [`with_draft`], [`with_background`], [`with_exact`]), to carry them to another thread doing part
 /// of that work.
@@ -118,12 +136,13 @@ pub struct Context {
     draft: bool,
     background: bool,
     exact: bool,
+    playback: bool,
 }
 
 impl Context {
     /// This thread's hints.
     pub fn current() -> Self {
-        Context { cancel: shared::Context::current(), catch_up: catch_up(), draft: draft(), background: background(), exact: exact() }
+        Context { cancel: shared::Context::current(), catch_up: catch_up(), draft: draft(), background: background(), exact: exact(), playback: playback() }
     }
 
     /// Run `f` with these hints, restoring this thread's however `f` ends (a pool thread must
@@ -134,6 +153,7 @@ impl Context {
             draft: bool,
             background: bool,
             exact: bool,
+            playback: bool,
         }
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -141,6 +161,7 @@ impl Context {
                 DRAFT.with(|c| c.set(self.draft));
                 BACKGROUND.with(|c| c.set(self.background));
                 EXACT.with(|c| c.set(self.exact));
+                PLAYBACK.with(|c| c.set(self.playback));
             }
         }
         let _restore = Restore {
@@ -148,6 +169,7 @@ impl Context {
             draft: DRAFT.with(|c| c.replace(self.draft)),
             background: BACKGROUND.with(|c| c.replace(self.background)),
             exact: EXACT.with(|c| c.replace(self.exact)),
+            playback: PLAYBACK.with(|c| c.replace(self.playback)),
         };
         self.cancel.run(f)
     }

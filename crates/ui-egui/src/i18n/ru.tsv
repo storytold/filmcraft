@@ -3770,3 +3770,5 @@
 	{added} added to the export queue	{added} добавлено в очередь экспорта
 	{added} added to the export queue, {skipped} skipped: {details}	{added} добавлено в очередь экспорта, {skipped} пропущено: {details}
 	bin must be a Project bin id, not {value}	Корзина должна быть идентификатором корзины проекта, а не {value}
+	Warning: {warning}	Предупреждение: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	В экспорте отсутствуют субтитры: {error}

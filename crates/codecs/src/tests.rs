@@ -1,6 +1,6 @@
 //! Oracle-backed tests (skipped when ffmpeg is unavailable).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +9,8 @@ use filmcraft_media::FrameRequest;
 use filmcraft_media::reader::{ByteReader, MemReader};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
-pub(crate) fn ffmpeg() -> Option<&'static str> {
-    ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].into_iter().find(|p| std::path::Path::new(p).exists())
+pub(crate) fn ffmpeg() -> Option<PathBuf> {
+    filmcraft_testkit::ffmpeg_or_skip(concat!(module_path!(), ": ffmpeg"))
 }
 
 /// The crate's fixture folder, which its integration tests share. `None` without ffmpeg: every
@@ -21,8 +21,22 @@ fn dir() -> Option<PathBuf> {
     Some(filmcraft_testkit::fixtures_dir("codecs"))
 }
 
-fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
+pub(crate) fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
     Some(std::fs::read(fixture_path(name, args)?).ok()?.into())
+}
+
+/// A fixture a test cannot pass without: missing ffmpeg skips, but a fixture generation or read
+/// failure after ffmpeg was found is an error, and a failure under `FILMCRAFT_REQUIRE_ORACLES=1`.
+pub(crate) fn required_fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
+    let ff = ffmpeg()?;
+    let out = dir()?.join(name);
+    let made = filmcraft_testkit::fixtures::generate_with_ffmpeg(&ff, &out, args);
+    let bytes = made.and_then(|p| std::fs::read(p).ok());
+    match bytes {
+        Some(bytes) => Some(bytes.into()),
+        None if filmcraft_testkit::oracles_required() => panic!("required fixture {name} could not be generated or read"),
+        None => None,
+    }
 }
 
 /// Arguments ffmpeg opens its output for and then fails on: H.263 has no 100x100 picture size.
@@ -370,13 +384,10 @@ fn matroska_reordered_video_without_default_duration_keeps_its_rate() {
 /// Path of a fixture under `target/fixtures/codecs/`, generated with ffmpeg when missing
 /// (`None` when ffmpeg or the encoder is unavailable).
 pub(crate) fn fixture_path(name: &str, args: &[&str]) -> Option<PathBuf> {
-    let Some(ff) = ffmpeg() else {
-        eprintln!("ffmpeg not found; skipping");
-        return None;
-    };
+    let ff = ffmpeg()?;
     // Tests in other processes may want the same fixture at once, so ffmpeg writes a file of its
     // own that is published whole.
-    filmcraft_testkit::fixtures::generate_with_ffmpeg(Path::new(ff), &dir()?.join(name), args)
+    filmcraft_testkit::fixtures::generate_with_ffmpeg(&ff, &dir()?.join(name), args)
 }
 
 /// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and

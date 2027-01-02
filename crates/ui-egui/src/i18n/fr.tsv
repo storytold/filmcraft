@@ -3789,3 +3789,5 @@
 	{added} added to the export queue	{added} ajoutés à la file d'attente d'exportation
 	{added} added to the export queue, {skipped} skipped: {details}	{added} ajoutés à la file d'attente d'exportation, {skipped} ignorés : {details}
 	bin must be a Project bin id, not {value}	Le chutier doit être un identifiant de chutier du projet, et non {value}
+	Warning: {warning}	Avertissement: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	Il manque des sous-titres à l’exportation : {error}

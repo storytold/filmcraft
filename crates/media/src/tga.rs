@@ -12,7 +12,19 @@ pub fn decode(name: &str, bytes: &[u8]) -> Result<Raster> {
         craft_tga::Error::Unsupported(kind) => MediaError::Unsupported(format!("{name}: Targa image type {kind}")),
         other => MediaError::Decode(format!("{name}: {other}")),
     })?;
-    Ok(Raster { width: image.width, height: image.height, rgba: image.rgba, has_alpha: image.has_alpha, orientation: Orientation::NoTransforms })
+    let orientation = origin_orientation(bytes.get(17).copied().unwrap_or(0));
+    Ok(Raster { width: image.width, height: image.height, rgba: image.rgba, has_alpha: image.has_alpha, orientation })
+}
+
+/// The transform the decoder applies to bring the file's origin to the top left: bit 5 of the
+/// descriptor is the top origin and bit 4 the right origin.
+fn origin_orientation(descriptor: u8) -> Orientation {
+    match (descriptor & 0x20 != 0, descriptor & 0x10 != 0) {
+        (true, false) => Orientation::NoTransforms,
+        (false, false) => Orientation::FlipVertical,
+        (true, true) => Orientation::FlipHorizontal,
+        (false, true) => Orientation::Rotate180,
+    }
 }
 
 /// The size [`decode`] reports for this file, from its header alone: width and height
@@ -25,7 +37,8 @@ pub fn geometry(bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > craft_tga::Limits::default().max_pixels {
         return None;
     }
-    Some((u32::from(w), u32::from(h), Orientation::NoTransforms))
+    let orientation = origin_orientation(bytes.get(17).copied().unwrap_or(0));
+    Some((u32::from(w), u32::from(h), orientation))
 }
 
 /// Film's Targa ceiling is the 2^28-pixel limit alone, as with its previous decoder: the shared

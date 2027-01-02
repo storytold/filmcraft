@@ -8,6 +8,7 @@ use filmcraft_frame::VideoFrame;
 
 struct Entry {
     frame: Arc<VideoFrame>,
+    turns: u8,
     bytes: usize,
     stamp: u64,
 }
@@ -31,13 +32,18 @@ impl<K: Eq + Hash + Clone> FrameCache<K> {
     }
 
     pub fn get(&self, k: &K) -> Option<Arc<VideoFrame>> {
+        self.get_with_turns(k).map(|(frame, _)| frame)
+    }
+
+    /// A cached frame and the clockwise quarter turns from its coded rows to its upright picture.
+    pub fn get_with_turns(&self, k: &K) -> Option<(Arc<VideoFrame>, u8)> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.clock += 1;
         let c = g.clock;
         match g.map.get_mut(k) {
             Some(e) => {
                 e.stamp = c;
-                let f = e.frame.clone();
+                let f = (e.frame.clone(), e.turns);
                 g.hits += 1;
                 Some(f)
             }
@@ -49,11 +55,16 @@ impl<K: Eq + Hash + Clone> FrameCache<K> {
     }
 
     pub fn insert(&self, k: K, frame: Arc<VideoFrame>) {
+        self.insert_with_turns(k, frame, 0);
+    }
+
+    /// Store a frame together with its display turns, so one lookup returns both.
+    pub fn insert_with_turns(&self, k: K, frame: Arc<VideoFrame>, turns: u8) {
         let bytes = frame.byte_size();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.clock += 1;
         let stamp = g.clock;
-        if let Some(old) = g.map.insert(k, Entry { frame, bytes, stamp }) {
+        if let Some(old) = g.map.insert(k, Entry { frame, turns, bytes, stamp }) {
             g.bytes -= old.bytes;
         }
         g.bytes += bytes;

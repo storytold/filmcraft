@@ -3752,3 +3752,5 @@
 	{added} added to the export queue	{added}개를 내보내기 대기열에 추가함
 	{added} added to the export queue, {skipped} skipped: {details}	{added}개를 내보내기 대기열에 추가함, {skipped}개 건너뜀: {details}
 	bin must be a Project bin id, not {value}	빈에는 프로젝트 빈 ID를 지정해야 합니다({value}은(는) 사용할 수 없음)
+	Warning: {warning}	경고: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	내보내기에 캡션이 없습니다: {error}

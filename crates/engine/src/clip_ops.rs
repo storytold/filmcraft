@@ -85,6 +85,7 @@ use subclip::{audio_channels, edit_subclip, make_subclip, modify_timecode};
 pub(crate) use track_channels::fit_to_tracks;
 pub use track_channels::{item_audio_channels, selected_clip_channels};
 pub(crate) use video_options::add_frame_hold;
+pub use video_options::deinterlace_status;
 use video_options::{field_options, fit_fill, frame_hold_options, insert_frame_hold_segment, set_interpolation};
 
 /// The new commands.

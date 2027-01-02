@@ -60,6 +60,14 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .automation_key("export.queue")
         .show(ui)
         .events;
+    for it in &values {
+        let Some(warning) = it["warning"].as_str() else { continue };
+        let shown = match (it["warningTemplate"].as_str(), it["warningReason"].as_str()) {
+            (Some(template), Some(reason)) => crate::i18n::fmt(crate::i18n::t(template), &[("error", reason)]),
+            _ => crate::i18n::t(warning).to_owned(),
+        };
+        Text::new(tlf!("Warning: {warning}", warning = shown)).role(TypeRole::Caption).show(ui);
+    }
     // RenderItemId is opaque; map the reported key back to the engine id in the same snapshot.
     let id_of = |key| items.iter().position(|item| item.id == key).and_then(|i| values[i]["id"].as_u64());
     // Events belong to this pass only; a second pass receives no first-pass input.

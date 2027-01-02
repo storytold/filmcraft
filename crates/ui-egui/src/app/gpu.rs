@@ -39,6 +39,7 @@ impl FilmcraftApp {
                     compositor,
                     texture: None,
                     last_key: None,
+                    last_generation: None,
                     size: (0, 0),
                     last_ms: 0.0,
                     broken,
@@ -71,11 +72,13 @@ impl FilmcraftApp {
         }
     }
 
-    /// Composite a plan on the GPU and return the egui texture showing it.
-    pub fn gpu_present(&mut self, key: FrameKey, plan: &frames::GpuPlan) -> Option<(egui::TextureId, (u32, u32))> {
+    /// Composite a plan on the GPU and return the egui texture showing it. `generation` is the
+    /// plan's publication token from the same cache read as the plan.
+    pub fn gpu_present(&mut self, key: FrameKey, plan: &frames::GpuPlan, generation: Option<u64>) -> Option<(egui::TextureId, (u32, u32))> {
         self.drop_broken_gpu();
         let g = self.gpu.as_mut()?;
         if g.last_key == Some(key)
+            && g.last_generation == generation
             && g.presented_epoch == self.session.document_epoch
             && let Some(t) = g.texture
         {
@@ -108,6 +111,7 @@ impl FilmcraftApp {
         g.presented_view = Some(view);
         g.presented_epoch = self.session.document_epoch;
         g.last_key = Some(key);
+        g.last_generation = generation;
         g.size = size;
         Some((id, size))
     }

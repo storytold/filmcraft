@@ -503,7 +503,8 @@ fn a_browser_locate_asks_the_script_marks_question() {
     assert!(d.dialog_id("linkMedia").is_some(), "Link Media is open");
     let ctx = d.harness.ctx.clone();
     let params = json!({"item": item, "force": true, "relinkOthers": false});
-    assert!(filmcraft_ui_egui::panels::media_dialogs::locate_answered(&ctx, params, replacement.clone()).is_ok());
+    let instance = filmcraft_ui_egui::panels::media_dialogs::current_link_dialog(&ctx).expect("Link Media instance");
+    assert!(filmcraft_ui_egui::panels::media_dialogs::locate_answered(&ctx, params, replacement.clone(), instance, d.app().session.document_epoch));
     d.frames(4);
     let question = d.dialog_id("linkMedia.scriptMarks").expect("the Script-marks question");
     d.ok("ui.dialog.confirm", json!({"dialog": question, "choice": "proceed"}));

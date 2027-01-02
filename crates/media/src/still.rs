@@ -114,6 +114,18 @@ fn transposes(orientation: Orientation) -> bool {
     matches!(orientation, Orientation::Rotate90 | Orientation::Rotate90FlipH | Orientation::Rotate270 | Orientation::Rotate270FlipH)
 }
 
+/// The clockwise quarter turns that take a row-preserving coded reading of an upright picture back
+/// to upright, for EXIF `orientation`. A horizontal mirror leaves the rows in place, so every
+/// orientation splits into that row-preserving mirror and whole quarter turns (see [`crate::coded`]).
+pub(crate) fn display_turns(orientation: Orientation) -> u8 {
+    match orientation {
+        Orientation::NoTransforms | Orientation::FlipHorizontal => 0,
+        Orientation::Rotate90 | Orientation::Rotate270FlipH => 1,
+        Orientation::Rotate180 | Orientation::FlipVertical => 2,
+        Orientation::Rotate270 | Orientation::Rotate90FlipH => 3,
+    }
+}
+
 /// The size [`StillSource::decode`] would report for the still `name` in `bytes`, and
 /// the orientation its decoder would apply, read from the file's headers alone: no
 /// picture is decoded and nothing is retained, so a caller that only needs to compare
@@ -121,14 +133,27 @@ fn transposes(orientation: Orientation) -> bool {
 /// dispatch mirrors the open path, format by format, and each format's answer comes
 /// from the same header its decoder reads. `None` when the file is not a still we
 /// open or its geometry cannot be read without decoding: Radiance HDR, whose
-/// resolution line only its decoder reads. An HDR picture is never turned by its
-/// decoder, so its stored size is the size an import recorded; skipping it here can
-/// only miss a file that changed size on disk after it was imported. PhotoCraft's dimensions
-/// come from its embedded PNG, which requires opening the bundle.
+/// resolution line only its decoder reads. Its axis order turns the picture upright, but
+/// skipping it here can only miss a file that changed size on disk after it was imported.
+/// PhotoCraft's dimensions come from its embedded PNG, which requires opening the bundle.
 pub fn probe_geometry(name: &str, bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
+    probe_geometry_inner(name, bytes, true)
+}
+
+/// Like [`probe_geometry`], but an AVIF reports no orientation transform. The load-time
+/// legacy still migration must not mistake a replacement AVIF at a linked path for a still
+/// imported before EXIF orientation was applied: AVIF probes already returned upright
+/// dimensions and no transform when that migration was written.
+pub fn probe_geometry_for_migration(name: &str, bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
+    probe_geometry_inner(name, bytes, false)
+}
+
+fn probe_geometry_inner(name: &str, bytes: &[u8], avif_orientation: bool) -> Option<(u32, u32, Orientation)> {
     if avif::sniff(bytes) {
+        // The shared AVIF probe already applies `irot` and returns upright dimensions.
         let (w, h) = craft_image_codecs::probe_size(bytes).ok()?;
-        return (u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((w, h, Orientation::NoTransforms));
+        let orientation = if avif_orientation { avif::orientation(bytes) } else { Orientation::NoTransforms };
+        return (u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((w, h, orientation));
     }
     if exr::sniff(bytes) {
         return exr::geometry(name, bytes);
@@ -214,6 +239,16 @@ impl std::io::Seek for BoundedReader<'_> {
 /// even with an IFD at the end of the file) are probed via `Read + Seek` without
 /// reading pixel data or rejecting by total file size.
 pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u32, u32, Orientation)> {
+    probe_geometry_reader_inner(name, r, true)
+}
+
+/// Like [`probe_geometry_reader`] for the load-time legacy still migration; see
+/// [`probe_geometry_for_migration`].
+pub fn probe_geometry_reader_for_migration(name: &str, r: &dyn crate::ByteReader) -> Option<(u32, u32, Orientation)> {
+    probe_geometry_reader_inner(name, r, false)
+}
+
+fn probe_geometry_reader_inner(name: &str, r: &dyn crate::ByteReader, avif_orientation: bool) -> Option<(u32, u32, Orientation)> {
     const SNIFF_MAX: u64 = 64 * 1024;
     const HEADER_PREFIX_MAX: u64 = 1024 * 1024;
     const HEADER_READ_BUDGET: u64 = 16 * 1024 * 1024;
@@ -222,7 +257,7 @@ pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u
     if len <= SNIFF_MAX {
         let mut buf = vec![0u8; usize::try_from(len).ok()?];
         r.read_at(0, &mut buf).ok()?;
-        return probe_geometry(name, &buf);
+        return probe_geometry_inner(name, &buf, avif_orientation);
     }
 
     let mut prefix = vec![0u8; SNIFF_MAX as usize];
@@ -249,11 +284,11 @@ pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u
             for entry in craft_media::isobmff::boxes::boxes(&prefix).allow_truncated() {
                 let entry = entry.ok()?;
                 if entry.truncated && entry.kind == b"mdat" {
-                    return probe_geometry(name, &prefix[..entry.offset]);
+                    return probe_geometry_inner(name, &prefix[..entry.offset], avif_orientation);
                 }
             }
         }
-        return probe_geometry(name, &prefix);
+        return probe_geometry_inner(name, &prefix, avif_orientation);
     }
     if !sniff(name, &prefix) {
         return None;
@@ -313,6 +348,7 @@ impl StillSource {
                 color_assumed: None,
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                field_order: None,
             }),
             audio_streams: Vec::new(),
             container: "Image".into(),
@@ -334,6 +370,17 @@ impl MediaSource for StillSource {
     fn video_frame(&self, _req: FrameRequest) -> Result<Arc<VideoFrame>> {
         Ok(self.frame.clone())
     }
+    fn video_frame_unturned(&self, _req: FrameRequest) -> Result<(Arc<VideoFrame>, u8)> {
+        let turns = display_turns(self.orientation);
+        if turns == 0 || !crate::coded::is_active() {
+            return Ok((self.frame.clone(), 0));
+        }
+        Ok((Arc::new(self.frame.rotated((4 - turns) % 4)), turns))
+    }
+    fn frame_read_without_restart(&self, _req: FrameRequest) -> bool {
+        true
+    }
+
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<filmcraft_frame::AudioBuffer> {
         Err(MediaError::NoStream("audio"))
     }

@@ -3818,3 +3818,5 @@
 	{added} added to the export queue	已将 {added} 项添加到导出队列
 	{added} added to the export queue, {skipped} skipped: {details}	已将 {added} 项添加到导出队列，跳过 {skipped} 项：{details}
 	bin must be a Project bin id, not {value}	素材箱必须是项目素材箱 ID，而不是 {value}
+	Warning: {warning}	警告: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	导出缺少字幕：{error}
