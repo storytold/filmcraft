@@ -6,8 +6,8 @@
 //! declines, so the built-in encoder is used, for everything the hardware path does not take: other
 //! formats, MXF (Annex B), two-pass VBR, HDR, odd picture sizes, non-square pixels, and any
 //! configuration VideoToolbox cannot create a hardware session for. A hardware encoder that fails in
-//! the middle of an export reports an error (the export stops); it cannot hand the stream over to
-//! another encoder.
+//! the middle of an export is started again once ([`VtEncoder::take_restarts`]); when it fails again soon after,
+//! the export stops and says when. It never hands the stream over to another encoder.
 //!
 //! HEVC (`Format::Hevc`) has no built-in encoder, so choosing the format is the opt-in, the same
 //! configurations are declined, and a declined export fails with "encoder not available" instead of
@@ -15,11 +15,13 @@
 
 use std::sync::{Once, OnceLock};
 
-use filmcraft_export::{BitrateMode, EncodedPacket, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, H264Profile, HardwareEncoding, VideoEncoder};
+use filmcraft_export::{
+    BitrateMode, ColorSignal, EncodedPacket, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, H264Profile, HardwareEncoding, VideoEncoder,
+};
 use filmcraft_isobmff::{AvcConfig, HevcConfig, SampleEntry};
 use filmcraft_time::FrameRate;
 
-use crate::videotoolbox_encode::{ParamSets, VtCodec, VtConfig, VtEncoder, VtInput, VtPacket, VtProfile, VtRate};
+use crate::videotoolbox_encode::{CANCELLED, ParamSets, VtCodec, VtConfig, VtEncoder, VtInput, VtPacket, VtProfile, VtRate};
 
 /// The hardware encoder's configuration for an export, or why it is not used for it.
 pub fn config_for(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Result<VtConfig, String> {
@@ -153,9 +155,16 @@ pub fn videotoolbox_encoder_factory(
         Err(why) => {
             log::info!("hardware {name} encoding declined: {why}");
             filmcraft_export::note_hw_encode_declined_by("VideoToolbox", &why);
-            None
+            refused(format, why)
         }
     }
+}
+
+/// What the factory answers when no session opened for `why`. `None` lets the export go to another encoder.
+fn refused(format: Format, why: String) -> Option<filmcraft_export::Result<Box<dyn VideoEncoder>>> {
+    // H.265 is the hardware's alone here: nothing else would say why there is no file
+    let named = [filmcraft_export::HARDWARE_SILENT, filmcraft_export::HARDWARE_BUSY, CANCELLED].contains(&why.as_str());
+    (format == Format::Hevc && named).then(|| Err(failed(why)))
 }
 
 /// The session for `config`: one that takes the export's RGBA pictures as they are, so that
@@ -165,9 +174,18 @@ pub fn videotoolbox_encoder_factory(
 /// the CPU conversion. `rgba` stands for [`VtEncoder::with_rgba_input`] so tests can refuse it.
 fn open_with(config: VtConfig, rgba: impl FnOnce(VtConfig) -> Result<VtEncoder, String>) -> Result<VtEncoder, String> {
     rgba(config.clone()).or_else(|why| {
+        // a cancelled or silent encoder is not asked again: the second try would only hear that the first is still out
+        if [CANCELLED, filmcraft_export::HARDWARE_SILENT, filmcraft_export::HARDWARE_BUSY].contains(&why.as_str()) {
+            return Err(why);
+        }
         log::info!("VideoToolbox RGBA input declined ({why}): converting to 4:2:0 on the CPU");
         VtEncoder::new(config)
     })
+}
+
+/// What the export is told when the encoder failed for `why`.
+fn failed(why: String) -> ExportError {
+    if why == CANCELLED { ExportError::Cancelled } else { ExportError::Encode(why) }
 }
 
 /// The `hvcC` configuration of an HEVC stream: VideoToolbox's own record when it wrote one.
@@ -197,7 +215,7 @@ impl HardwareEncoder {
         Ok(Self::around(open_with(config, VtEncoder::with_rgba_input)?))
     }
 
-    fn around(vt: VtEncoder) -> Self {
+    pub(crate) fn around(vt: VtEncoder) -> Self {
         HardwareEncoder { vt, y: Vec::new(), u: Vec::new(), v: Vec::new(), decoded: 0 }
     }
 
@@ -210,7 +228,7 @@ impl HardwareEncoder {
     /// has produced nothing yet (the first picture), so the stream starts over from its first frame.
     fn fall_back_to_planar(&mut self, why: &str) -> filmcraft_export::Result<()> {
         log::info!("VideoToolbox did not take an RGBA picture ({why}): converting to 4:2:0 on the CPU");
-        self.vt = VtEncoder::new(self.vt.config().clone()).map_err(ExportError::Encode)?;
+        self.vt = VtEncoder::new(self.vt.config().clone()).map_err(failed)?;
         Ok(())
     }
 
@@ -218,7 +236,7 @@ impl HardwareEncoder {
     fn encode_planar(&mut self, f: &EncoderFrame) -> filmcraft_export::Result<Vec<VtPacket>> {
         let (w, h) = (f.width as usize, f.height as usize);
         filmcraft_export::timed(filmcraft_export::Stage::Convert, || filmcraft_export::rgba_to_yuv420_8(f.rgba, w, h, &mut self.y, &mut self.u, &mut self.v));
-        self.vt.encode(f.index, &self.y, &self.u, &self.v).map_err(ExportError::Encode)
+        self.vt.encode(f.index, &self.y, &self.u, &self.v).map_err(failed)
     }
 
     /// MP4 samples from compressed frames. Without frame reordering every frame is presented at
@@ -252,14 +270,17 @@ impl VideoEncoder for HardwareEncoder {
     fn sample_entry(&self) -> SampleEntry {
         let c = self.vt.config();
         let (w, h) = (c.width.min(u32::from(u16::MAX)) as u16, c.height.min(u32::from(u16::MAX)) as u16);
-        match (c.profile.codec(), self.vt.parameter_sets()) {
+        let mut entry = match (c.profile.codec(), self.vt.parameter_sets()) {
             (VtCodec::H264, p) => {
                 let (sps, pps) = p.map(|p| (p.sps, p.pps)).unwrap_or_default();
                 SampleEntry::avc(AvcConfig::new(sps, pps, 4), w, h)
             }
             // `encode` refuses to go on without a usable record, so a stream that got this far has one
             (VtCodec::Hevc, p) => SampleEntry::hevc(p.as_ref().and_then(|p| hevc_config(p).ok()).unwrap_or_default(), w, h),
-        }
+        };
+        // the colours the session writes into the stream (SDR BT.709), said by the container too
+        ColorSignal::default().apply_to(&mut entry, false);
+        entry
     }
 
     fn timescale(&self) -> u32 {
@@ -289,11 +310,12 @@ impl VideoEncoder for HardwareEncoder {
                 // Whether this VideoToolbox converts RGB itself is only known from the first picture
                 // (the session is created without complaint either way). Nothing has come out of it
                 // yet, so the export goes on from this frame with the planar path, the CPU converting.
-                Err(why) if f.index == 0 => {
+                // (not after a silent or cancelled encoder: nothing new is opened then)
+                Err(why) if f.index == 0 && why != CANCELLED && why != filmcraft_export::HARDWARE_SILENT => {
                     self.fall_back_to_planar(&why)?;
                     self.encode_planar(f)?
                 }
-                Err(why) => return Err(ExportError::Encode(why)),
+                Err(why) => return Err(failed(why)),
             }
         } else {
             self.encode_planar(f)?
@@ -310,8 +332,16 @@ impl VideoEncoder for HardwareEncoder {
     }
 
     fn flush(&mut self) -> filmcraft_export::Result<Vec<EncodedPacket>> {
-        let packets = self.vt.flush().map_err(ExportError::Encode)?;
+        let packets = self.vt.flush().map_err(failed)?;
         self.samples(packets)
+    }
+
+    fn take_restarts(&mut self) -> Vec<u64> {
+        self.vt.take_restarts()
+    }
+
+    fn stopped_at(&self) -> Option<u64> {
+        self.vt.stopped_at()
     }
 
     fn hardware(&self) -> Option<&'static str> {
@@ -378,6 +408,24 @@ mod tests {
         }
     }
 
+    /// H.265 has no software encoder: once the hardware stopped answering, the export says that and not that there is no
+    /// encoder. H.264 goes on to the software encoder.
+    #[test]
+    fn a_silent_encoder_is_named_for_h265_and_h264_goes_to_software() {
+        let silent = || filmcraft_export::HARDWARE_SILENT.to_string();
+        match refused(Format::Hevc, silent()) {
+            Some(Err(ExportError::Encode(why))) => assert_eq!(why, silent()),
+            other => panic!("H.265 got {:?}", other.map(|r| r.map(|e| e.id()))),
+        }
+        assert!(matches!(refused(Format::Hevc, CANCELLED.into()), Some(Err(ExportError::Cancelled))));
+        match refused(Format::Hevc, filmcraft_export::HARDWARE_BUSY.into()) {
+            Some(Err(ExportError::Encode(why))) => assert_eq!(why, filmcraft_export::HARDWARE_BUSY),
+            other => panic!("H.265 got {:?} while a cancelled export's call is out", other.map(|r| r.map(|e| e.id()))),
+        }
+        assert!(refused(Format::H264, silent()).is_none());
+        assert!(refused(Format::Hevc, "no hardware session".into()).is_none(), "another encoder may take it");
+    }
+
     #[test]
     fn rgba_input_is_tried_first() {
         let mut attempted = false;
@@ -390,6 +438,15 @@ mod tests {
         match opened {
             Ok(vt) => assert_eq!(vt.input(), VtInput::Bgra),
             Err(why) => eprintln!("SKIPPED: no VideoToolbox hardware encoder ({why})"),
+        }
+    }
+
+    /// A cancelled or silent encoder is not asked a second time through the planar session: the answer is the export's.
+    #[test]
+    fn no_second_session_is_tried_on_a_cancelled_or_silent_encoder() {
+        for why in [CANCELLED, filmcraft_export::HARDWARE_SILENT, filmcraft_export::HARDWARE_BUSY] {
+            let opened = open_with(config(), |_| Err(why.into()));
+            assert_eq!(opened.err().as_deref(), Some(why));
         }
     }
 
