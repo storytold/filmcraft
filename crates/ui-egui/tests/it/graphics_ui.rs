@@ -979,6 +979,38 @@ fn a_text_property_change_applies_to_every_selected_text_clip() {
     assert_ne!(text_param(&mut d, clips[2], "font"), Some(filmcraft_project::ParamValue::Text(fam.clone())), "the locked clip keeps its family");
 }
 
+/// #7088: with several titles selected, Position Y changes only Y, and an Align button aligns every one of them.
+#[test]
+fn position_and_align_change_every_selected_title() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let clips = [("One", [300, 200]), ("Another title", [900, 700])]
+        .map(|(text, at)| d.exec("graphics.newText", json!({"text": text, "position": at}))["clip"].as_u64().unwrap());
+    d.exec("timeline.select", json!({"clips": clips, "linked": false}));
+    d.frames(4);
+    let places = |d: &mut Driver| clips.map(|clip| text_param(d, clip, "position").and_then(|v| v.as_vec2()).unwrap());
+    let before = places(&mut d);
+    let undos = d.harness.state().session.history.undo.len();
+    let field = d.rect("graphics.prop.position.y");
+    let (x, y) = (field[0] + field[2] / 2.0, field[1] + field[3] / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 60.0, "y": y}, "steps": 6}));
+    d.frames(3);
+    let moved = places(&mut d);
+    assert_ne!(moved[0].y, before[0].y, "the drag changed the Y shown in the panel");
+    assert_eq!(moved[1].y, moved[0].y, "the other title gets the same Y");
+    assert_eq!((moved[0].x, moved[1].x), (before[0].x, before[1].x), "each title keeps its own X");
+    assert_eq!(d.harness.state().session.history.undo.len(), undos + 1, "the drag is one undo step");
+
+    d.ok("ui.click", json!({"id": "graphics.align.left"}));
+    d.frames(3);
+    let aligned = places(&mut d);
+    for (after, before) in aligned.iter().zip(&moved) {
+        assert!(after.x < before.x && after.y == before.y, "{before:?} to {after:?}");
+    }
+    d.exec("edit.undo", json!({}));
+    assert_eq!(places(&mut d), moved, "one undo takes the alignment back on both");
+}
+
 /// Switching tools ends the Pen's draft as the Pen documents: a draft of three points becomes a closed path layer
 /// instead of waiting, unseen, for the Pen to come back.
 #[test]

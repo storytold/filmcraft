@@ -448,6 +448,12 @@ pub(crate) fn clip_p(p: &Value, k: &str) -> Option<ClipId> {
     u64_p(p, k).map(ClipId)
 }
 
+/// The clips a command's params name in `clip` or `clips`.
+pub(crate) fn clips_in_params(p: &Value) -> Vec<ClipId> {
+    let listed = p.get("clips").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(ClipId);
+    clip_p(p, "clip").into_iter().chain(listed).collect()
+}
+
 /// The value another clip's parameter takes when one clip's changes from `old` to `new` (#4603):
 /// a number or point moves by the same amount, so several clips keep their arrangement; a point
 /// coordinate whose shift can't be computed (either clip's coordinate is NaN, "auto", or the sum

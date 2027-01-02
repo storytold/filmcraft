@@ -3,7 +3,7 @@ use serde_json::json;
 use crate::Session;
 use filmcraft_project::graphic::{LayerContent, eval_layer, layer_indices};
 use filmcraft_project::{ClipId, ItemKind};
-use filmcraft_time::Tick;
+use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 fn demo() -> Session {
     let mut s = Session::default();
@@ -286,6 +286,126 @@ fn set_with_clips_changes_every_listed_graphic_in_one_undo_step() {
     let before = s.project.clone();
     assert!(s.execute("graphics.set", json!({"clips": [clips[0], clips[1]], "layer": 1, "props": {"font": "Inter"}})).is_err());
     assert_eq!(s.project, before);
+}
+
+/// Two text clips at different places, and the position of each one's layer.
+fn two_placed_titles(s: &mut Session) -> [u64; 2] {
+    [("One", [300, 200]), ("Another title", [900, 700])]
+        .map(|(text, at)| s.execute("graphics.newText", json!({"text": text, "position": at})).unwrap()["clip"].as_u64().unwrap())
+}
+
+fn position(s: &Session, clip: u64) -> (f64, f64) {
+    let at = layers(s, ClipId(clip))[0].transform.position;
+    (at.x, at.y)
+}
+
+/// #7088: `null` in a point keeps that coordinate, so several clips take one new Y and stay where they are across.
+#[test]
+fn a_null_coordinate_stays_each_clips_own() {
+    let mut s = demo();
+    let clips = two_placed_titles(&mut s);
+    let (one, two) = (position(&s, clips[0]), position(&s, clips[1]));
+    s.execute("graphics.set", json!({"clips": clips, "layer": 0, "props": {"position": [null, 500]}})).unwrap();
+    assert_eq!((position(&s, clips[0]), position(&s, clips[1])), ((one.0, 500.0), (two.0, 500.0)));
+    s.execute("graphics.set", json!({"clips": clips, "layer": 0, "props": {"position": [640, null]}})).unwrap();
+    assert_eq!((position(&s, clips[0]), position(&s, clips[1])), ((640.0, 500.0), (640.0, 500.0)));
+    // an animated position gets a keyframe with the other coordinate it has at that time
+    let at = s.playhead();
+    s.execute("graphics.set", json!({"clip": clips[0], "layer": 0, "props": {"position": [0, 100]}, "keyframe": true})).unwrap();
+    s.execute("graphics.set", json!({"clip": clips[0], "layer": 0, "props": {"position": [null, 200]}, "keyframe": true, "time": at.0 + TICKS_PER_SECOND}))
+        .unwrap();
+    let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clips[0])).unwrap();
+    let keys = &it.effects.iter().find(|e| e.effect == "graphic_text").unwrap().param("position").unwrap().keyframes;
+    let keyed: Vec<_> = keys.iter().filter_map(|k| k.value.as_vec2()).map(|v| (v.x, v.y)).collect();
+    assert_eq!(keyed, [(0.0, 100.0), (0.0, 200.0)]);
+    for bad in [json!([null]), json!([null, "low"]), json!(null)] {
+        assert!(s.execute("graphics.set", json!({"clip": clips[0], "layer": 0, "props": {"position": bad}})).is_err(), "{bad}");
+    }
+}
+
+/// #7088: `graphics.align` with `clips` aligns that layer of each listed clip to the frame, as one undo step.
+#[test]
+fn align_with_clips_aligns_every_listed_graphic_in_one_undo_step() {
+    let mut s = demo();
+    let clips = two_placed_titles(&mut s);
+    let before = s.project.clone();
+    let undos = s.history.undo.len();
+    // each clip on its own is what the pair has to match
+    let alone = clips.map(|clip| {
+        s.execute("graphics.align", json!({"clip": clip, "layers": [0], "align": "hcenter"})).unwrap();
+        position(&s, clip)
+    });
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    s.execute("graphics.align", json!({"clips": clips, "layers": [0], "align": "hcenter"})).unwrap();
+    assert_eq!(clips.map(|clip| position(&s, clip)), alone);
+    assert_eq!(s.history.undo.len(), undos + 1, "one undo step for both clips");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    let video = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let refused = [
+        json!({"clips": [clips[0], video]}),
+        json!({"clips": []}),
+        json!({"clips": clips, "layers": [1]}),
+        json!({"clips": [video, "title"]}),
+        json!({"clip": video, "clips": [video]}),
+    ];
+    for target in refused {
+        let mut params = json!({"layers": [0], "align": "left"});
+        params.as_object_mut().unwrap().extend(target.as_object().unwrap().clone());
+        assert!(s.execute("graphics.align", params).is_err(), "{target}");
+        assert_eq!(s.project, before, "{target}");
+    }
+}
+
+/// #7088: with the playhead on the last frame, an edit of several clips replaces the key each one has on its last
+/// tick (#4817), and a `null` coordinate stays where that frame shows it.
+#[test]
+fn an_edit_of_several_clips_on_the_last_frame_replaces_each_last_key() {
+    let mut s = demo();
+    let clips = two_placed_titles(&mut s);
+    let range = |s: &Session, clip| {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        (it.start, it.end())
+    };
+    let keys = |s: &Session, clip| -> Vec<(Tick, f64, f64)> {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        let text = it.effects.iter().find(|e| e.effect == "graphic_text").unwrap();
+        text.param("position").unwrap().keyframes.iter().filter_map(|k| Some((k.time, k.value.as_vec2()?))).map(|(t, v)| (t, v.x, v.y)).collect()
+    };
+    let (start, end) = range(&s, clips[0]);
+    assert_eq!(range(&s, clips[1]), (start, end));
+    let last_tick = end - Tick(1);
+    for (time, at) in [(start, [100, 100]), (last_tick, [400, 300])] {
+        s.execute("graphics.set", json!({"clips": clips, "layer": 0, "props": {"position": at}, "keyframe": true, "time": time.0})).unwrap();
+    }
+    s.execute("playhead.set", json!({"time": last_tick.0})).unwrap();
+    let before = clips.map(|clip| keys(&s, clip));
+    let last_frame = s.sequence_rate().snap(last_tick);
+    let shown = clips.map(|clip| {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        let text = it.effects.iter().find(|e| e.effect == "graphic_text").unwrap();
+        text.vec2_at("position", it.source_time_at(last_frame))
+    });
+    for (command, params) in [
+        ("graphics.align", json!({"clips": clips, "layers": [0], "align": "left"})),
+        ("graphics.set", json!({"clips": clips, "layer": 0, "props": {"position": [null, 500]}})),
+    ] {
+        s.execute(command, params).unwrap();
+        for ((clip, before), shown) in clips.into_iter().zip(&before).zip(shown) {
+            let after = keys(&s, clip);
+            assert_eq!(after.len(), 2, "{command}: {after:?}");
+            assert_eq!(after[0], before[0], "{command}");
+            assert_ne!(after[1], before[1], "{command}");
+            if command == "graphics.set" {
+                assert!((after[1].1 - shown.x).abs() < 1e-6, "{after:?}, shown {shown:?}");
+                assert_eq!(after[1].2, 500.0);
+            }
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(clips.map(|clip| keys(&s, clip)), before, "{command}");
+    }
 }
 
 #[test]
