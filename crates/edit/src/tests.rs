@@ -1,5 +1,5 @@
 use super::*;
-use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, Label, Project, SequenceSettings, TrackKind};
+use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, Label, Marker, MarkerId, MarkerKind, Project, SequenceSettings, TrackKind};
 use filmcraft_time::FrameRate;
 use proptest::prelude::*;
 
@@ -2485,4 +2485,93 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
     let before = fx.seq.clone();
     assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
     assert_eq!(fx.seq, before);
+}
+
+/// A sequence with the clips `(video track, first frame, frames)` and one marker of `length` frames at `at`.
+fn with_marker(clips: &[(usize, i64, i64)], (at, length): (i64, i64)) -> Sequence {
+    let mut fx = Fx::new();
+    for &(track, start, frames) in clips {
+        fx.put(fx.v(track), start, frames, 0);
+    }
+    fx.seq.markers = vec![Marker {
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+        id: MarkerId(1),
+        start: f(at),
+        duration: f(length),
+        name: String::new(),
+        comment: String::new(),
+        kind: MarkerKind::Comment,
+        color: Label::Green,
+    }];
+    fx.seq
+}
+
+/// Clips as `(video track, first frame, frames)`, before and after a speed change.
+type Clips = &'static [(usize, i64, i64)];
+
+/// The sequence with the clips `after` and its marker, once it followed the clips from `before`.
+fn followed(before: &[(usize, i64, i64)], after: &[(usize, i64, i64)], marker: (i64, i64)) -> (Tick, Tick) {
+    let mut q = with_marker(after, marker);
+    markers::markers_follow_clips(&with_marker(before, marker), &mut q);
+    (q.markers[0].start, q.markers[0].duration)
+}
+
+#[test]
+fn markers_follow_their_clip_or_stay_with_it() {
+    // the first clip runs at 200 % and the next one on its track follows; the clip on V2, on a locked track, stays
+    let locked: (Clips, Clips) = (&[(0, 0, 48), (1, 48, 48), (0, 120, 48)], &[(0, 0, 24), (1, 48, 48), (0, 96, 48)]);
+    // the same with the locked clip over the gap between the two
+    let over_gap: (Clips, Clips) = (&[(0, 0, 48), (0, 60, 48), (1, 40, 30)], &[(0, 0, 24), (0, 36, 48), (1, 40, 30)]);
+    // a title over both clips
+    let title: (Clips, Clips) = (&[(0, 0, 48), (0, 48, 48), (1, 0, 96)], &[(0, 0, 24), (0, 24, 48), (1, 0, 96)]);
+    // two clips at one time at 400 %: the later clip moves by both
+    let stacked: (Clips, Clips) = (&[(0, 0, 48), (1, 0, 48), (0, 96, 48)], &[(0, 0, 12), (1, 0, 12), (0, 24, 48)]);
+    // the first clip at 400 %: the last one passes the clip before it on V2, which stays
+    let passed: (Clips, Clips) = (&[(0, 0, 100), (1, 80, 10), (1, 110, 10)], &[(0, 0, 25), (1, 80, 10), (1, 35, 10)]);
+    let cases = [
+        ("the retimed clip", locked, (24, 0), (12, 0)),
+        ("the clip that stayed", locked, (72, 0), (72, 0)),
+        ("both ends over the clip that stayed", locked, (60, 36), (60, 36)),
+        ("empty time before the next clip", locked, (110, 0), (86, 0)),
+        ("the next clip", locked, (130, 12), (106, 12)),
+        ("after the last clip", locked, (200, 0), (176, 0)),
+        ("from the clip that stayed to the next clip", over_gap, (50, 11), (50, 11)),
+        ("from the retimed clip to the next clip, under one that stayed", over_gap, (44, 26), (22, 24)),
+        ("under a title", title, (60, 12), (36, 12)),
+        ("a gap that closes", stacked, (60, 0), (12, 0)),
+        ("before a clip that passed another", passed, (105, 0), (30, 0)),
+        ("from there into that clip", passed, (102, 13), (27, 13)),
+    ];
+    for (place, (before, after), marker, (start, length)) in cases {
+        assert_eq!(followed(before, after, marker), (f(start), f(length)), "{place}");
+    }
+}
+
+/// Clips on two tracks as `(track, gap before, frames, place in the order)`, one after the other in that order.
+fn laid_out(clips: &[(usize, i64, i64, usize)]) -> Vec<(usize, i64, i64)> {
+    let mut order: Vec<usize> = (0..clips.len()).collect();
+    order.sort_by_key(|&n| clips[n].3);
+    let (mut ends, mut placed) = ([0; 2], vec![(0, 0, 0); clips.len()]);
+    for n in order {
+        let (track, gap, frames, _) = clips[n];
+        placed[n] = (track, ends[track] + gap, frames);
+        ends[track] += gap + frames;
+    }
+    placed
+}
+
+proptest! {
+    /// However the clips moved, a marker never starts before the sequence and never loses its length.
+    #[test]
+    fn a_marker_that_follows_clips_keeps_its_ends_in_order(
+        clips in proptest::collection::vec((0..2usize, [0..30i64, 0..30], [1..60i64, 1..60], [0..9usize, 0..9]), 1..8),
+        marker in (0..300i64, 0..120i64),
+    ) {
+        let layout = |n: usize| laid_out(&clips.iter().map(|(track, gaps, frames, order)| (*track, gaps[n], frames[n], order[n])).collect::<Vec<_>>());
+        let (start, duration) = followed(&layout(0), &layout(1), marker);
+        prop_assert!(start >= Tick::ZERO, "{start:?}");
+        prop_assert!(if marker.1 > 0 { duration > Tick::ZERO } else { duration == Tick::ZERO }, "{duration:?}");
+    }
 }

@@ -2772,7 +2772,8 @@ fn build() -> Vec<CommandSpec> {
                     None => None,
                 };
                 let sel = with_links(s, &clips_p(s, p));
-                s.edit_sequence("Speed/Duration", |q, ctx, _| {
+                s.edit_sequence("Speed/Duration", |q, ctx, st| {
+                    let before = (ripple && st.ripple_sequence_markers).then(|| q.clone());
                     // a clip and its linked partners on other tracks change as one edit, so a ripple
                     // moves the later clips once
                     let place = |q: &filmcraft_project::Sequence, c: ClipId| q.find_item(c).map(|(t, i)| (t, i.link));
@@ -2796,6 +2797,9 @@ fn build() -> Vec<CommandSpec> {
                             return Err(edit::EditError::Locked.into());
                         }
                         edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
+                    }
+                    if let Some(before) = before {
+                        edit::markers::markers_follow_clips(&before, q);
                     }
                     for c in &sel {
                         // a linked partner on a locked track keeps its speed (above) and how its sound
@@ -3504,8 +3508,8 @@ fn build() -> Vec<CommandSpec> {
                 return Ok(v);
             }
             let t = s.playhead();
-            s.active_sequence().ok_or(EngineError::NoSequence)?;
-            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().map(|m| m.start).find(|m| *m > t)) {
+            let frames = crate::sequence_tools::marker_frames(s.active_sequence().ok_or(EngineError::NoSequence)?);
+            if let Some(m) = frames.into_iter().find(|m| *m > t) {
                 s.set_playhead(m);
             }
             Ok(Value::Null)
@@ -3515,8 +3519,8 @@ fn build() -> Vec<CommandSpec> {
                 return Ok(v);
             }
             let t = s.playhead();
-            s.active_sequence().ok_or(EngineError::NoSequence)?;
-            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().rev().map(|m| m.start).find(|m| *m < t)) {
+            let frames = crate::sequence_tools::marker_frames(s.active_sequence().ok_or(EngineError::NoSequence)?);
+            if let Some(m) = frames.into_iter().rev().find(|m| *m < t) {
                 s.set_playhead(m);
             }
             Ok(Value::Null)
@@ -3527,7 +3531,11 @@ fn build() -> Vec<CommandSpec> {
             }
             let t = s.playhead();
             s.edit_sequence("Clear Marker", |q, _, _| {
-                q.markers.retain(|m| m.start != t);
+                // a marker between two frames is on the frame before it (`marker_frames`)
+                let rate = q.settings.frame_rate;
+                if let Some(first) = q.markers.iter().position(|m| rate.snap(m.start) == rate.snap(t)) {
+                    q.markers.remove(first);
+                }
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -3646,9 +3654,7 @@ fn build() -> Vec<CommandSpec> {
                 .or_else(|| p.get("frame").and_then(Value::as_i64).map(|f| rate.tick_of(f)))
                 .or_else(|| f64_p(p, "seconds").map(Tick::from_seconds_f64))
                 .unwrap_or_default();
-            // the Source monitor's span: a subclip that restricts trims keeps the playhead inside it
-            let (lo, hi) = view.map(|v| (v.start, v.end)).unwrap_or((Tick::ZERO, Tick::MAX));
-            s.state.source_playhead = rate.snap(t.clamp(lo, (hi - rate.frame_duration()).max(lo))).max(lo);
+            s.state.source_playhead = view.map_or_else(|| rate.snap(t.max(Tick::ZERO)), |v| v.playhead_at(t));
             Ok(json!({"time": s.state.source_playhead.0}))
         }),
         query!("source.inspect", "Inspect Source Monitor", "{}", |s, _| {

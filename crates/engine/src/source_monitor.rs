@@ -178,11 +178,10 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
             s.execute("project.setMarks", marks)?;
         }
         "markers.goNext" | "markers.goPrev" => {
-            let time = if id.ends_with("Next") {
-                view.markers.iter().map(|m| m.start).filter(|t| *t > cursor).min()
-            } else {
-                view.markers.iter().map(|m| m.start).filter(|t| *t < cursor).max()
-            };
+            // a marker between two frames is on the frame before it, and so is a cursor Match Frame left there; one on
+            // the part of a frame the span ends with is on its last whole frame, the playhead's last stop
+            let (stops, at) = (view.markers.iter().map(|m| view.playhead_at(m.start)), view.frame_at(cursor));
+            let time = if id.ends_with("Next") { stops.filter(|t| *t > at).min() } else { stops.filter(|t| *t < at).max() };
             if let Some(t) = time {
                 s.execute("source.setPlayhead", json!({"time":t.0}))?;
             }
@@ -229,8 +228,8 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
                 let list = marker_list(pr, view.media)?;
                 if id.ends_with("All") {
                     list.clear();
-                } else {
-                    list.retain(|m| m.start != cursor);
+                } else if let Some(shown) = view.marker_at(cursor) {
+                    list.retain(|m| m.id != shown);
                 }
                 Ok(())
             })?;

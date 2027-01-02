@@ -1126,6 +1126,12 @@ pub fn ripple_markers(markers: &mut Vec<Marker>, from: Tick, shift: Tick) {
     markers.sort_by_key(|m| m.start);
 }
 
+/// The frame each sequence marker is on. A ripple by a length that is not whole frames leaves
+/// markers between two frames, where the playhead cannot stop.
+pub(crate) fn marker_frames(q: &Sequence) -> Vec<Tick> {
+    q.markers.iter().map(|m| q.settings.frame_rate.snap(m.start)).collect()
+}
+
 struct MarkerInput<'a> {
     cmd: &'a str,
     label: &'a str,
