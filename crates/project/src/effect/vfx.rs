@@ -1144,7 +1144,16 @@ pub(super) fn extend_core(v: &mut [EffectDef]) {
                 }
             }
             "noise" => e.params.push(fs("grain_size", "Grain Size", 1.0, (1.0, 10.0), (1.0, 6.0), "", 1)),
-            "mosaic" => e.params.push(pct("softness", "Softness", 0.0)),
+            "mosaic" => e.params.extend([
+                pct("softness", "Softness", 0.0),
+                pct("lighting", "Lighting", 0.0),
+                ang("light_angle", "Light Direction", -45.0),
+                pct("height", "Tile Height", 50.0),
+                pct("roundness", "Roundness", 50.0),
+                f("outline_width", "Outline Width", 0.0, 0.0, 50.0, "%"),
+                col("outline_color", "Outline Color", [0.0, 0.0, 0.0, 1.0]),
+                pct("outline_opacity", "Outline Opacity", 100.0),
+            ]),
             "simple_text" => e.params.extend([
                 ParamDef { default: ParamValue::Text("Simple Text".into()), ..txt("text", "Text") },
                 pt("position", "Position", f64::NAN, f64::NAN),

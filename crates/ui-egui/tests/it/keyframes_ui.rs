@@ -209,6 +209,31 @@ fn cycle_length_follows_cycle_evolution_without_losing_keys() {
     assert_eq!(selected[0].param, "seed");
 }
 
+#[test]
+fn mosaic_lighting_reset_leaves_the_outline_and_light_keys_intact() {
+    let (mut d, clip) = Driver::demo();
+    d.exec("effects.apply", json!({"clips":[clip.id], "effect":"mosaic"}));
+    let angle = "effectControls.mosaic.light_angle.stopwatch";
+    d.reveal(angle);
+    let initial = d.undo_len();
+    d.click(angle);
+    assert_eq!(d.undo_len(), initial, "a dormant light cannot receive a key");
+    for (param, value) in [("lighting", 50), ("outline_width", 23)] {
+        d.exec("effects.setParam", json!({"effect":"mosaic", "clip":clip.id, "param":param, "value":value}));
+    }
+    d.click(angle);
+    let direction = d.parameter(&clip, "mosaic", "light_angle");
+    assert!(direction.is_animated());
+    let outline = d.parameter(&clip, "mosaic", "outline_width");
+    d.click("effectControls.mosaic.lighting.reset");
+    assert_eq!(d.parameter(&clip, "mosaic", "lighting").value.as_f64(), Some(0.0));
+    d.click(angle);
+    assert_eq!(d.parameter(&clip, "mosaic", "light_angle"), direction);
+    assert_eq!(d.parameter(&clip, "mosaic", "outline_width"), outline);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.parameter(&clip, "mosaic", "lighting").value.as_f64(), Some(50.0));
+}
+
 struct Clip {
     id: u64,
 }

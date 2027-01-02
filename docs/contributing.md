@@ -192,6 +192,12 @@ export CARGO_TARGET_DIR=target/agent-hevc     # separate build dir, no lock figh
 
 ### A video effect
 
+The single-clip Mosaic effect (`mosaic`) shades tiles after sampling and Softness. Raise
+**Lighting** to adjust Light Direction, Tile Height and Roundness. Raise **Outline Width**
+to choose an outline color and opacity. Width is the inset on each side as a percentage of
+the shorter tile dimension. Both styles start off. Resetting one amount leaves the other
+style and the inactive controls' keys intact. Mosaic (Legacy) keeps its original controls.
+
 1. Define it in `build_effects()` in `crates/project/src/effect.rs` with the `video(id, name,
    CATEGORY, params)` helper. Parameter helpers cover floats with slider ranges, choices, bools,
    angles, points, colours, curves and wheels. The Effects panel, Effect Controls and agent
