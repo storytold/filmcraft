@@ -1973,16 +1973,40 @@ pub(crate) fn source_range(s: &Session) -> Option<(ItemId, TimeRange)> {
 }
 
 fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
-    let (item, range) = source_range(s).ok_or_else(|| EngineError::Other("no source clip".into()))?;
+    let (item, mut range) = source_range(s).ok_or_else(|| EngineError::Other("no source clip".into()))?;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    // Three-point editing: sequence In wins over the playhead.
-    let at = seq.mark_in.unwrap_or(s.playhead());
+    let (mark_in, mark_out) = (seq.mark_in, seq.mark_out);
+    // With the sequence In and Out both set, the marked span sets the length of a source that leaves an end open: an
+    // open Out ends the span after the source In, an open In back-times it from the source Out. With all four marks the
+    // source length wins; a subclip's range counts as marked. Split points set each channel's own range: left as is.
+    if let (Some(i), Some(end)) = (mark_in, marked_end(mark_out, s.sequence_rate()))
+        && end > i
+        && s.project.item(item).is_some_and(|pi| pi.split.is_empty())
+    {
+        let span = end - i;
+        let (src_in, src_out) = match s.project.item(item).map(|pi| &pi.kind) {
+            Some(ItemKind::Media(m)) => (m.mark_in, m.mark_out),
+            Some(ItemKind::Sequence(q)) => (q.mark_in, q.mark_out),
+            _ => (Some(range.start), Some(range.end())),
+        };
+        if src_out.is_none() {
+            range.duration = range.duration.min(span);
+        } else if src_in.is_none() {
+            range = TimeRange::from_bounds((range.end() - span).max(Tick::ZERO), range.end());
+        }
+    }
     let tg = s.targeting();
     let label = if insert { "Insert" } else { "Overwrite" };
     // split points: each channel takes its own range, offset by the difference of the In points;
     // without them both are the ordinary range at `at`
     let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range)?;
     let base = vr.start.min(ar.start);
+    // the ranges the edit places: a channel with no stream or no patched destination places nothing,
+    // and a sequence that edits in as its clips places the picture's range on both
+    let (has_video, has_audio) = s.project.source_streams(item);
+    let as_clips = s.state.sequences_as_clips && s.project.item(item).and_then(|i| i.as_sequence()).is_some_and(|q| q.multicam.is_none());
+    let placed = [(has_video && tg.video_dest.is_some()).then_some(vr), (has_audio && tg.audio_dest.is_some()).then_some(if as_clips { vr } else { ar })];
+    let at = source_edit_start(s, mark_in, mark_out, base, &placed);
     let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
     let ids =
         place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?;
@@ -1992,6 +2016,25 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
         s.set_playhead(s.sequence_rate().snap_nearest(end));
     }
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// Where a source edit starts in the active sequence (three-point editing): the sequence In wins
+/// over the playhead, and a sequence Out alone back-times the edit, so the channel that reaches
+/// furthest of the `placed` source ranges ends at the end of the Out frame. `base` is the source
+/// time placed at the edit's start (the earlier split In). A back-timed edit starts no earlier than
+/// the sequence.
+fn source_edit_start(s: &Session, mark_in: Option<Tick>, mark_out: Option<Tick>, base: Tick, placed: &[Option<TimeRange>]) -> Tick {
+    let rate = s.sequence_rate();
+    match (mark_in, marked_end(mark_out, rate)) {
+        (Some(i), _) => i,
+        (None, Some(end)) => {
+            // how far past the edit's start a channel ends: its split offset, and its length as a
+            // clip gets it (whole sequence frames, at least one)
+            let reach = |r: &TimeRange| r.start - base + rate.snap_nearest(r.duration).max(rate.frame_duration());
+            (end - placed.iter().flatten().map(reach).max().unwrap_or(Tick::ZERO)).max(Tick::ZERO)
+        }
+        (None, None) => s.playhead(),
+    }
 }
 
 /// Where clips just placed in the active sequence end: the end of the edit that placed them.
