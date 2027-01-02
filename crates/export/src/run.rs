@@ -144,6 +144,8 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     let range = export_range(project, seq, settings)?;
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
     let batch = rayon::current_num_threads().clamp(2, 16) as i64;
+    // a deferral left over from earlier work on this thread is not this export's
+    let _ = filmcraft_media::pending::take();
     let (bytes, nframes) = match settings.format {
         Format::Aac => aac_out::export(project, seq, settings, range, sources, progress)?,
         Format::Mp3 => mp3_out::export(project, seq, settings, range, sources, progress)?,
@@ -172,6 +174,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 progress.set_status(format!("Exporting audio ({})", settings.format.label()));
             }
             a.measure(settings, sources, &cancelled)?;
+            audio_out::require_loaded()?;
             *progress.loudness.lock().unwrap_or_else(PoisonError::into_inner) = a.loudness;
             let mut out = Out::create(settings)?;
             let io = |e: std::io::Error| ExportError::Io(e.to_string());
@@ -181,6 +184,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 if cancelled() {
                     return Err(ExportError::Cancelled);
                 }
+                audio_out::require_loaded()?;
                 buf.clear();
                 match &mut writer {
                     AudioWriter::Pcm(c) => pcm::encode(*c, &audio_out::interleave(&planar), fmt, &mut buf),

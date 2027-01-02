@@ -11,7 +11,7 @@ use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
-use crate::audio_out::AudioOut;
+use crate::audio_out::{AudioOut, require_loaded};
 use crate::{ExportError, ExportSettings, Out, Progress, Result};
 
 /// Encode the mix of `range` to `settings.path`; returns (bytes written, samples per channel).
@@ -40,6 +40,7 @@ pub(crate) fn export(
         progress.set_status(format!("Exporting audio ({})", settings.format.label()));
     }
     a.measure(&s, sources, &cancelled)?;
+    require_loaded()?;
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
     let io = |e: std::io::Error| ExportError::Io(e.to_string());
     let mut out = Out::create(settings)?;
@@ -47,6 +48,7 @@ pub(crate) fn export(
         if cancelled() {
             return Err(ExportError::Cancelled);
         }
+        require_loaded()?;
         let refs: Vec<&[f32]> = planar.iter().map(Vec::as_slice).collect();
         out.write_all(&enc.encode(&refs)).map_err(io)?;
         if !settings.part_of_batch {
