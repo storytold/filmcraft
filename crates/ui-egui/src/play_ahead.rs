@@ -4,15 +4,20 @@
 //! Mixing (decoding AAC, effects, opening a clip's file at a cut) used to run inside the device
 //! callback, which has one I/O buffer (~10 ms) to return. On a busy Mac any stall there missed the
 //! device's deadline, heard as static and dropouts that were different on every play. Now a stall
-//! only drains part of the lead; the callback never decodes, allocates or takes a lock.
+//! only drains part of the lead; the callback never decodes or allocates.
 //!
 //! When the ring does run dry (an underrun), the callback plays silence for the missing frames and
-//! counts them, and the mixer skips the same span, so sound stays locked to the picture.
+//! counts them, and the mixer skips the same span, so sound stays locked to the picture. The
+//! callback and the mixer's hand-off (push a finished block, take the silence counted so far) share
+//! one short [`Mutex`] so each silence is either dropped from the block being pushed or skipped
+//! after it, never in between. The mixer holds it only to copy a block in, never while mixing; the
+//! callback holds it only to copy out the frames it plays and count any silence. Both copies are
+//! bounded by one device period or one block.
 //!
 //! Desktop only: the web build has no threads and keeps mixing in its callback.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How far ahead of the device the mixer keeps the ring (s). Edits made while playing are heard
@@ -134,11 +139,14 @@ where
     let mut block = vec![0.0; BLOCK_FRAMES * ch];
     mix(start, &mut block, ch);
     ring.push(&block);
-    // Frames the callback played as silence that the mixer has not skipped yet.
+    // Frames the callback played as silence that the mixer has not skipped yet. The callback adds
+    // to it only under `handoff`, together with the ring pop, so the mixer's hand-off sees every
+    // silence played before the block it pushes and none of the silence played after it.
     let skip = Arc::new(AtomicU64::new(0));
+    let handoff = Arc::new(Mutex::new(()));
     let stop = Arc::new(AtomicBool::new(false));
     {
-        let (ring, skip, stop) = (ring.clone(), skip.clone(), stop.clone());
+        let (ring, skip, handoff, stop) = (ring.clone(), skip.clone(), handoff.clone(), stop.clone());
         let body = move || {
             let mut cursor = start + BLOCK_FRAMES as i64;
             while !stop.load(Ordering::Acquire) {
@@ -150,11 +158,14 @@ where
                 block.fill(0.0);
                 mix(cursor, &mut block, ch);
                 cursor += BLOCK_FRAMES as i64;
-                // silence played while this block was mixing: its first frames are already late
-                let late = skip.swap(0, Ordering::AcqRel) as usize;
-                let drop = late.min(BLOCK_FRAMES);
-                cursor += (late - drop) as i64;
-                ring.push(block.get(drop * ch..).unwrap_or_default());
+                {
+                    let _hand_off = handoff.lock().unwrap_or_else(PoisonError::into_inner);
+                    // silence played while this block was mixing: its first frames are already late
+                    let late = skip.swap(0, Ordering::AcqRel) as usize;
+                    let drop = late.min(BLOCK_FRAMES);
+                    cursor += (late - drop) as i64;
+                    ring.push(block.get(drop * ch..).unwrap_or_default());
+                }
             }
         };
         let spawned = std::thread::Builder::new().name("filmcraft-audio-mix".into()).spawn(move || {
@@ -174,15 +185,22 @@ where
         // a device wider or narrower than the mix (it changed since `channels` was read) still
         // plays the channels both have
         let dev_ch = dev_ch.max(1);
-        let have = ring.pop(buf, dev_ch, ch);
+        let n = buf.len() / dev_ch;
+        let have = {
+            // pop and count the silence under `handoff`, so the mixer's hand-off sees both or neither
+            let _hand_off = handoff.lock().unwrap_or_else(PoisonError::into_inner);
+            let have = ring.pop(buf, dev_ch, ch);
+            if have < n {
+                skip.fetch_add((n - have) as u64, Ordering::AcqRel);
+            }
+            have
+        };
         if let Some(rest) = buf.get_mut(have * dev_ch..) {
             rest.fill(0.0);
         }
-        let n = buf.len() / dev_ch;
         if have < n {
             stats.underruns.fetch_add(1, Ordering::Relaxed);
             stats.missing_frames.fetch_add((n - have) as u64, Ordering::Relaxed);
-            skip.fetch_add((n - have) as u64, Ordering::AcqRel);
         }
         let left = ring.len();
         primed |= left + 2 * BLOCK_FRAMES * ch > lead * ch;
