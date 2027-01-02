@@ -15,7 +15,9 @@
 
 use std::sync::{Once, OnceLock};
 
-use filmcraft_export::{BitrateMode, EncodedPacket, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, H264Profile, HardwareEncoding, VideoEncoder};
+use filmcraft_export::{
+    BitrateMode, ColorSignal, EncodedPacket, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, H264Profile, HardwareEncoding, VideoEncoder,
+};
 use filmcraft_isobmff::{AvcConfig, HevcConfig, SampleEntry};
 use filmcraft_time::FrameRate;
 
@@ -252,14 +254,17 @@ impl VideoEncoder for HardwareEncoder {
     fn sample_entry(&self) -> SampleEntry {
         let c = self.vt.config();
         let (w, h) = (c.width.min(u32::from(u16::MAX)) as u16, c.height.min(u32::from(u16::MAX)) as u16);
-        match (c.profile.codec(), self.vt.parameter_sets()) {
+        let mut entry = match (c.profile.codec(), self.vt.parameter_sets()) {
             (VtCodec::H264, p) => {
                 let (sps, pps) = p.map(|p| (p.sps, p.pps)).unwrap_or_default();
                 SampleEntry::avc(AvcConfig::new(sps, pps, 4), w, h)
             }
             // `encode` refuses to go on without a usable record, so a stream that got this far has one
             (VtCodec::Hevc, p) => SampleEntry::hevc(p.as_ref().and_then(|p| hevc_config(p).ok()).unwrap_or_default(), w, h),
-        }
+        };
+        // the colours the session writes into the stream (SDR BT.709), said by the container too
+        ColorSignal::default().apply_to(&mut entry, false);
+        entry
     }
 
     fn timescale(&self) -> u32 {
