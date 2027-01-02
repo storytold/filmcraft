@@ -1068,3 +1068,23 @@ fn resident_nv12_matches_planar_yuv_colors() {
     comp.render_export_rgba8_prepared(&FramePlan::Layers { width: 4, height: 2, layers }, None).expect("GPU draw of the resident layers");
     assert_eq!(comp.resident_layers, 4, "the layer off the output is not counted");
 }
+
+#[test]
+fn unequal_scale_resolves_stripes_on_the_unscaled_axis() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let pixels = (0..32 * 32).flat_map(|i| [((i % 2) * 255) as u8, ((i / 32 % 2) * 255) as u8, 0, 255]).collect();
+    let frame = Arc::new(VideoFrame::rgba8(32, 32, pixels));
+    for (width, height) in [(32, 8), (8, 32)] {
+        let scale = Affine::scale(width as f64 / 32.0, height as f64 / 32.0);
+        let plan = FramePlan::Layers { width, height, layers: vec![PlanLayer::new(frame.clone(), scale, 1.0, Blend::Normal)] };
+        c.composite(&plan);
+        let (_, _, gpu) = c.read_output().expect("readback");
+        let cpu = execute_cpu(&plan).over_black_rgba8();
+        let delta = gpu.iter().zip(cpu).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+        assert!(delta <= 1, "{width}×{height}: worst channel difference {delta}");
+    }
+}

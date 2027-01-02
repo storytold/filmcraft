@@ -274,12 +274,8 @@ fn resample(w: usize, h: usize, m: &Affine, opacity: f32) -> Resample {
 
 /// Whether `Image::transformed` would take its mip (downsample) path for `m` on a `w`×`h` image.
 fn minifies(m: &Affine, w: usize, h: usize) -> bool {
-    let sx = (m.a * m.a + m.b * m.b).sqrt();
-    let sy = (m.c * m.c + m.d * m.d).sqrt();
-    let minify = 1.0 / sx.min(sy).max(1e-6);
-    // (a non-finite factor: keep such maps off the GPU; `apply` still hands them to the CPU's
-    // `Image::transformed`, which decides as before)
-    !minify.is_finite() || minify >= 2.0 && w >= 4 && h >= 4
+    let (halve_x, halve_y) = crate::image::mip_axes(m, w, h);
+    halve_x || halve_y || ![m.a, m.b, m.c, m.d].iter().all(|v| v.is_finite())
 }
 
 impl FxOp {

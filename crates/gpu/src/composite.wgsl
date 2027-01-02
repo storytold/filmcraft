@@ -1,6 +1,6 @@
 // FilmCraft GPU compositor.
 // Layers are drawn as transformed quads; the fragment shader samples the source (YUV planes or
-// RGBA) with manual bilinear filtering (textureLoad, so any float format works) and N×N
+// RGBA) with manual bilinear filtering (textureLoad, so any float format works) and per-axis
 // supersampling over the pixel footprint when minifying, converts to linear light, premultiplies
 // and scales by opacity. Normal layers blend into the Rgba16Float accumulator with fixed-function
 // premultiplied "over"; Dissolve does too (each pixel is either dropped or drawn opaque). The other
@@ -11,9 +11,9 @@ struct U {
     m0: vec4<f32>,   // a b c d
     m1: vec4<f32>,   // e f out_w out_h
     src: vec4<f32>,  // src_w src_h chroma_w chroma_h
-    p0: vec4<f32>,   // opacity, kind (0 rgba8 srgb straight, 1 rgba16f premul linear, 2 yuv), taps, transfer (0 srgb, 1 linear, 2 pq, 3 hlg)
+    p0: vec4<f32>,   // opacity, kind (0 rgba8 srgb straight, 1 rgba16f premul linear, 2 yuv), x taps, transfer (0 srgb, 1 linear, 2 pq, 3 hlg)
     p1: vec4<f32>,   // y_off y_scale c_off c_scale (code units)
-    p2: vec4<f32>,   // kr kb code_scale footprint
+    p2: vec4<f32>,   // kr kb code_scale x footprint
     p3: vec4<f32>,   // blend mode, alpha-plane scale (0: none), effect-source integer decimation, effect-source quarter turns
     // Colour management of HDR / wide-gamut Y'CbCr (`filmcraft_color::InputTransform`, #965):
     q0: vec4<f32>,   // on, curve (0 sdr, 1 linear, 2 pq, 3 hlg), HLG OOTF scale (0: none), reference white cd/m²
@@ -22,7 +22,7 @@ struct U {
     q3: vec4<f32>,   // gamut matrix row 1, tone-mapping source peak cd/m²
     q4: vec4<f32>,   // gamut matrix row 2, tone-mapping target peak cd/m²
     q5: vec4<f32>,   // desaturation luma weights, desaturation on
-    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), unused
+    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), y taps, y footprint, unused
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -232,16 +232,17 @@ fn sample(p: vec2<f32>) -> vec4<f32> {
 
 // The layer's premultiplied linear colour at this pixel, opacity applied.
 fn layer_color(sp: vec2<f32>) -> vec4<f32> {
-    let n = max(u32(u.p0.z), 1u);
-    let fp = u.p2.w;
+    let nx = max(u32(u.p0.z), 1u);
+    let ny = max(u32(u.q6.y), 1u);
+    let fp = vec2(u.p2.w, u.q6.z);
     var acc = vec4(0.0);
-    for (var j = 0u; j < n; j++) {
-        for (var i = 0u; i < n; i++) {
-            let off = (vec2(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
+    for (var j = 0u; j < ny; j++) {
+        for (var i = 0u; i < nx; i++) {
+            let off = (vec2(f32(i), f32(j)) + 0.5) / vec2(f32(nx), f32(ny)) - 0.5;
             acc += sample(sp + off * fp);
         }
     }
-    return acc / f32(n * n) * u.p0.x;
+    return acc / f32(nx * ny) * u.p0.x;
 }
 
 // ---- Dissolve: the CPU's 64-bit pixel hash (`blend::hash2`), on 32-bit halves (lo, hi).

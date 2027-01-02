@@ -10,6 +10,12 @@ pub struct Image {
     pub px: Vec<f32>,
 }
 
+/// Each column of the source-to-destination matrix projects one source pixel.
+/// Rotation changes its direction but leaves its length alone.
+pub(crate) fn mip_axes(m: &Affine, w: usize, h: usize) -> (bool, bool) {
+    (w >= 4 && m.a * m.a + m.b * m.b <= 0.25, h >= 4 && m.c * m.c + m.d * m.d <= 0.25)
+}
+
 impl Image {
     pub const MAX_PIXELS: usize = 268_435_456;
 
@@ -105,23 +111,17 @@ impl Image {
     }
 
     /// Resample `self` into a `w`×`h` image through `m` (maps source pixels → destination pixels).
-    /// Uses bilinear filtering, with a box pre-filter (mip level) when minifying by more than 2×.
+    /// Uses bilinear filtering, with a box pre-filter (mip level) on each axis reduced by at least 2×.
     pub fn transformed(&self, w: usize, h: usize, m: &Affine) -> Image {
         if self.w == 0 || self.h == 0 || w == 0 || h == 0 {
             return Image::new(w, h);
         }
         let Some(inv) = m.inverse() else { return Image::new(w, h) };
-        // minification factor
-        let sx = (m.a * m.a + m.b * m.b).sqrt();
-        let sy = (m.c * m.c + m.d * m.d).sqrt();
-        let minify = 1.0 / sx.min(sy).max(1e-6);
-        if minify >= 2.0 && self.w >= 4 && self.h >= 4 {
-            let half = self.downsample2();
-            let m2 = m.then_apply(&Affine::scale(2.0, 2.0));
-            return half.transformed(w, h, &m2);
-        }
-        if w == 0 || h == 0 {
-            return Image::new(0, 0);
+        let (halve_x, halve_y) = mip_axes(m, self.w, self.h);
+        if halve_x || halve_y {
+            let half = if halve_x && halve_y { self.downsample2() } else { self.halve_axis(halve_x) };
+            let step = Affine::scale(if halve_x { 2.0 } else { 1.0 }, if halve_y { 2.0 } else { 1.0 });
+            return half.transformed(w, h, &m.then_apply(&step));
         }
         let mut out = Image::new(w, h);
         // Destination bounds of the source rect, to skip empty rows/cols.
@@ -142,6 +142,24 @@ impl Image {
                 }
                 let s = self.sample_bilinear(u as f32, v as f32);
                 row[x * 4..x * 4 + 4].copy_from_slice(&s);
+            }
+        });
+        out
+    }
+
+    /// Average pairs along just one source axis, preserving detail on the other.
+    fn halve_axis(&self, horizontal: bool) -> Image {
+        let (dx, dy) = if horizontal { (1, 0) } else { (0, 1) };
+        let (w, h) = (self.w / (1 + dx), self.h / (1 + dy));
+        let mut out = Image::new(w, h);
+        out.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for x in 0..w {
+                let (u, v) = (x * (1 + dx), y * (1 + dy));
+                let a = self.get(u, v);
+                let b = self.get(u + dx, v + dy);
+                for k in 0..4 {
+                    row[x * 4 + k] = (a[k] + b[k]) * 0.5;
+                }
             }
         });
         out
