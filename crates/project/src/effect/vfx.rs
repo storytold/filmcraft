@@ -996,7 +996,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             LEGACY,
             vec![
                 fs("blurriness", "Blurriness", 0.0, (0.0, 10_000.0), (0.0, 100.0), "", 1),
-                ch("dimensions", "Blur Dimensions", &["Horizontal and Vertical", "Horizontal", "Vertical"], 0),
+                ParamDef { animatable: true, ..ch("dimensions", "Blur Dimensions", &["Horizontal and Vertical", "Horizontal", "Vertical"], 0) },
             ],
         ),
         video(

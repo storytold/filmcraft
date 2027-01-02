@@ -390,7 +390,8 @@ impl FxOp {
             "posterize" => FxOp::Posterize { n: f(e, "levels", cx).max(2.0) - 1.0 },
             "gaussian_blur" | "gaussian_blur_legacy" => {
                 let r = f(e, "blurriness", cx) * cx.px_scale * 0.5;
-                let dims = choice(e, "dimensions");
+                // Only the legacy effect can switch axes at a keyframe.
+                let dims = if e.effect == "gaussian_blur_legacy" { e.f64_at("dimensions", cx.t) as u32 } else { choice(e, "dimensions") };
                 let (rx, ry) = gaussian_boxes(w, h, if dims == 2 { 0.0 } else { r }, if dims == 1 { 0.0 } else { r });
                 FxOp::Gaussian { rx, ry, repeat: b(e, "repeat_edge") }
             }
