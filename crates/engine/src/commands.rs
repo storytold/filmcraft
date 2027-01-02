@@ -6451,6 +6451,14 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
         let _ = per.flush();
     }
     let dir = auto_save_dir(s);
+    // the same test the worker makes: a folder approved under Scratch Disks is not the default beside the project
+    let beside = s.path.is_some()
+        && crate::project_tools::trusted_scratch(s.project.settings.scratch.auto_save.as_deref(), s.path.as_deref(), &s.prefs.auto_save.scratch_folders)
+            .is_none();
+    if beside {
+        crate::autosave::refuse_linked_auto_save_dir(&dir)
+            .map_err(|e| EngineError::Other(format!("could not snapshot the unsaved project before replacing it: {e}")))?;
+    }
     let name = auto_save_name(s);
     let now = crate::autosave::unix_now();
     let offset = s.persistence.as_ref().map_or(0, |p| (p.local_offset)(now));

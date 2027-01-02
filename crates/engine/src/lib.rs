@@ -1026,6 +1026,10 @@ impl Session {
         transcript::poll(self);
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
+        self.poll_auto_save_events();
+    }
+
+    fn poll_auto_save_events(&mut self) {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
@@ -1133,6 +1137,10 @@ impl Session {
 
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
+        // Headless callers have no frame loop draining the worker's status channel.
+        if self.exec_depth == 0 && id == "file.autoSaveStatus" {
+            self.poll_auto_save_events();
+        }
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
