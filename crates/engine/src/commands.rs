@@ -763,6 +763,15 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
     u64_p(p, k).map(ItemId)
 }
 
+/// Ripple Sequence Markers for clips that were just inserted: [`edit::insert`] opened a gap as long
+/// as the clips are together, where the first of them starts, so the markers after it move as far.
+fn markers_follow_insert(q: &mut filmcraft_project::Sequence, inserted: &[ClipId]) {
+    let ranges = || inserted.iter().filter_map(|c| q.find_item(*c)).map(|(_, i)| i.range());
+    if let (Some(at), Some(end)) = (ranges().map(|r| r.start).min(), ranges().map(|r| r.end()).max()) {
+        crate::sequence_tools::ripple_markers(&mut q.markers, at, end - at);
+    }
+}
+
 /// `timeline.move`: move the listed clips to (track, time). With Linked Selection on (or
 /// `linked: true`) the linked partners of a listed clip that are not listed themselves follow by
 /// the same time offset on their own tracks, so picture and sound stay in sync; a partner on a
@@ -902,14 +911,20 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit_sequence(label, |q, ctx, st| {
             let destinations = prepare(q, ctx)?;
             let ids = edit::copy_items(q, &destinations, ins, ctx)?;
+            if ins && st.ripple_sequence_markers {
+                markers_follow_insert(q, &ids);
+            }
             st.selection = ids.clone();
             st.transition_selection.clear();
             Ok(ids)
         })?
     } else {
-        s.edit_sequence(if ins { "Move (Insert)" } else { "Move" }, |q, ctx, _| {
+        s.edit_sequence(if ins { "Move (Insert)" } else { "Move" }, |q, ctx, st| {
             let destinations = prepare(q, ctx)?;
             edit::move_items(q, &destinations, ins, ctx)?;
+            if ins && st.ripple_sequence_markers {
+                markers_follow_insert(q, &moves.iter().map(|m| m.0).collect::<Vec<_>>());
+            }
             // all or nothing: captions that cannot go as far as the clips would drift off their dialogue.
             // The ids are checked (they exist, are not locked) even when the clips do not change time.
             if !caption_ids.is_empty() {

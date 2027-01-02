@@ -911,6 +911,32 @@ fn ripple_sequence_markers_follow_ripple_edits() {
     assert_eq!(st.last(), Some(&f(&s, 206)), "{st:?}");
 }
 
+/// A clip moved or copied with Insert opens a gap where it lands; with Ripple Sequence Markers on,
+/// the markers after that place move as far as the clips there, as for an insert from the Source
+/// Monitor.
+#[test]
+fn ripple_sequence_markers_follow_an_insert_move() {
+    let (mut s, bars) = fresh();
+    place(&mut s, bars, "V1", 0, 0, 50);
+    place(&mut s, bars, "V1", 50, 0, 50);
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    for frame in [10, 60] {
+        s.execute("markers.add", json!({"frame": frame})).unwrap();
+    }
+    let second = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    let starts = |s: &Session| s.active_sequence().unwrap().markers.iter().map(|m| m.start).collect::<Vec<_>>();
+    for (copy, insert, ripple, expected) in
+        [(false, true, true, [10, 110]), (true, true, true, [10, 110]), (false, true, false, [10, 60]), (false, false, true, [10, 60])]
+    {
+        s.execute("markers.rippleSequenceMarkers", json!({"on": ripple})).unwrap();
+        let moves = json!([{"clip": second.0, "track": "V1", "time": {"frame": 20}}]);
+        s.execute("timeline.move", json!({"moves": moves, "insert": insert, "copy": copy})).unwrap();
+        assert_eq!(starts(&s), expected.map(|n| f(&s, n)), "copy {copy}, insert {insert}, ripple {ripple}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(starts(&s), [10, 60].map(|n| f(&s, n)), "one undo step puts the markers back");
+    }
+}
+
 #[test]
 fn copy_paste_includes_sequence_markers() {
     let mut s = demo();
