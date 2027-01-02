@@ -109,9 +109,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let form_command = command.clone();
     let form_info = info.clone();
     let form = HostedParamDialog::command(ctx, key, fields, move |fields| {
-        // Nest and Rename open with their name ready to type over (production focused it); the others open with
-        // nothing focused, as the root says.
-        let typed_in = matches!(form_command.as_str(), "clip.nest" | "clip.rename");
+        // Nest and Rename open with their name ready to type over (production focused it), and Speed/Duration with its
+        // speed (#4928); the others open with nothing focused, as the root says.
+        let typed_in = matches!(form_command.as_str(), "clip.nest" | "clip.rename" | "clip.speedDuration");
         let refused = fields.text(DURATION_ERROR).is_some_and(|text| !text.is_empty());
         let dialog = ParamDialog::command(key, title, params_for(&form_command, &form_info, fields));
         let dialog = if form_command == attributes_dialog::PASTE { dialog.ok_label(tl!("Paste").into()) } else { dialog };
@@ -457,7 +457,8 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
             ));
         }
         "clip.speedDuration" => {
-            p.push(Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent));
+            // The dialog opens with this number in edit, where a drag selects its text. A drag on the label still changes it.
+            p.push(Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent).scrub_by_label());
             p.push(text_row("duration", tl!("Duration:")));
             // Production wrote why a duration is refused on one line under its row, across the dialog.
             if fields.text(DURATION_ERROR).is_some_and(|text| !text.is_empty()) {

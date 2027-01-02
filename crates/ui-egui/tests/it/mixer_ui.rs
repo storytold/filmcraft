@@ -7,7 +7,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, build, builder, demo_session, driver, save_snapshot, start, with_snapshots};
+use crate::support::{Drive, build, builder, demo_session, driver, pointer_drag_by, save_snapshot, start, with_snapshots};
 use egui_kittest::kittest::Queryable as _;
 use filmcraft_ui_egui::{FilmcraftApp, playback_mix};
 use serde_json::{Value, json};
@@ -143,6 +143,112 @@ fn clip_mixer_strips_follow_the_playhead() {
     let level: f64 = vol["params"]["level"]["value"].as_str().and_then(|v| v.strip_prefix("Float(")?.strip_suffix(')')?.parse().ok()).unwrap();
     assert!(level < -8.0, "clip volume lowered from the demo's -8 dB: {level}");
     d.snapshot("mixer-clip-mixer", Some("clipMixer."));
+}
+
+fn dialog_fields(d: &mut Driver, key: &str) -> Value {
+    let dialogs = d.ok("ui.inspect", json!({}));
+    dialogs["dialogs"].as_array().unwrap().iter().find(|dialog| dialog["key"] == key).expect("open dialog")["fields"].clone()
+}
+
+/// #4928: the Audio Gain shortcut leaves the current value selected and Enter applies it.
+#[test]
+fn audio_gain_dialog_opens_ready_for_keyboard_input() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    let peak = |d: &mut Driver| d.exec("clip.audioPeak", json!({"clips": [clip]}))["peakDb"].as_f64().unwrap();
+    let before = peak(&mut d);
+
+    for (typed, gain) in [("3", 3.0), ("-2", 1.0)] {
+        d.ok("ui.key", json!({"key": "G"}));
+        d.frames(3);
+        assert!(d.ids("audioGain.").iter().any(|id| id == "audioGain.ok"), "the shortcut opens Audio Gain");
+        d.ok("ui.type", json!({"text": typed}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(2);
+        assert!(d.ids("audioGain.").is_empty(), "Enter applies the gain and closes the dialog");
+        assert!((peak(&mut d) - (before + gain)).abs() < 0.05, "typing replaces the gain on every open");
+    }
+}
+
+/// #4928: Audio Gain opens with its number in edit, where a drag selects text. Once the number is left, a drag on it
+/// changes the gain as before.
+#[test]
+fn audio_gain_dialog_still_drags_once_its_number_is_left() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+
+    for idle in [60_usize, 3] {
+        d.ok("ui.key", json!({"key": "G"}));
+        d.frames(idle);
+        d.ok("ui.key", json!({"key": "Tab"}));
+        d.frames(2);
+        let before = dialog_fields(&mut d, "audioGain")["adjust.value"].as_f64().unwrap();
+        d.drag_frames_by("audioGain.adjust.value", egui::vec2(60.0, 0.0), 6, |_, _| {});
+        assert!(d.element("audioGain.ok").is_some(), "a drag keeps Audio Gain open");
+        let after = dialog_fields(&mut d, "audioGain")["adjust.value"].as_f64().unwrap();
+        assert_ne!(after, before, "drag after {idle} idle frames changes the gain ({before} -> {after})");
+        d.click("audioGain.cancel");
+        assert!(d.element("audioGain.ok").is_none(), "Cancel closes Audio Gain before the next open");
+    }
+}
+
+/// #4928: Speed/Duration opens with its speed in edit. A drag on the speed's label changes it all the same, just after
+/// the dialog opens and several idle frames later.
+#[test]
+fn speed_dialog_still_drags_by_its_label_after_idle_frames() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+
+    let speed = |d: &mut Driver| dialog_fields(d, "speedDuration")["speed"].as_f64().unwrap();
+    for idle in [60_usize, 3] {
+        d.ok("ui.key", json!({"key": "Cmd+R"}));
+        d.frames(idle);
+        assert!(d.has("speedDuration.ok"), "Speed/Duration stays open after {idle} idle frames");
+        let before = speed(&mut d);
+        let label = d.harness.get_by_role_and_label(egui::accesskit::Role::Label, "Speed").rect().center();
+        pointer_drag_by(&mut d, label, 60.0, 0.0, 6, 2);
+        assert!(d.has("speedDuration.ok"), "a drag keeps Speed/Duration open");
+        let after = speed(&mut d);
+        assert_ne!(after, before, "drag after {idle} idle frames changes speed ({before:?} -> {after:?})");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(2);
+        assert!(!d.has("speedDuration.ok"), "Escape closes Speed/Duration before the next open");
+    }
+}
+
+/// #4928: the keyboard gets from the opened number to another mode and its value. In this form the arrow keys go through
+/// the modes, Space picks one, and nothing is applied before Enter.
+#[test]
+fn audio_gain_mode_and_target_are_set_by_keyboard() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    let undo = d.undo_len();
+    d.ok("ui.key", json!({"key": "G"}));
+    d.frames(3);
+    for key in ["Shift+Tab", "ArrowDown", "Space"] {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(2);
+    }
+    assert_eq!(dialog_fields(&mut d, "audioGain")["mode"], "normalizeMax");
+    assert!(d.element("audioGain.ok").is_some(), "picking a mode keeps Audio Gain open");
+    assert_eq!(d.undo_len(), undo, "selecting a mode must not edit the clip");
+
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.frames(2);
+    d.ok("ui.type", json!({"text": "-6"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert!(d.ids("audioGain.").is_empty());
+    let peak = d.exec("clip.audioPeak", json!({"clips": [clip]}))["peakDb"].as_f64().unwrap();
+    assert!((peak + 6.0).abs() < 0.05, "expected -6 dB, got {peak}");
 }
 
 #[test]

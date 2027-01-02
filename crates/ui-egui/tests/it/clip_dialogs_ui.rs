@@ -1049,6 +1049,23 @@ fn clip_rename_menu_opens_a_rename_dialog() {
     assert_eq!(d.app().session.project.item(item).unwrap().name, "Renamed media");
 }
 
+#[test]
+fn enter_confirms_and_submits_clip_dialog() {
+    let mut d = Driver::demo();
+    let c = d.v1(0);
+    d.exec("timeline.select", json!({"clips": [c.id.0]}));
+    for (typed, expected) in [("200", 2.0), ("150", 1.5)] {
+        d.ok("ui.key", json!({"key": "Cmd+R"}));
+        d.frames(3);
+        assert!(d.dialog_open("speedDuration"), "speedDuration dialog is open");
+        d.ok("ui.type", json!({"text": typed}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(2);
+        assert!(!d.dialog_open("speedDuration"), "Enter closes the dialog and commits OK");
+        assert_eq!(d.v1(0).speed, expected, "typing replaces the speed on every open");
+    }
+}
+
 /// #2191: Duration is editable, updates Speed, and applies through the undoable command.
 #[test]
 fn duration_text_edits_speed_and_rejects_invalid_input() {

@@ -113,6 +113,7 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
         rows.push(Param::read_only_text("peak", tl!("Peak Amplitude:"), peak.clone()));
         ParamDialog::new("audioGain", tl!("Audio Gain"), rows)
             .values(Bind::bound(fields))
+            .opens_on_field(true)
             .remember(SaveKey::new("filmcraft.audioGain"))
             .remember_for(Lifetime::Saved)
             // Production accented Audio Gain's OK, in a window 340 px wide.
