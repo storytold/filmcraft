@@ -762,6 +762,11 @@ fn app_creator(
                 None => {}
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            let mut raiser = filmcraft_platform::window_raise::ActivationRaiser::new();
+            app.hooks.on_frame = Some(Box::new(move || raiser.poll()));
+        }
         app.agents = agents(control_port, data_dir.clone().or_else(default_data_dir), &cc.egui_ctx);
         Ok(Box::new(app))
     })
