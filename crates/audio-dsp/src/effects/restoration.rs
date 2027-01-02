@@ -104,35 +104,48 @@ const PSD_SMOOTH: f32 = 0.8;
 
 #[derive(Clone, Debug)]
 struct NoiseState {
+    /// Smoothed periodogram of the signal, compared with the floor to set the gains.
     psd: Vec<f32>,
+    /// Smoothed periodogram of the frames the floor is learned from (no digital silence).
+    floor_psd: Vec<f32>,
     cur_min: Vec<f32>,
     ring: Vec<f32>,
     ring_pos: usize,
     frames_in_sub: usize,
     gains: Vec<f32>,
     started: bool,
+    /// Whether `floor_psd` holds a frame yet.
+    learning: bool,
+    /// Frames still to skip after digital silence: they overlap the silent samples.
+    hold: usize,
 }
 
 impl NoiseState {
     fn new(bins: usize) -> Self {
         NoiseState {
             psd: vec![0.0; bins],
+            floor_psd: vec![0.0; bins],
             cur_min: vec![f32::INFINITY; bins],
             ring: vec![f32::INFINITY; bins * MS_SUBWINDOWS],
             ring_pos: 0,
             frames_in_sub: 0,
             gains: vec![1.0; bins],
             started: false,
+            learning: false,
+            hold: 0,
         }
     }
     fn reset(&mut self) {
         self.psd.iter_mut().for_each(|v| *v = 0.0);
+        self.floor_psd.iter_mut().for_each(|v| *v = 0.0);
         self.cur_min.iter_mut().for_each(|v| *v = f32::INFINITY);
         self.ring.iter_mut().for_each(|v| *v = f32::INFINITY);
         self.gains.iter_mut().for_each(|v| *v = 1.0);
         self.ring_pos = 0;
         self.frames_in_sub = 0;
         self.started = false;
+        self.learning = false;
+        self.hold = 0;
     }
 }
 
@@ -210,6 +223,20 @@ impl AudioEffect for DeNoise {
         stream(&mut self.stft, &mut self.spec, channels, len, Plan { hop, scale, pairing: Pairing::SynthesisOnly }, &mut |ch, _, re, im| {
             let st = &mut states[ch];
             let bins = n / 2 + 1;
+            // Digital silence (e.g. the pre-roll before a clip) says nothing about the noise:
+            // it must not be learned as the floor. The next n / hop frames can still hold some of
+            // the silent samples, so they are not learned either. The gains still follow every
+            // frame, so sound that returns after a gap opens them at once.
+            let silent = re[..bins].iter().chain(im[..bins].iter()).all(|v| *v == 0.0);
+            let learn = if silent {
+                st.hold = n / hop;
+                false
+            } else if st.hold > 0 {
+                st.hold -= 1;
+                false
+            } else {
+                true
+            };
             let mut accepted = true;
             for k in 0..bins {
                 let p = re[k] * re[k] + im[k] * im[k];
@@ -217,15 +244,20 @@ impl AudioEffect for DeNoise {
                 // A frame with a NaN or inf input sample would leave the recursion non-finite
                 // for good; skip it instead, also for the minimum statistics (a rejected bin
                 // would otherwise record its stale zero as the noise floor).
-                if psd.is_finite() {
-                    st.psd[k] = psd;
-                    st.cur_min[k] = st.cur_min[k].min(psd);
-                } else {
+                if !psd.is_finite() {
                     accepted = false;
+                    continue;
+                }
+                st.psd[k] = psd;
+                if learn {
+                    let floor_psd = if st.learning { PSD_SMOOTH * st.floor_psd[k] + (1.0 - PSD_SMOOTH) * p } else { p };
+                    st.floor_psd[k] = floor_psd;
+                    st.cur_min[k] = st.cur_min[k].min(floor_psd);
                 }
             }
-            // the recursion starts with the first frame that was accepted
+            // each recursion starts with the first frame that was accepted
             st.started |= accepted;
+            st.learning |= learn && accepted;
             st.frames_in_sub += 1;
             let rotate = st.frames_in_sub == sub_frames;
             for k in 0..bins {
@@ -349,5 +381,59 @@ mod tests {
         assert!(y[tail.clone()].iter().all(|v| v.is_finite()));
         let red = db(rms(&y[tail.clone()]) / rms(&x[tail]));
         assert!(red < -10.0, "noise reduction only {red} dB");
+    }
+
+    #[test]
+    fn denoise_learns_nothing_from_leading_silence() {
+        let mut d = DeNoise::new(SR, 1);
+        d.set_param("reduction", 20.0);
+        let lat = d.latency();
+        let cut = SR as usize;
+        let n = cut + SR as usize * 2;
+        let mut rng = Rng::new(21);
+        let x: Vec<f32> = (0..n).map(|i| if i < cut { 0.0 } else { rng.uniform() * 0.02 }).collect();
+        let mut y = x.clone();
+        d.process(&mut [&mut y]);
+        // 0.2 s after the cut the noise is already reduced
+        let seg = cut + lat + SR as usize / 5..cut + lat + SR as usize / 5 + SR as usize / 10;
+        let red = db(rms(&y[seg.clone()]) / rms(&x[seg.start - lat..seg.end - lat]));
+        assert!(red < -10.0, "noise reduction only {red} dB");
+    }
+
+    #[test]
+    fn denoise_opens_at_once_for_a_burst_after_a_silent_gap() {
+        let mut d = DeNoise::new(SR, 1);
+        d.set_param("reduction", 20.0);
+        let lat = d.latency();
+        let hop = lat / 4;
+        // noise, a gap of digital silence, then a loud tone; both edges on frame boundaries
+        let (gap, burst) = (188 * hop, 198 * hop);
+        let n = burst + SR as usize / 2;
+        let mut rng = Rng::new(21);
+        let tone = sine(1000.0, 0.3, SR as f64, n, 0.0);
+        let mut x: Vec<f32> = (0..n).map(|i| if i < gap { rng.uniform() * 0.02 } else { tone[i] }).collect();
+        x[gap..burst].fill(0.0);
+        let mut y = x.clone();
+        d.process(&mut [&mut y]);
+        let kept = db(rms(&y[burst + lat..burst + lat + 2 * hop]) / rms(&x[burst..burst + 2 * hop]));
+        assert!(kept > -6.0, "burst onset changed by {kept} dB");
+    }
+
+    /// The accepted cost of not learning silence: a tone that holds steady from the cut is all the
+    /// floor can be learned from, so it is reduced like any other stationary sound.
+    #[test]
+    fn denoise_treats_a_steady_tone_from_the_cut_as_noise() {
+        let mut d = DeNoise::new(SR, 1);
+        d.set_param("reduction", 20.0);
+        let lat = d.latency();
+        let cut = SR as usize;
+        let n = cut + SR as usize;
+        let tone = sine(1000.0, 0.3, SR as f64, n, 0.0);
+        let x: Vec<f32> = (0..n).map(|i| if i < cut { 0.0 } else { tone[i] }).collect();
+        let mut y = x.clone();
+        d.process(&mut [&mut y]);
+        let seg = cut + SR as usize / 2..cut + SR as usize / 2 + SR as usize / 10;
+        let red = db(rms(&y[seg.start + lat..seg.end + lat]) / rms(&x[seg]));
+        assert!(red < -10.0, "steady tone reduced by only {red} dB");
     }
 }
