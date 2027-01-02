@@ -92,6 +92,24 @@ fn linked_picture_and_sound_stop_together_at_the_shorter_handle() {
     assert_eq!(p["offsetFrames"], json!(5));
 }
 
+/// A remix has picked the parts of the media that its clip plays, so the clip has no handles to slip into.
+#[test]
+fn a_remixed_clip_and_its_picture_do_not_slip() {
+    let (mut s, v, a) = split_edit();
+    s.edit_sequence("Remix", |q, _, _| {
+        let (_, it) = q.find_item_mut(filmcraft_project::ClipId(a)).unwrap();
+        it.effects.push(serde_json::from_value(json!({"effect": filmcraft_render::remix::EFFECT, "enabled": true, "params": {}})).unwrap());
+        Ok(())
+    })
+    .unwrap();
+    let start = frame(&s) * 20;
+    for dragged in [v, a] {
+        let p = preview(&mut s, dragged, 5);
+        assert_eq!(source_ins(&p), vec![(v, start), (a, start)]);
+        assert_eq!(p["atLimit"], json!(true));
+    }
+}
+
 #[test]
 fn the_preview_changes_nothing_and_makes_no_undo_step() {
     let (mut s, v, a) = split_edit();
