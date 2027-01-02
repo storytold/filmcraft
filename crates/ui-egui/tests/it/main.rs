@@ -2,6 +2,7 @@ mod audio51_ui;
 mod audio_fx_editor_ui;
 mod browser_files_ui;
 mod caption_copy_paste_ui;
+mod caption_dialog_ui;
 mod caption_export_ui;
 mod caption_import_ui;
 mod caption_list_follow_ui;

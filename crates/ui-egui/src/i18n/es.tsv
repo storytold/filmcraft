@@ -3806,3 +3806,27 @@
 	bin must be a Project bin id, not {value}	La bandeja debe ser un id de bandeja del proyecto, no {value}
 	The clip's effects changed while the LUT was chosen; the LUT was not set.	Los efectos del clip cambiaron mientras se elegía la LUT; la LUT no se aplicó.
 	Eyedropper: the clip's effects changed; arm it again	Cuentagotas: los efectos del clip cambiaron; vuelva a activarlo
+
+# Create captions dialog.
+	0 = no limit. 1 makes word-by-word captions; with a minimum duration of 0, each word keeps its own timing.	0 = sin límite. 1 crea subtítulos palabra por palabra; con una duración mínima de 0, cada palabra conserva su propia temporización.
+	A shorter caption is held into the silence after it, never over the next caption.	Un subtítulo más corto se mantiene en el silencio que le sigue, nunca sobre el siguiente subtítulo.
+	Caption preset	Ajuste preestablecido de subtítulos
+	Captioning Preferences (format, max/min length, lines)	Preferencias de subtítulos (formato, longitud máx./mín., líneas)
+	Couldn't save caption settings: {e}	No se pudieron guardar los ajustes de subtítulos: {e}
+	Create captions from the transcript, start an empty caption track or import a caption file.	Cree subtítulos a partir de la transcripción, empiece una pista de subtítulos vacía o importe un archivo de subtítulos.
+	Created {n} captions	Se crearon {n} subtítulos
+	Delete preset	Eliminar ajuste preestablecido
+	Double Line	Dos líneas
+	Frames left empty between one caption and the next.	Fotogramas que quedan vacíos entre un subtítulo y el siguiente.
+	Gap between captions (frames)	Separación entre subtítulos (fotogramas)
+	Layout	Diseño
+	Maximum length in characters	Longitud máxima en caracteres
+	Maximum words per caption	Máximo de palabras por subtítulo
+	Minimum duration in seconds	Duración mínima en segundos
+	Save as preset…	Guardar como ajuste preestablecido…
+	Single Line	Una línea
+	The caption track style of the new track: the default style, or the style of a caption track in this sequence.	El estilo de pista de subtítulos de la nueva pista: el estilo predeterminado o el estilo de una pista de subtítulos de esta secuencia.
+	Words wrap to a new line, or a new caption, at this many characters.	Las palabras pasan a una nueva línea, o a un nuevo subtítulo, al llegar a este número de caracteres.
+	characters	caracteres
+	words	palabras
+	words (no limit)	palabras (sin límite)
