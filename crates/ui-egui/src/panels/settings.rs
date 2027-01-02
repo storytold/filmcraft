@@ -78,6 +78,12 @@ pub struct SettingsDraft {
     /// The Appearance page's edit of the suite selection; `apply` hands it to the suite client.
     #[serde(skip)]
     pub selection: SelectionChange,
+    /// The window that drew the controls. An embedded dialog uses the editor's viewport.
+    #[serde(skip)]
+    pub(crate) viewport: egui::ViewportId,
+    /// The answer is final, but the control request still has input for the native window.
+    #[serde(skip)]
+    pub(crate) closing: bool,
     /// What the window keeps between passes (search text, page scroll, the footer error).
     #[serde(skip)]
     pub window: PreferencesState,
@@ -304,6 +310,11 @@ impl<'a> SettingsModel<'a> {
             .map(|l| (l.name().to_string(), app.session.prefs.labels.name(*l), crate::panels::labels::rgba(&drafted, *l, None).into()))
             .collect();
         Self { app, ctx, draft, label_options }
+    }
+
+    // Input injected into a native Preferences window never passes through the editor.
+    fn control_input(&self) -> bool {
+        self.app.synthetic_pass || craft::ui::runtime::windows::WindowHost::of(&self.ctx).injected_pass()
     }
 
     fn push_row<'s>(&'s self, row: &'static Row, out: &mut Vec<RowSpec<'s>>) {
@@ -877,12 +888,13 @@ impl PreferencesModel for SettingsModel<'_> {
         if page == "appearance" {
             self.draft.selection = appearance::default_selection();
         }
-        if page == AGENTS && self.app.synthetic_pass {
+        if page == AGENTS && self.control_input() {
             self.draft.agents_by_control = true;
         }
     }
 
     fn nested(&mut self, ui: &mut Ui) {
+        self.draft.viewport = ui.ctx().viewport_id();
         if let Some((key, color)) = show_color_dialog(ui, &mut self.draft.picking) {
             self.set_color(&key, color);
         }
@@ -906,6 +918,7 @@ impl PreferencesDraft for SettingsModel<'_> {
         if let Some(error) = self.app.holds.prefs_set_error.clone() {
             return Err(error);
         }
+        self.draft.agents_by_control |= self.control_input();
         if let Err(error) = save(self.app, &mut self.draft) {
             self.draft.message = error.clone();
             return Err(error);
@@ -986,7 +999,7 @@ impl SettingsModel<'_> {
             changed = true;
         }
         // Typed, picked or reset by control input (`ui.click`, `ui.type`, `ui.key`): an agent's change.
-        if changed && self.app.synthetic_pass {
+        if changed && self.control_input() {
             self.draft.agents_by_control = true;
         }
         changed
@@ -1099,12 +1112,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
             overrides.values.set(craft::ui::style::ModalBackdrop::Shade(PREFERENCES_SHADE));
         },
         |ui| {
-            PreferencesWindow::new(Bind::bound(&mut state))
-                .layout(PreferencesLayout::ClassicFooter)
-                .embedded()
-                .help(help_url())
-                .automation_key("settings")
-                .show(ui, &mut model)
+            let mut window = PreferencesWindow::new(Bind::bound(&mut state)).layout(PreferencesLayout::ClassicFooter);
+            // On macOS Preferences is an app-modal window of its own, as the platform's settings windows are; elsewhere
+            // it stays a layer over the main window.
+            if !cfg!(target_os = "macos") {
+                window = window.embedded();
+            }
+            window.help(help_url()).automation_key("settings").show(ui, &mut model)
         },
     );
     let mut draft = model.draft;
@@ -1114,8 +1128,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     if let Some(request) = output.pick_color {
         draft.picking = Some(ColorPick::new(request));
     }
-    if output.closed.is_some() {
-        return false;
+    if output.closed.is_some() || draft.closing {
+        // A click has a trailing redraw and Escape has a key-up. Both need their original viewport.
+        if draft.viewport == egui::ViewportId::ROOT {
+            return false;
+        }
+        let host = craft::ui::runtime::windows::WindowHost::of(ui.ctx());
+        if !draft.closing {
+            crate::control::close_input(app, &host, draft.viewport);
+        }
+        if host.injected_idle() {
+            return false;
+        }
+        draft.closing = true;
+        ui.ctx().request_repaint();
     }
     app.ui.settings = Some(draft);
     true

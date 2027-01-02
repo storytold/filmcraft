@@ -159,17 +159,35 @@ impl Driver {
         }
     }
 
-    fn ok(&mut self, method: &str, params: Value) -> Value {
+    fn open_demo_sequence(&mut self) {
+        let main = self
+            .app()
+            .session
+            .project
+            .items
+            .values()
+            .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+            .map(|item| item.id.0)
+            .expect("the demo sequence");
+        self.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": main}}));
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
         let (req, reply) = ControlRequest::new(method, params.clone());
         self.tx.send(req).unwrap();
         for _ in 0..600 {
             self.frames(1);
             if let Ok(v) = reply.try_recv() {
-                assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-                return v["result"].clone();
+                return v;
             }
         }
         panic!("no reply to {method} {params}");
+    }
+
+    fn ok(&mut self, method: &str, params: Value) -> Value {
+        let v = self.call(method, params.clone());
+        assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
+        v["result"].clone()
     }
 
     /// Float `panel` into its own OS window at `rect` on the desktop.
@@ -248,6 +266,195 @@ impl egui::DroppedFile for OsDrop {
 fn rect(element: &Value) -> egui::Rect {
     let r: Vec<f32> = element["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
     egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn timeline_coordinates_are_unavailable_while_preferences_owns_input() {
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    d.open_demo_sequence();
+    d.ok("ui.set", json!({"timeline": {"fit": true}}));
+    d.frames(30);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let at = d.ok("ui.timeline.locate", json!({"clip": clip}));
+    assert_eq!(d.ok("ui.timeline.hit", at.clone())["clip"], clip);
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    let locate = d.call("ui.timeline.locate", json!({"clip": clip}));
+    let hit = d.call("ui.timeline.hit", at);
+    for reply in [&locate, &hit] {
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("Preferences")), "locate: {locate}, hit: {hit}");
+    }
+    d.ok("ui.click", json!({"id": "settings.cancel"}));
+    d.frames(4);
+    let at = d.ok("ui.timeline.locate", json!({"clip": clip}));
+    assert_eq!(d.ok("ui.timeline.hit", at)["clip"], clip);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn about_waits_for_preferences_to_finish() {
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    let response = d.call("ui.menu.invoke", json!({"id": "app.about"}));
+    assert_eq!(response["ok"], false, "About must not displace a live Preferences draft");
+    assert!(!d.elements("settings.cancel").is_empty());
+    d.ok("ui.click", json!({"id": "settings.cancel"}));
+    d.frames(4);
+    assert!(!d.elements("panel.Timeline").is_empty());
+    d.ok("ui.menu.invoke", json!({"id": "app.about"}));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn preferences_does_not_take_a_held_editor_drags_release() {
+    use craft::ui::runtime::windows::{Released, WindowHost};
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    let host = WindowHost::of(&d.harness.ctx);
+    d.ok("ui.drag", json!({"from": {"x": 4, "y": 4}, "to": {"x": 12, "y": 4}, "steps": 2, "hold": true, "shift": true}));
+    assert!(d.harness.ctx.input(|i| i.pointer.primary_down()));
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    assert!(!d.elements("settings.cancel").is_empty());
+    d.ok("ui.release", json!({"x": 12, "y": 4}));
+    d.frames(4);
+    // A second release queues nothing if the editor already let go.
+    host.inject_release(egui::ViewportId::ROOT, None, Released::All);
+    assert!(host.injected_idle(), "the editor still holds the press or modifiers");
+    d.ok("ui.click", json!({"id": "settings.cancel"}));
+    d.frames(4);
+    assert!(!d.harness.ctx.input(|i| i.pointer.primary_down()));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn preferences_does_not_reopen_with_a_drag_held() {
+    use craft::ui::runtime::windows::{Released, WindowHost};
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    let child = WINDOW.with(|w| w.borrow().viewport.unwrap().0);
+    let (req, reply) = ControlRequest::new("ui.drag", json!({"from": {"x": 8, "y": 8}, "to": {"x": 48, "y": 8}, "steps": 12, "shift": true}));
+    d.tx.send(req).unwrap();
+    d.frames(6);
+    assert!(d.harness.ctx.input_for(child, |i| i.pointer.primary_down()));
+    WINDOW.with(|w| w.borrow_mut().events.push(key_event(egui::Key::Escape, true, egui::Modifiers::NONE)));
+    d.frames(36);
+    assert_eq!(reply.try_recv().unwrap()["ok"], false);
+    assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_null());
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    assert_eq!(WINDOW.with(|w| w.borrow().viewport.unwrap().0), child);
+    let host = WindowHost::of(&d.harness.ctx);
+    host.inject_release(child, None, Released::All);
+    assert!(host.injected_idle(), "a closed Preferences window left a drag held");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_held_click_in_the_editor_can_end_while_preferences_is_open() {
+    use craft::ui::runtime::windows::{Released, WindowHost};
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    d.ok("ui.click", json!({"x": 4, "y": 4, "hold": true}));
+    assert!(d.harness.ctx.input(|i| i.pointer.primary_down()));
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    assert!(!d.elements("settings.cancel").is_empty());
+    assert_eq!(d.call("ui.release", json!({"key": "A", "button": "left"}))["ok"], false);
+    d.ok("ui.release", json!({"button": "left"}));
+    let host = WindowHost::of(&d.harness.ctx);
+    host.inject_release(egui::ViewportId::ROOT, None, Released::All);
+    assert!(host.injected_idle(), "the editor still holds the click");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_release_in_preferences_ends_the_editors_file_hover() {
+    use craft::ui::runtime::windows::WindowHost;
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    let host = WindowHost::of(&d.harness.ctx);
+    let editor = egui::ViewportId::ROOT;
+    let hover = json!({"paths": ["held.png"], "phase": "hover"});
+    d.ok("ui.fileDrag", hover.clone());
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    assert!(!d.elements("settings.cancel").is_empty());
+    assert_eq!(host.injected_files(editor).len(), 1);
+    d.ok("ui.release", json!({"button": "left"}));
+    assert_eq!(host.injected_files(editor).len(), 1, "a button release leaves the hover alone");
+    d.ok("ui.release", json!({}));
+    assert!(host.injected_files(editor).is_empty());
+    d.ok("ui.fileDrag", hover);
+    assert_eq!(host.injected_files(editor).len(), 1);
+    d.ok("ui.release", json!({}));
+    assert!(host.injected_files(editor).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_completed_editor_drag_does_not_take_a_preferences_release() {
+    use craft::ui::runtime::windows::{Released, WindowHost};
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    for hold in [true, false] {
+        d.ok("ui.drag", json!({"from": {"x": 4, "y": 4}, "to": {"x": 12, "y": 4}, "steps": 2, "hold": hold}));
+        assert_eq!(d.harness.ctx.input(|i| i.pointer.primary_down()), hold);
+    }
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    let child = WINDOW.with(|w| w.borrow().viewport.unwrap().0);
+    d.ok("ui.click", json!({"x": 8, "y": 8, "hold": true}));
+    assert!(d.harness.ctx.input_for(child, |i| i.pointer.primary_down()));
+    d.ok("ui.release", json!({"button": "left"}));
+    let host = WindowHost::of(&d.harness.ctx);
+    host.inject_release(child, None, Released::All);
+    assert!(host.injected_idle(), "Preferences still holds the click after an earlier editor drag");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn control_reaches_preferences_in_its_own_window() {
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    for action in ["settings.cancel", "settings.ok", "Escape", "coordinates"] {
+        assert!(!d.elements("panel.Timeline").is_empty(), "the editor is addressable before opening Preferences");
+        d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+        d.frames(4);
+        assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_object());
+        let (window, place) = WINDOW.with(|w| w.borrow().viewport.expect("Preferences window"));
+        assert_ne!(window, egui::ViewportId::ROOT);
+        let cancel = rect(&d.element("settings.cancel"));
+        assert!(d.elements("panel.Timeline").is_empty(), "blocked editor rectangles are not Preferences coordinates");
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, place.size()).contains_rect(cancel));
+        if action == "coordinates" {
+            d.ok("ui.click", json!({"x": cancel.center().x, "y": cancel.center().y}));
+        } else if action == "Escape" {
+            let (req, reply) = ControlRequest::new("ui.key", json!({"key": action}));
+            d.tx.send(req).unwrap();
+            assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_null(), "the next request sees the editor");
+            assert_eq!(reply.try_recv().unwrap()["ok"], true);
+        } else {
+            d.ok("ui.click", json!({"id": action}));
+        }
+        d.frames(4);
+        assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_null(), "{action}");
+        assert!(d.elements("settings.cancel").is_empty());
+    }
 }
 
 /// Route a native-window file session through the framework, not directly to the dock's
@@ -524,16 +731,7 @@ fn assert_key(d: &mut Driver, undock: bool, key: egui::Key, replay: bool) {
 fn floating_timeline_keys_run_their_commands_once() {
     let keys = [egui::Key::J, egui::Key::K, egui::Key::L, egui::Key::Space, egui::Key::ArrowLeft, egui::Key::ArrowRight];
     let mut d = Driver::new(5);
-    let main = d
-        .app()
-        .session
-        .project
-        .items
-        .values()
-        .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
-        .map(|item| item.id.0)
-        .expect("the demo sequence");
-    d.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": main}}));
+    d.open_demo_sequence();
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.frames(2);
     for key in keys {
