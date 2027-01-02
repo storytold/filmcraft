@@ -53,6 +53,32 @@ pub(crate) struct RowsBuild {
     pub lanes: Vec<LaneKeys>,
 }
 
+impl RowsBuild {
+    /// Nest names without moving the shared value column.
+    pub(super) fn indent_properties(&mut self, list_width: f32) {
+        // PropertyRows counts depth in padding units. A button plus its gap takes three
+        // units. Reserve the header's missing fx/icon slot except when a graph twirl fills it.
+        const SLOT: u8 = 3;
+        // Below 400 points a half-width name column would elide Mask Expansion.
+        // Halve both steps together to keep more text without reversing the hierarchy.
+        let step = if list_width < 400.0 { 1 } else { 2 };
+        for (row, content) in self.infos.iter_mut().zip(&self.content) {
+            let level = match content {
+                RowContent::MaskGroup { .. } => {
+                    row.depth = step;
+                    continue;
+                }
+                RowContent::MaskInverted { .. } | RowContent::Param { mask: Some(_), .. } => 2,
+                RowContent::Param { .. } => row.depth,
+                RowContent::ParamGroup { .. } | RowContent::CustomSetup { .. } | RowContent::MaskTools { .. } => 1,
+                _ => continue,
+            };
+            let offset = if matches!(row.kind, RowKind::Property { graphs: Some(_), .. }) { 0 } else { SLOT };
+            row.depth = level * step + offset;
+        }
+    }
+}
+
 /// Adds the group row of every effect of `it` and the rows of its parameters to `b`.
 pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipId, it: &TrackItem, mt: Tick) {
     let mut order: Vec<usize> = (0..it.effects.len()).collect();
