@@ -837,3 +837,36 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+#[test]
+fn queue_timeline_ranges_uses_the_export_settings_and_leaves_custom_marks_alone() {
+    let mut d = Driver::new("timeline-ranges");
+    let clips = &d.app().session.active_sequence().unwrap().video_tracks[0].items;
+    let ids = [clips[0].id.0, clips[1].id.0];
+    let span = clips[0].range();
+    d.exec("timeline.select", json!({"clips":ids}));
+    d.exec("markers.add", json!({"frame":3,"durationFrames":6,"name":"Opening"}));
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    let dir = d.path("");
+    d.ok("ui.set", json!({"export":{"preset":"Waveform Audio 48 kHz 16-bit","location":dir,"range":"custom","customStart":0.0,"customEnd":0.25}}));
+    d.frames(3);
+    d.harness.get_by_role_and_label(egui::Role::Button, "Queue Clip Ranges").focus();
+    d.frames(2);
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(3);
+    let clips = d.queue();
+    assert_eq!(clips.len(), 2);
+    assert_eq!(clips[0]["range"], json!(span));
+    d.click("export.queue.markerRanges");
+    let queued = d.queue();
+    assert_eq!(queued.len(), 3);
+    assert!(queued[2]["path"].as_str().unwrap().contains("Opening"));
+    for job in queued {
+        assert_eq!(job["preset"], "Waveform Audio 48 kHz 16-bit");
+        assert_eq!(Path::new(job["path"].as_str().unwrap()).parent(), Some(d.dir.as_path()));
+    }
+    d.click("export.sendToQueue");
+    let custom = filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, filmcraft_time::Tick::from_seconds_f64(0.25));
+    assert_eq!(d.queue()[3]["range"], json!(custom));
+}

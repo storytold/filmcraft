@@ -2,7 +2,8 @@ use super::{CUSTOM, FilmcraftApp, Value, json};
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection};
 use craft::theme::TypeRole;
 use craft::timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderStatus};
-use craft::ui::contract::{Bind, Props as _, SelectMode, Show as _, ShowCollection as _};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, announce, clicked};
 use craft::ui::display::Text;
 use craft::ui::list::{List, ListRow};
 
@@ -17,6 +18,30 @@ impl DisplayOrder<u8> for Destination {
 }
 impl ItemSource<u8> for Destination {}
 
+fn range_buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let Some(seq) = app.session.active_sequence() else { return };
+    let clips = !app.session.state.selection.is_empty();
+    let markers = seq.markers.iter().any(|m| m.duration > filmcraft_time::Tick::ZERO && !m.name.trim().is_empty());
+    let locked = super::are_settings_locked(app);
+    for (by, label, hint, available) in [
+        ("selectedClips", tl!("Queue Clip Ranges"), tl!("Export the sequence over each selected clip span, including other tracks"), clips),
+        ("markerRanges", tl!("Queue Marker Ranges"), tl!("Export the sequence over each named marker with a duration"), markers),
+    ] {
+        if clicked(&Button::new(label).tooltip(hint).enabled(!locked && available).automation_key(format!("export.queue.{by}")).show(ui)) {
+            let ex = &app.ui.export;
+            let mut params = json!({"by":by,"settings":ex.settings,"path":ex.location.trim()});
+            if ex.preset != CUSTOM {
+                params["preset"] = json!(ex.preset);
+            }
+            app.ui.status = match app.session.execute("export.queue.addRanges", params) {
+                Ok(result) => tlf!("{added} added to the export queue", added = result["added"].as_array().map_or(0, Vec::len)),
+                Err(error) => error.to_string(),
+            };
+            announce(ui.ctx(), app.ui.status.clone(), Politeness::Polite);
+        }
+    }
+}
+
 pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     Text::new(tl!("Destinations")).role(TypeRole::BodyStrong).show(ui);
     let mut selected = Selection::single(0u8);
@@ -27,6 +52,7 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .automation_key("export.destination")
         .show_items(ui, &Destination, &mut |_, _| ListRow::new(tl!("Media File")).automation_key("export.destination.mediaFile"));
 
+    range_buttons(app, ui);
     let values: Vec<Value> = app.session.execute("export.queue.list", json!({})).ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
     let now = app.now();
     let items: Vec<_> = values

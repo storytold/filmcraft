@@ -1996,3 +1996,65 @@ fn cqp_multipass_spatial_aq_and_lookahead_flat_params_reach_export_settings() {
     assert_eq!(implied_cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
     assert_eq!(implied_cqp.qp, Some(28));
 }
+
+#[test]
+fn timeline_range_queue_sorts_selected_edits_and_renders_named_markers() {
+    let dir = Scratch::new("timeline-ranges");
+    let mut s = demo();
+    let seq = s.active_sequence().unwrap();
+    let (a, b) = (&seq.video_tracks[0].items[0], &seq.video_tracks[0].items[1]);
+    let clips = [b.id.0, a.id.0, seq.audio_tracks[0].items[0].id.0];
+    let expected = [a.range(), b.range()];
+    let params = json!({"by":"selectedClips","clips":clips,"format":"wav","path":dir.0});
+    let cmd = "export.queue.addRanges";
+    let project = s.project.clone();
+    let jobs = s.execute(cmd, params).unwrap();
+    assert_eq!(jobs["added"].as_array().unwrap().len(), expected.len(), "linked audio shares its video range");
+    assert!(std::sync::Arc::ptr_eq(&s.project, &project));
+    for (i, range) in expected.iter().enumerate() {
+        assert_eq!(jobs["items"][i]["range"], json!(range));
+    }
+    s.execute("export.queue.clear", json!({"all":true})).unwrap();
+    assert!(queue(&mut s).is_empty());
+
+    let markers = json!({"by":"markerRanges","format":"wav","path":dir.0,"start":true,"wait":true});
+    assert!(s.execute(cmd, markers.clone()).is_err(), "the demo has only point markers");
+    let rate = s.sequence_rate();
+    for (start, frames) in [(12, 5), (2, 3)] {
+        s.execute("markers.add", json!({"frame":start,"durationFrames":frames,"name":"Part/1"})).unwrap();
+    }
+    let existing = dir.path("001 Part_1.wav");
+    std::fs::write(&existing, b"previous export").unwrap();
+    let jobs = s.execute(cmd, markers).unwrap();
+    let items = jobs["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for (job, (start, frames)) in items.iter().zip([(2, 3), (12, 5)]) {
+        assert_eq!(job["status"], "done", "{job}");
+        assert_eq!(job["range"], json!(filmcraft_time::TimeRange::new(rate.tick_of(start), rate.tick_of(frames))));
+        let path = Path::new(job["path"].as_str().unwrap());
+        assert_eq!(path.parent(), Some(dir.0.as_path()));
+        let wave = filmcraft_media::open_path(path, &[]).unwrap();
+        assert!((wave.info().duration - rate.tick_of(frames)).seconds().abs() < 2. / 48_000.);
+    }
+    assert_ne!(items[0]["path"], items[1]["path"]);
+    assert_eq!(std::fs::read(existing).unwrap(), b"previous export");
+}
+
+#[test]
+fn timeline_range_queue_refuses_invalid_batches_before_adding_anything() {
+    let dir = Scratch::new("timeline-ranges-invalid");
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    for params in [
+        json!({"by":"selectedClips","clips":[clip, u64::MAX],"path":dir.0}),
+        json!({"by":"selectedClips","clips":[],"path":dir.0}),
+        json!({"by":"selectedClips","clips":[clip],"path":dir.0,"range":"entire"}),
+        json!({"by":"markerRanges","clips":[clip],"path":dir.0}),
+    ] {
+        assert!(s.execute("export.queue.addRanges", params).is_err());
+    }
+    s.execute("markers.add", json!({"frame":1,"durationFrames":2,"name":"Valid"})).unwrap();
+    s.execute("markers.add", json!({"time":s.active_sequence().unwrap().duration().0,"durationFrames":2,"name":"Past end"})).unwrap();
+    assert!(s.execute("export.queue.addRanges", json!({"by":"markerRanges","path":dir.0})).is_err());
+    assert!(queue(&mut s).is_empty());
+}
