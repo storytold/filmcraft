@@ -5303,7 +5303,12 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
         return crate::captions::paste(s, insert);
     }
     let at = s.playhead();
-    let clip = s.state.clipboard.clone();
+    let mut clip = s.state.clipboard.clone();
+    for (kind, _, item) in &mut clip {
+        if *kind == TrackKind::Audio {
+            crate::clip_ops::fit_to_tracks(&s.project, item);
+        }
+    }
     let markers = if s.state.copy_paste_sequence_markers { s.state.clipboard_markers.clone() } else { Vec::new() };
     let transitions = s.state.clipboard_transitions.clone();
     let end = s.edit_sequence(if insert { "Paste Insert" } else { "Paste" }, |q, ctx, st| {

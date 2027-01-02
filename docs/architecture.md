@@ -224,7 +224,13 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   is read that way too, as is an item with one stream that is relinked to a file whose first track
   holds fewer channels. Read that way for a document, and by the items Breakout to Mono makes,
   each track keeps its own length, and the stream's codec name ends in `(all tracks)`; a saved
-  project keeps that, while an older one, without it, still stops at the shortest track. XML,
+  project keeps that, while an older one, without it, still stops at the shortest track.
+  Modify ▸ Audio Channels numbers such a file's channels through all its tracks. A project item's
+  map of one clip per track changes nothing; any other map reads the item as one stream, and the
+  clips already made from it keep the channels they play. On timeline clips a pick that one track
+  holds moves the clip to that track's stream, and a pick across tracks reads the item as one
+  stream too. Panels show the channels of all the tracks, and Get Media File Properties also
+  lists each stream (`audioStreams`). XML,
   FCPXML and OTIO exports write such a file as one stream with the summed channel count and
   number each clip's channels through the whole file, so a re-import
   plays the same track. OTIO carries an MXF clip's channels in FilmCraft's clip metadata. Where

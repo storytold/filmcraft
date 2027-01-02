@@ -733,3 +733,88 @@ fn flattening_a_multicam_clip_keeps_each_track_soloed_like_its_own() {
         assert_eq!(q.audio_tracks[second].solo, own_solo, "{own_solo} {other_solo}");
     }
 }
+
+#[test]
+fn media_properties_list_every_mxf_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = split_mxf(dir.path());
+    let items = s.execute("file.mediaProperties", json!({"items": [item.0]})).unwrap();
+    let file = s.execute("file.mediaPropertiesFile", json!({"path": dir.path().join("take.mxf")})).unwrap();
+    for v in [&items[0], &file] {
+        let channels: Vec<u64> = v["audioStreams"].as_array().unwrap().iter().filter_map(|a| a["channels"].as_u64()).collect();
+        assert_eq!(channels, [1, 1], "{v}");
+    }
+}
+
+#[test]
+fn modify_audio_channels_picks_any_mxf_track_and_placed_clips_keep_theirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = split_mxf(dir.path());
+    let streams = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.audio_streams.len();
+    let heard = |s: &Session| {
+        assert!(track_level(s, 0) > 0.1, "the placed first microphone");
+        assert!(track_level(s, 1) < -0.2, "the placed second microphone");
+    };
+    // one clip per track is what the item places anyway
+    s.execute("clip.audioChannels", json!({"items": [item.0], "format": "mono"})).unwrap();
+    assert_eq!(streams(&s), 2);
+    assert!(s.execute("clip.audioChannels", json!({"items": [item.0], "clips": [[2]]})).is_err());
+    // the clips already on the timeline still play stream 1 of the cached source
+    heard(&s);
+
+    s.execute("clip.audioChannels", json!({"items": [item.0], "clips": [[1]]})).unwrap();
+    assert_eq!(streams(&s), 1);
+    heard(&s);
+    assert_eq!(s.undo().as_deref(), Some("Modify Audio Channels"));
+    assert_eq!(streams(&s), 2);
+    heard(&s);
+    s.redo();
+    heard(&s);
+
+    let path = dir.path().join("mapped.fcproj");
+    s.execute("file.save", json!({"path": path})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": path})).unwrap();
+    heard(&reopened);
+    reopened.execute("file.newSequence", json!({"name": "Second", "fromItem": item.0, "video": 1, "audio": 1})).unwrap();
+    assert_eq!(reopened.active_sequence().unwrap().audio_tracks.len(), 1);
+    assert!(track_level(&reopened, 0) < -0.2, "only the second microphone is placed");
+}
+
+#[test]
+fn modify_audio_channels_on_a_timeline_clip_picks_any_mxf_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = split_mxf(dir.path());
+    let clip = |s: &Session, track: usize| s.active_sequence().unwrap().audio_tracks[track].items[0].clone();
+    let first = clip(&s, 0).id;
+    s.state.selection = vec![first];
+    assert_eq!(crate::clip_ops::selected_clip_channels(&s), Some((2, vec![0])));
+
+    // the other track's channel moves the clip there and leaves the item as it is
+    s.execute("clip.audioChannels", json!({"clips": [first.0], "channels": [1]})).unwrap();
+    assert_eq!((clip(&s, 0).audio_stream, clip(&s, 0).source_channels), (1, vec![0]));
+    assert!(track_level(&s, 0) < -0.2);
+    assert_eq!(crate::clip_ops::selected_clip_channels(&s), Some((2, vec![1])));
+
+    // a pick across the tracks reads the item as one stream; the other clip keeps its microphone
+    s.execute("clip.audioChannels", json!({"clips": [first.0], "channels": [0, 1]})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.audio_streams.len(), 1);
+    assert_eq!((clip(&s, 0).audio_stream, clip(&s, 0).source_channels), (0, vec![0, 1]));
+    assert_eq!((clip(&s, 1).audio_stream, clip(&s, 1).source_channels), (0, vec![1]));
+    assert!(track_level(&s, 1) < -0.2);
+}
+
+#[test]
+fn a_clip_copied_while_an_mxf_was_one_stream_pastes_on_its_track_after_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, item) = split_mxf(dir.path());
+    s.execute("clip.audioChannels", json!({"items": [item.0], "clips": [[1]]})).unwrap();
+    let second = s.active_sequence().unwrap().audio_tracks[1].items[0].id;
+    s.state.linked_selection = false;
+    s.state.selection = vec![second];
+    s.execute("edit.copy", json!({})).unwrap();
+    s.undo();
+    let mut clip = s.state.clipboard[0].2.clone();
+    crate::clip_ops::fit_to_tracks(&s.project, &mut clip);
+    assert_eq!((clip.audio_stream, clip.source_channels), (1, vec![0]));
+}

@@ -246,6 +246,16 @@ impl MediaInfo {
     pub fn audio(&self) -> Option<&AudioStreamInfo> {
         self.audio_streams.first()
     }
+
+    /// The number of sound channels the file is shown with: those of every track of an MXF,
+    /// which has a stream per sound track, else those of the first audio stream.
+    pub fn shown_channels(&self) -> u32 {
+        if self.container.starts_with("MXF ") {
+            self.audio_streams.iter().fold(0, |sum, a| sum.saturating_add(a.channels))
+        } else {
+            self.audio().map_or(0, |a| a.channels)
+        }
+    }
 }
 
 /// A request for a video frame.

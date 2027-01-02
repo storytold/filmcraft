@@ -1,5 +1,6 @@
 use super::common::{items_p, media_root};
 use super::enabled::{selected_audio_clips, subclip_source};
+use super::track_channels::{combine_tracks, item_audio_channels, set_clip_channels, split_mxf};
 use super::{
     AudioChannelMap, AudioChannels, ClipId, EngineError, ItemId, ItemKind, Label, Result, Session, Tick, TimeRange, Value, bad, bool_p, item_p, json,
     parse_timecode, str_p,
@@ -167,13 +168,9 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
         if clips.is_empty() {
             return Err(bad("clip.audioChannels", "select a clip with audio"));
         }
-        s.edit_sequence("Modify Audio Channels", |q, _, _| {
-            for c in &clips {
-                if let Some((_, it)) = q.find_item_mut(*c) {
-                    it.source_channels = chans.clone();
-                }
-            }
-            Ok(())
+        s.edit("Modify Audio Channels", |pr, st| {
+            let seq = st.active_sequence.ok_or(EngineError::NoSequence)?;
+            set_clip_channels(pr, st, seq, &clips, &chans)
         })?;
         return Ok(json!({"clips": clips.iter().map(|c| c.0).collect::<Vec<_>>(), "channels": chans}));
     }
@@ -189,23 +186,33 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     let mut maps = Vec::new();
     for i in &items {
         let Some(m) = s.project.item(*i).and_then(|it| it.as_media()) else { continue };
-        let n = m.info.audio().map_or(2, |a| a.channels) as u16;
-        let fmt = format.unwrap_or_else(|| m.interpret.audio_channels.as_ref().map_or(AudioChannels::Stereo, |a| a.format));
+        let (n, unset) = item_audio_channels(m);
+        let chosen = format.or_else(|| m.interpret.audio_channels.as_ref().map(|a| a.format));
         let map = match &custom {
             Some(c) => {
                 if c.is_empty() || c.iter().any(|x| x.is_empty() || x.iter().any(|ch| *ch >= n)) {
                     return Err(bad("clip.audioChannels", format!("each clip needs source channels between 0 and {}", n - 1)));
                 }
-                AudioChannelMap { format: fmt, clips: c.clone() }
+                AudioChannelMap { format: chosen.unwrap_or(unset.format), clips: c.clone() }
             }
-            None => AudioChannelMap::for_format(fmt, n),
+            None => chosen.map_or(unset, |f| AudioChannelMap::for_format(f, n)),
         };
         out.push(json!({"item": i.0, "format": format!("{:?}", map.format), "clips": map.clips}));
         maps.push((*i, map));
     }
-    s.edit("Modify Audio Channels", |pr, _| {
+    s.edit("Modify Audio Channels", |pr, st| {
         for (i, map) in maps {
+            // An MXF with a stream per track places one clip per track by itself. Any other map
+            // of its channels reads the item as one stream.
+            let per_track = split_mxf(pr, i).and(pr.item(i).and_then(|it| it.as_media())).map(|m| item_audio_channels(m).1.clips == map.clips);
+            if per_track == Some(false) {
+                combine_tracks(pr, st, i);
+            }
             if let Some(m) = pr.item_mut(i).and_then(|it| it.as_media_mut()) {
+                if per_track == Some(true) {
+                    m.interpret.audio_channels = None;
+                    continue;
+                }
                 // the default stereo pair is no override
                 m.interpret.audio_channels = if map == AudioChannelMap::for_format(AudioChannels::Stereo, 2) { None } else { Some(map) };
             }

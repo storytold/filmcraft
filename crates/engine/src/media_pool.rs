@@ -72,6 +72,8 @@ pub struct OfflineMedia {
 
 struct CachedSource {
     key: String,
+    /// The [`mxf_layout`] of the item the source was opened for, which the key does not say.
+    layout: Vec<u32>,
     source: SharedSource,
     reopened_for: Option<RawSettings>,
 }
@@ -492,7 +494,8 @@ impl MediaPool {
 
     /// Cache a source for an item under its [`media_key`].
     pub fn insert_keyed(&self, item: ItemId, key: String, src: SharedSource) {
-        self.replace(item, Some(CachedSource { key, source: src, reopened_for: None }), OfflineChange::Keep, None);
+        let layout = mxf_layout(src.info());
+        self.replace(item, Some(CachedSource { key, layout, source: src, reopened_for: None }), OfflineChange::Keep, None);
     }
 
     /// Cache a source opened from `path` for an item.
@@ -561,7 +564,8 @@ impl MediaPool {
 
     fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
         let (source, state, offline) = self.unsupported_as_slate(item, path, src);
-        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for }), offline, Some(&state.bound));
+        let layout = mxf_layout(source.info());
+        self.replace(item, Some(CachedSource { key: format!("file:{path}"), layout, source, reopened_for }), offline, Some(&state.bound));
     }
 
     /// Change what the pool holds for `item` from outside an open: its cached source (`None`
@@ -935,6 +939,8 @@ impl MediaPool {
             return Some(s);
         }
         let key = media_key(m);
+        // Modify ▸ Audio Channels, or its undo, reads the same file with other streams
+        let layout = mxf_layout(&m.info);
         // An open that lost to a change of the item is dropped, and the item resolved again from
         // what is cached now. An open's own commit keeps the generation, so opens of the item that
         // overlap each other are all cached in turn, and this ends once the changes stop.
@@ -942,7 +948,9 @@ impl MediaPool {
             let (seen, reopened_file) = {
                 let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
                 let reopened_file = match sources.cached.get(&item) {
-                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some(cached.source.clone()),
+                    Some(cached) if cached.key.is_empty() => return Some(cached.source.clone()),
+                    Some(cached) if cached.layout != layout => None,
+                    Some(cached) if cached.key == key => return Some(cached.source.clone()),
                     Some(cached)
                         if cached.reopened_for.is_some()
                             && cached.reopened_for == m.interpret.raw
@@ -973,7 +981,7 @@ impl MediaPool {
                     // back (an undo's `let_go` moves the generation, and the file the brought-
                     // back media opens is cached next) caches nothing over that newer source and
                     // simply serves its slate.
-                    self.commit_slate(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
+                    self.commit_slate(item, seen, CachedSource { key, layout, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
                     return Some(slate);
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
@@ -1009,7 +1017,7 @@ impl MediaPool {
                     }
                 },
             };
-            if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None }, offline) {
+            if self.commit(item, seen, CachedSource { key: key.clone(), layout: layout.clone(), source: src.clone(), reopened_for: None }, offline) {
                 return Some(src);
             }
         }
@@ -1116,6 +1124,7 @@ impl MediaPool {
         let key = format!("proxy:{path}");
         if let Some((k, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key
+            && mxf_layout(s.info()) == mxf_layout(&m.info)
         {
             return Some(s.clone());
         }
