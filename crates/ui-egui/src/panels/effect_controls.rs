@@ -329,7 +329,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     for (clip, item, _) in clips {
         let mut build = rows::RowsBuild::default();
         rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead, rate));
-        build.indent_properties();
+        build.indent_properties(list);
         builds.push(build);
     }
     fn with_keys<'a>(row: &PropertyRowInfo<'static>, marks: &'a [craft::timeline::ui::KeyframeMark]) -> PropertyRowInfo<'a> {

@@ -140,9 +140,9 @@ fn wide_effect_controls_indent_properties_and_mask_children() {
     assert_eq!(child[0] - mask[0], step);
 }
 
-/// Keep values aligned even in the narrowest list, while the names show the hierarchy.
+/// In a narrow list keep room for Mask Expansion, including when its graph control appears.
 #[test]
-fn narrow_effect_controls_indent_names_but_align_values() {
+fn narrow_effect_controls_keep_mask_names_readable() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Effects"}));
     let seq = d.exec("sequence.inspect", json!({}));
@@ -163,15 +163,17 @@ fn narrow_effect_controls_indent_names_but_align_values() {
     let header = d.rect("effectControls.effect.gaussian_blur.name");
     let own = d.rect("effectControls.gaussian_blur.blurriness.name");
     let value = d.rect("effectControls.gaussian_blur.blurriness");
-    reveal_in_effect_controls(&mut d, "effectControls.gaussian_blur.mask0.feather.stopwatch", Driver::rect);
-    let mask = d.rect("effectControls.gaussian_blur.mask0.name");
-    let feather = d.rect("effectControls.gaussian_blur.mask0.feather.name");
-    let mask_value = d.rect("effectControls.gaussian_blur.mask0.feather");
     assert!(own[0] > header[0]);
-    assert_eq!(mask[0], own[0]);
-    assert_eq!(feather[0] - mask[0], own[0] - header[0]);
-    assert!(feather[2] > 0.0 && feather[0] + feather[2] <= mask_value[0]);
-    assert_eq!(value[0], mask_value[0]);
+    let toggle = "effectControls.gaussian_blur.mask0.expansion.stopwatch";
+    reveal_in_effect_controls(&mut d, toggle, Driver::rect);
+    let label = "effectControls.gaussian_blur.mask0.expansion.name";
+    let expansion = d.rect(label);
+    assert!(expansion[2] >= 96.0, "{expansion:?}");
+    assert_eq!(value[0], d.rect("effectControls.gaussian_blur.mask0.expansion")[0]);
+    d.ok("ui.click", json!({"id": toggle}));
+    d.frames(3);
+    d.rect("effectControls.gaussian_blur.mask0.expansion.graphs");
+    assert!(d.rect(label)[2] >= 76.0, "keep at least the original room beside the graph toggle");
 }
 
 /// The selected mask's outline and handles are drawn on the Program monitor only while its clip

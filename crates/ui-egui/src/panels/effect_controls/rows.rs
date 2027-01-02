@@ -54,13 +54,19 @@ pub(crate) struct RowsBuild {
 }
 
 impl RowsBuild {
-    /// Nest names at all divider positions without moving the shared value column.
-    pub(super) fn indent_properties(&mut self) {
+    /// Nest names without moving the shared value column.
+    pub(super) fn indent_properties(&mut self, list_width: f32) {
         // PropertyRows counts depth in padding units. A button plus its gap takes three
         // units. Reserve the header's missing fx/icon slot except when a graph twirl fills it.
         const SLOT: u8 = 3;
         const STEP: u8 = 2;
         for (row, content) in self.infos.iter_mut().zip(&self.content) {
+            // Below 400 points the half-width name column cannot fit Mask Expansion
+            // after two indents. Keep the existing compact mask rows in that case.
+            if list_width < 400.0 && matches!(content, RowContent::MaskGroup { .. } | RowContent::MaskInverted { .. } | RowContent::Param { mask: Some(_), .. })
+            {
+                continue;
+            }
             let level = match content {
                 RowContent::MaskGroup { .. } => {
                     row.depth = STEP;
