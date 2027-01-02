@@ -179,7 +179,9 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
                 // browser) is linked all the same, its identity unknown until the file is next read.
                 let (r, deferred) = crate::media_pool::deferring(|| s.media.open_file_recorded(&file, &*s.services, crate::media_pool::Identify::IfReadable));
                 match r {
-                    Ok((src, record)) => Opened::File(src, record, s.services.file_token(&file).ok().flatten()),
+                    // Number the channels now, while the source has one owner: the clones taken from
+                    // this map later can't be reshaped.
+                    Ok((src, record)) => Opened::File(crate::media_pool::with_file_channels(src), record, s.services.file_token(&file).ok().flatten()),
                     Err(_) if deferred => {
                         let preflight = s.interchange_preflight.get_or_insert_with(|| Preflight { epoch: s.document_epoch, entries: HashMap::new() });
                         preflight.entries.insert(key, PreflightEntry { opened });
@@ -233,6 +235,11 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
         // Link media: each new file-backed item that opened, through the host's reader as a direct
         // import does (only the container index is read now, not the whole file: #461).
         for (id, mpath) in new_media {
+            // Media a document describes is read with each sound track to its own end, also when it
+            // is linked later: only a saved project is cut to the shortest.
+            if let Some(m) = proj.item_mut(id).and_then(|i| i.as_media_mut()) {
+                filmcraft_codecs::mxf::mark_all_tracks(&mut m.info);
+            }
             let (src, record) = match opened.get(&mpath) {
                 Some(Opened::File(src, record, _)) => (src.clone(), record.clone()),
                 Some(Opened::NotFollowed(why)) => {
@@ -260,6 +267,8 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
                     pair
                 }
             };
+            // A timeline document numbers a file's channels through all its sound tracks.
+            let src = crate::media_pool::with_file_channels(src);
             let info = src.info().clone();
             let rebase = (format == Format::Edl).then_some(info.start_timecode).flatten();
             let rate = info.video.as_ref().map(|v| v.frame_rate);

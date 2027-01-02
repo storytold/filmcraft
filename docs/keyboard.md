@@ -46,10 +46,15 @@ which follows the [DaVinci Resolve 21.1 Reference Manual, chapter 43, pp. 909–
 Other panels keep their own shortcuts. Undo restores the clips and their positions.
 On keyboards that use the function row for system controls, you may need Fn for F9 and F10.
 
-## Keyboard-only commands (M3.12)
+With Effect Controls focused, Delete and Backspace remove selected keyframes. With no selected keyframes, they
+remove a selected removable effect or mask; Clear also removes a selected transition. Holding either key does not
+continue into a second delete.
 
-Premiere has these as keys only (most are not in a menu). Modules: `filmcraft_engine::keyboard`
-(engine) and `filmcraft_ui_egui::panels::keyboard` (UI); their module docs list each id.
+## Keyboard commands (M3.12)
+
+This table collects commands from Premiere's keyboard, including the ones FilmCraft also exposes
+in menus. Modules: `filmcraft_engine::keyboard` (engine) and `filmcraft_ui_egui::panels::keyboard`
+(UI); their module docs list each id.
 
 | Group | Commands | Keys |
 |---|---|---|
@@ -67,7 +72,7 @@ Premiere has these as keys only (most are not in a menu). Modules: `filmcraft_en
 | Project panel | List/Icon/Toggle View, Hover Scrub, Thumbnail Size Next/Previous (and = / -), Move/Extend Selection, Mark In / Out of the hover-scrubbed clip | Cmd+PageUp/PageDown, Shift+\, Shift+H, Shift+] / Shift+[, arrows, Home/End, PageUp/PageDown, I / O |
 | Text panel | Navigate/Select to Previous/Next Word and Line, Start/End of Segment, Delete (lift), Ripple Delete (extract), Show Program Transcript, Merge/Split Segments | arrows, Shift+arrows, Home/End, Shift+Home, Cmd+Shift+Down, Alt+Backspace, Backspace, Shift+X, Alt+M / Alt+S |
 | Lined Script panel | Clear selected mark, candle, or setup thumbnail (the whole setup); text fields keep normal editing | Backspace / Delete |
-| Other | Help (F1), Quit (Cmd+Q), Media Browser ▸ Open In Source Monitor (imports the file first), Send to Media Encoder (= Send to Export Queue, Alt+Shift+M), Metadata panel Play/Loop | |
+| Other | Help (F1), Quit (Cmd+Q; File ▸ Quit on Windows and Linux, native app menu on macOS), Media Browser ▸ Open In Source Monitor (imports the file first), Send to Media Encoder (= Send to Export Queue, Alt+Shift+M), Metadata panel Play/Loop | |
 
 Existing commands that only lacked their Premiere key were added to the table too (Close, Close
 Project, Import from Media Browser, Get Media File Properties, Paste Attributes, Find, Edit
@@ -100,7 +105,7 @@ Tests: `crates/engine/src/marker_color_commands.rs` and
 | Change Draw Mode (⌥⌘L) | Premiere's shape draw modes for the Pen/shape tools; FilmCraft's shape tools have no draw modes. |
 | Production panel: New Project, New Folder, Close Project, Make a Copy, Move Selection Home/End/Page Up/Page Down, Move To Trash, Open Project, Zoom In/Out (12 keys) | Productions (shared multi-project folders) are not implemented; there is no Production panel. |
 | Search panel: Open in Source Monitor (⇧O) | No separate Search panel; Open Search (⇧⌘F) focuses the Project panel search. |
-| Effect Controls: Remove Selected Effect (Delete), Loop During Audio-Only Playback (⌘L) | Effect Controls has no effect selection state and no audio-only playback mode; effects are removed from their context menu or `effects.remove`. |
+| Effect Controls: Loop During Audio-Only Playback (⌘L) | FilmCraft has no audio-only playback mode. |
 | Effects panel: New Custom Bin (⌘/), Delete Custom Item (Delete) | The Effects panel has no custom bins (effect presets live in the Presets bin). |
 | Media Browser: Select Directory List / Select Media List (⇧← / ⇧→) | The directory tree and media list take no separate keyboard focus. |
 | Project panel: Delete Selection with Options (⌘Delete) | Needs the "delete instances in sequences" dialog; plain Clear (Backspace) deletes. |

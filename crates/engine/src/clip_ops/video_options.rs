@@ -103,7 +103,7 @@ pub(crate) fn add_frame_hold(s: &mut Session, p: &Value) -> Result<Value> {
         for c in &clips {
             let Some((_, it)) = q.find_item(*c) else { continue };
             let hold = it.moving_source_time_at(t);
-            let target = if it.start < t { edit::razor_items(q, &[*c], t, ctx).first().copied() } else { Some(*c) };
+            let target = if it.start < t { edit::split_items(q, &[*c], t, ctx).first().copied() } else { Some(*c) };
             if let Some(id) = target
                 && let Some((_, r)) = q.find_item_mut(id)
             {

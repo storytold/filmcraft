@@ -6,6 +6,7 @@
 //! [`resolve`] maps a family + style name (as stored in projects) to a face and the synthetic
 //! bold/italic needed when the family lacks that style. Unknown families fall back to Inter.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
@@ -392,6 +393,11 @@ impl Face {
 
 struct Db {
     faces: Vec<Arc<Face>>,
+    /// Known native Bengali families, indexed while reading names. No font files opened here.
+    bengali: Vec<Arc<Face>>,
+    /// Characters no face in `bengali` covers, so its files are not probed for them again.
+    /// Cleared when a face joins `bengali`.
+    bengali_misses: HashSet<char>,
     /// Served by [`face`] if no face is registered (the bundled faces always are).
     fallback: Arc<Face>,
     scanned: bool,
@@ -410,7 +416,7 @@ fn db() -> &'static RwLock<Db> {
             origin: "bundled",
         };
         let fallback = Arc::new(Face { id: 0, info, bytes: OnceLock::new(), shaper: OnceLock::new() });
-        let mut db = Db { faces: Vec::new(), fallback, scanned: false };
+        let mut db = Db { faces: Vec::new(), bengali: Vec::new(), bengali_misses: HashSet::new(), fallback, scanned: false };
         for b in [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD, INTER_ITALIC, JETBRAINS_MONO_REGULAR, NOTO_SERIF_REGULAR] {
             for n in read_faces_bytes(b) {
                 push(&mut db, info_from(n, FaceData::Static(b), "bundled"));
@@ -427,9 +433,21 @@ fn db() -> &'static RwLock<Db> {
     })
 }
 
+fn is_bengali_system_face(info: &FaceInfo) -> bool {
+    info.origin == "system"
+        && ["Noto Sans Bengali", "Noto Serif Bengali", "Nirmala UI", "Vrinda", "Bangla Sangam MN", "Kohinoor Bangla"]
+            .iter()
+            .any(|family| info.family.eq_ignore_ascii_case(family))
+}
+
 fn push(db: &mut Db, info: FaceInfo) -> FaceId {
     let id = db.faces.len();
-    db.faces.push(Arc::new(Face { id, info, bytes: OnceLock::new(), shaper: OnceLock::new() }));
+    let face = Arc::new(Face { id, info, bytes: OnceLock::new(), shaper: OnceLock::new() });
+    if is_bengali_system_face(&face.info) {
+        db.bengali.push(face.clone());
+        db.bengali_misses.clear();
+    }
+    db.faces.push(face);
     id
 }
 
@@ -704,8 +722,39 @@ fn is_serif(family: &str) -> bool {
     (f.contains("serif") && !f.contains("sans")) || f.contains("mincho")
 }
 
-/// A face that covers `c`, preferring `prefer`; bundled, craft-fonts and already-registered faces
-/// are searched, in that order.
+/// The listed Bengali system face that covers `c`, nearest in style to `like`.
+fn bengali_fallback(c: char, serif: bool, like: &FaceInfo) -> Option<FaceId> {
+    // Release the database lock before the file reads.
+    let mut candidates = {
+        let d = db().read().unwrap_or_else(PoisonError::into_inner);
+        if d.bengali_misses.contains(&c) {
+            return None;
+        }
+        d.bengali.clone()
+    };
+    candidates.sort_by_key(|f| (is_serif(&f.info.family) != serif, f.info.italic != like.italic, f.info.weight.abs_diff(like.weight)));
+    let mut buf = [0; 4];
+    let text: &str = c.encode_utf8(&mut buf);
+    // `covers_text` drops the bytes of a face that lacks `c`; `has_char` then keeps the chosen
+    // file loaded, so the next character does not read it again.
+    if let Some(f) = candidates.iter().find(|f| f.covers_text(text) && f.has_char(c)) {
+        return Some(f.id);
+    }
+    let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
+    // A face registered during the probe has not been asked.
+    if d.bengali.len() == candidates.len() {
+        d.bengali_misses.insert(c);
+    }
+    None
+}
+
+/// A face that covers `c`, preferring `prefer`, else `prefer` itself. Bundled, craft-fonts and
+/// already-loaded faces are searched, in that order.
+///
+/// Except on wasm, a character in the Bengali block, a danda or a double danda also looks among
+/// the listed Bengali system families, loaded or not, if no bundled, craft-fonts or other loaded
+/// face covers it. That lookup blocks on disk I/O: it may run the one-time system scan and read
+/// font files.
 pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
     let p = face(prefer);
     if p.has_char(c) || c.is_control() {
@@ -727,9 +776,24 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
             return f.id;
         }
     }
+    // Bengali text shares the danda and double danda with the Devanagari block.
+    let bengali = !cfg!(target_arch = "wasm32") && matches!(c, '\u{0964}' | '\u{0965}' | '\u{0980}'..='\u{09ff}');
     for f in faces.iter().filter(|f| f.info.origin != "bundled" && f.bytes.get().is_some()) {
+        // Rank cached Bengali faces together with unopened styles. A prior Regular
+        // lookup must not hide an installed Bold face.
+        if bengali && is_bengali_system_face(&f.info) {
+            continue;
+        }
         if f.has_char(c) {
             return f.id;
+        }
+    }
+    if bengali {
+        if !system_scanned() {
+            scan_system();
+        }
+        if let Some(id) = bengali_fallback(c, serif, &p.info) {
+            return id;
         }
     }
     if let Some(hook) = missing_char_hook().get() {

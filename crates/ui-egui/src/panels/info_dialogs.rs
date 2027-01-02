@@ -127,10 +127,10 @@ pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info:
             };
             line("fieldOrder", scan.to_string(), |value| tlf!("Field Order: {value}", value));
         }
-        if file["audio"].is_object() {
-            let audio = &file["audio"];
+        for (stream, audio) in file["audioStreams"].as_array().into_iter().flatten().enumerate() {
+            let key = if stream == 0 { "audio".to_string() } else { format!("audio.{stream}") };
             line(
-                "audio",
+                &key,
                 tlf!("{codec} · {rate} Hz · {n} channel(s)", codec = string(&audio["codec"]), rate = audio["sampleRate"], n = audio["channels"]),
                 |value| tlf!("Audio: {value}", value),
             );
