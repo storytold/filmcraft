@@ -209,6 +209,8 @@ pub struct Exporter {
     vt: usize,
     at: Option<usize>,
     t0: web_time::Instant,
+    /// Keeps the computer awake until this export is dropped ([`crate::register_awake_hook`]).
+    _awake: Option<Box<dyn Send>>,
 }
 
 /// Whether [`Exporter`] handles a format.
@@ -333,6 +335,7 @@ impl Exporter {
             return Err(ExportError::Unsupported(format!("{} is not a stepped export", settings.format.label())));
         }
         settings.validate()?;
+        let awake = crate::registry::hold_awake();
         let q = project.sequence(seq).ok_or(ExportError::NoSequence)?;
         // HDR sequences export HDR (H.264 / ProRes / DNxHR / APV, and H.265 where a registered encoder
         // writes Main 10) unless SDR is asked for; elsewhere H.265 is tone-mapped 8-bit SDR
@@ -406,6 +409,7 @@ impl Exporter {
             vt: 0,
             at: None,
             t0: web_time::Instant::now(),
+            _awake: awake,
             settings,
         })
     }

@@ -38,6 +38,8 @@
 pub mod amf;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod annexb;
+#[cfg(target_os = "macos")]
+pub mod awake;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod biplanar;
 pub mod display_color;
@@ -102,6 +104,7 @@ pub fn register() -> Availability {
     {
         filmcraft_codecs::register_video_decoder(videotoolbox_factory);
         filmcraft_export::register_encoder(hardware_encode::videotoolbox_encoder_factory);
+        filmcraft_export::register_awake_hook(awake::hold);
         filmcraft_export::register_background_thread_start(|| {
             // a thread the system refuses to lower runs at the default priority, as before ADR 0002
             if let Err(e) = thread_priority::lower_current_thread() {
