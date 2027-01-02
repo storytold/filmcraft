@@ -280,11 +280,37 @@ fn file_own_start(s: &Session, item: ItemId, info: &MediaInfo) -> Result<Option<
     Ok(opened.ok().and_then(|(src, _)| (count(src.info()) == count(info)).then_some(src.info().start_timecode)))
 }
 
+/// The watcher may not have seen a replacement yet. As in media_watch::due_reads,
+/// only trust a settled read of the same file with a known, matching stamp.
+fn imported_start_is_current(s: &Session, item: ItemId, media: &filmcraft_project::MediaClip) -> bool {
+    let filmcraft_project::MediaRef::File { path } = &media.media else { return false };
+    let Some(read) = media.last_read.as_ref() else { return false };
+    let Some(stamp) = read.stamp.as_ref() else { return false };
+    if media.offline || read.identity.is_none() || s.pending_reads.awaits(path) {
+        return false;
+    }
+    // The slate shown while the file was away repeats the clip's own info, so it says nothing of the file.
+    if s.media.offline_status(item).is_some() {
+        return false;
+    }
+    // Undo can restore older MediaInfo while take_records installs a newer read.
+    // That path drops the cached source. Require an open original that agrees
+    // with this clip's timecode before skipping the independent reader.
+    let Some(source) = s.media.cached(item) else { return false };
+    let timing = |info: &MediaInfo| (info.start_timecode, info.frame_rate(), info.drop_frame_timecode);
+    if timing(source.info()) != timing(&media.info) {
+        return false;
+    }
+    let Ok(file) = s.media.follow(path) else { return false };
+    read.file == crate::doc_path::spelled_out(&file) && s.services.file_stamp(&file).ok().flatten().as_ref() == Some(stamp)
+}
+
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item")
         .or_else(|| s.state.project_selection.iter().copied().find(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some()))
         .ok_or_else(|| bad("clip.modifyTimecode", "select a clip"))?;
-    let m = s.project.item(item).and_then(|i| i.as_media()).ok_or_else(|| bad("clip.modifyTimecode", "not a media clip"))?;
+    let project_item = s.project.item(item);
+    let m = project_item.and_then(|i| i.as_media()).ok_or_else(|| bad("clip.modifyTimecode", "not a media clip"))?;
     let rate = m.frame_rate();
     let reset = bool_p(p, "reset").unwrap_or(false);
     // in the media's own count, as the Metadata panel and the dialog show it
@@ -306,6 +332,11 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     // hand needn't, and keeps what was kept meanwhile.
     let file_start = match (reset, frame) {
         (true, _) => file_own_start(s, item, &m.info)?,
+        // An unchanged file needs no stream scan on its first edit. A previously saved
+        // start can belong to a different file, even if the current stamp matches.
+        (false, Some(_)) if project_item.is_some_and(|i| !i.metadata.contains_key(FILE_TC)) && imported_start_is_current(s, item, m) => {
+            Some(m.info.start_timecode)
+        }
         (false, Some(_)) => file_own_start(s, item, &m.info).unwrap_or_default(),
         (false, None) => None,
     };
