@@ -468,6 +468,32 @@ fn recorded_pass_plays_back_through_the_mix() {
     assert!(s.active_sequence().unwrap().strip(MASTER_STRIP).is_some());
 }
 
+/// The peak of a clip is that of the channels it plays, not of a louder one beside them: a clip of one microphone of
+/// two, and a 5.1 clip on a stereo track, whose fold-down leaves out the LFE.
+#[test]
+fn a_clips_peak_is_that_of_the_channels_it_plays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (quiet, loud) = (0.1f32, 0.5);
+    let mut s = demo();
+    let mut place = |channels: &[f32]| {
+        let wav = dir.path().join(format!("{}.wav", channels.len()));
+        let samples: Vec<f32> = (0..48_000).flat_map(|i| channels.iter().map(move |c| if i % 2 == 0 { *c } else { -c })).collect();
+        std::fs::write(&wav, filmcraft_export::write_wav(&samples, channels.len() as u16, 48_000, filmcraft_export::SampleFormat::Float32).unwrap()).unwrap();
+        let item = s.execute("file.import", json!({"paths": [wav.to_string_lossy()]})).unwrap()["items"][0].clone();
+        let end = s.active_sequence().unwrap().duration();
+        s.execute("timeline.place", json!({"item": item, "track": "A1", "time": end.0})).unwrap()["clips"][0].clone()
+    };
+    let (two_mics, surround) = (place(&[quiet, loud]), place(&[quiet, quiet, quiet, loud, quiet, quiet]));
+    for (clip, pick, level) in [(&surround, None, quiet), (&two_mics, Some(0), quiet), (&two_mics, Some(1), loud)] {
+        s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+        if let Some(channel) = pick {
+            s.execute("clip.audioChannels", json!({"channels": [channel]})).unwrap();
+        }
+        let peak = s.execute("clip.audioPeak", json!({})).unwrap()["peakDb"].as_f64().unwrap();
+        assert!((peak - 20.0 * f64::from(level).log10()).abs() < 0.1, "{peak} dB, not that of {level}");
+    }
+}
+
 #[test]
 fn audio_gain_modes_and_peak() {
     let mut s = demo();
