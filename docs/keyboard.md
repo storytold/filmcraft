@@ -85,6 +85,18 @@ Show/Hide Tracks… and Meter Input(s) Only are the commands `mixer.showHideTrac
 FilmCraft Default keeps its own keys where they differ (Shift+E is Clip ▸ Enable there, so Export
 Frame has no default key; the Premiere preset moves Shift+E to Export Frame and Enable to ⇧⌘E).
 
+## Show the selected clip's transform handles
+
+In Edit ▸ Keyboard Shortcuts…, bind **Show Clip Transform Handles** (`view.showClipTransform`)
+to a key of your choice. With one visible, unlocked video clip selected at the playhead, press it
+to activate the clip's Motion handles in the Program monitor, the same controls reached by
+double-clicking the picture. This switches to the Selection tool and brings Program forward,
+restoring the layout if another panel is maximized. In Multi-Camera View, enable the preview
+monitor first so the handles have a picture to appear on.
+An accompanying linked audio clip is fine; multiple selected pictures at the playhead must be
+narrowed to one. No default binding is assigned. This opens the position, scale, rotation and
+anchor handles; it does not apply a crop effect or modify the clip.
+
 ## One key per marker color
 
 Edit ▸ Keyboard Shortcuts lists an Add Marker command for each of the 16 marker colors
