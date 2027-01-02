@@ -171,6 +171,47 @@ fn snap_playhead_and_return_to_beginning() {
     assert!(ph.0 < dur.0 / 2, "restarts from the beginning: {ph:?}");
 }
 
+/// Settings ▸ Timeline ▸ Snap playhead in Timeline: on, a scrub near a cut stops at it while Snap is on; off, the
+/// playhead goes where the pointer does. With Shift held it stops at the cut whatever the setting and Snap say.
+#[test]
+fn a_ruler_scrub_snaps_as_the_snap_playhead_setting_says() {
+    let mut d = Driver::demo();
+    d.frames(2);
+    let seq = d.harness.state().session.active_sequence().unwrap().clone();
+    let rate = seq.settings.frame_rate;
+    // a clip's end on a track above the first, with no other track's edge near it
+    let ends = |t: &filmcraft_project::Track| t.items.iter().flat_map(|i| [i.start, i.end()]).collect::<Vec<_>>();
+    let tracks: Vec<_> = seq.all_tracks().map(ends).collect();
+    let cut = tracks.iter().enumerate().skip(1).find_map(|(n, own)| {
+        own.iter().copied().find(|t| t.0 > 0 && tracks.iter().enumerate().all(|(m, other)| m == n || other.iter().all(|o| (*o - *t).seconds().abs() > 0.5)))
+    });
+    let cut = cut.expect("a cut of its own on a track above the first");
+    let pps = 200.0;
+    // drags the ruler from the right to 5 points past the cut: within the snap reach, and a few frames off
+    let scrub = |d: &mut Driver, snap: bool, setting: bool, shift: bool| {
+        if d.harness.state().session.state.snapping != snap {
+            d.exec("sequence.snap", json!({}));
+        }
+        d.exec("prefs.set", json!({"key": "timeline.snapPlayhead", "value": setting}));
+        d.exec("playhead.set", json!({"time": 0}));
+        d.ok("ui.set", json!({"timeline": {"pps": pps, "scroll": (cut.seconds() - 2.0).max(0.0)}}));
+        d.frames(3);
+        let (view, rect) = (d.harness.state().ui.timeline.time, d.element_rect("timeline.ruler").unwrap());
+        let x = rect[0] + (cut - view.start).seconds() * view.points_per_second + 5.0;
+        let y = rect[1] + rect[3] * 0.6;
+        d.ok("ui.drag", json!({"from": {"x": x + 120.0, "y": y}, "to": {"x": x, "y": y}, "steps": 8, "modifiers": {"shift": shift}}));
+        d.frames(3);
+        d.harness.state().session.playhead()
+    };
+    let free = rate.snap_nearest(cut + filmcraft_time::Tick::from_seconds_f64(5.0 / pps));
+    assert_ne!(free, cut);
+    assert_eq!(scrub(&mut d, true, true, false), cut, "the setting on");
+    assert_eq!(scrub(&mut d, true, false, true), cut, "Shift with the setting off");
+    assert_eq!(scrub(&mut d, false, false, true), cut, "Shift with Snap off too");
+    assert_eq!(scrub(&mut d, false, true, false), free, "Snap off");
+    assert_eq!(scrub(&mut d, true, false, false), free, "the setting off");
+}
+
 /// #1090: a press on the ruler moves the playhead there at once, before the pointer moves or the
 /// button comes up, as in Premiere Pro.
 #[test]
