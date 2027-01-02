@@ -845,8 +845,9 @@ fn a_job_that_fails_later_keeps_the_warnings_of_what_it_made() {
     *files.after.lock().unwrap() = Some(Box::new(move || std::fs::rename(&gone, &away).unwrap()));
     s.services = files;
     let dest = root.join("Proxies");
-    let r = s.execute("media.createProxies", json!({"items": [items[0].0, items[1].0], "destination": dest, "wait": true, "attach": false})).unwrap();
-    let job = r["job"]["job"].as_u64().or_else(|| r["job"].as_u64()).unwrap_or_else(|| panic!("{r}"));
+    s.execute("media.createProxies", json!({"items": [items[0].0, items[1].0], "destination": dest, "wait": true, "attach": false}))
+        .expect_err("a waited job that fails is an error");
+    let job = s.jobs.last().unwrap().id;
     let listed = s.execute("jobs.list", json!({})).unwrap();
     let result = &listed.as_array().unwrap().iter().find(|j| j["id"] == json!(job)).unwrap_or_else(|| panic!("{listed}"))["result"];
     assert!(result["error"].as_str().is_some_and(|e| e.starts_with("b")), "the premise: the second item failed: {result}");
@@ -1618,10 +1619,10 @@ fn create_proxies_makes_no_proxy_of_a_file_that_no_longer_opens() {
     let item = items[0];
     assert!(s.source(item).is_some_and(|src| !src.is_offline_slate()), "the monitors hold a decoder of the file");
     std::fs::write(&a, b"not a movie, and not the file the monitors read").unwrap();
-    let r = s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
+    s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).expect_err("a waited job that fails is an error");
     let proxy = &s.project.item(item).unwrap().as_media().unwrap().proxy;
     assert!(proxy.is_none(), "no proxy of the file as it was: {proxy:?}");
-    let job = s.jobs.iter().find(|j| json!(j.id) == r["job"]).unwrap();
+    let job = s.jobs.last().unwrap();
     assert!(job.progress.error.lock().unwrap().is_some(), "the job says the file can't be read");
 }
 

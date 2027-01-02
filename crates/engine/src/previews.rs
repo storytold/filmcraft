@@ -745,6 +745,9 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     } else {
         crate::export_tools::spawn_job(s, id, "filmcraft-render-previews", run)?;
     }
+    if p.get("wait").and_then(Value::as_bool).unwrap_or(false) {
+        crate::export_tools::waited_job_error(s, id)?;
+    }
     Ok(json!({"job": id, "segments": nseg, "frames": frames}))
 }
 
@@ -861,6 +864,9 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
         run();
     } else {
         crate::export_tools::spawn_job(s, id, "filmcraft-render-audio", run)?;
+    }
+    if p.get("wait").and_then(Value::as_bool).unwrap_or(false) {
+        crate::export_tools::waited_job_error(s, id)?;
     }
     Ok(json!({"job": id, "segments": nseg, "samples": total}))
 }
