@@ -1339,6 +1339,30 @@ fn ctrl_x_cuts_clips() {
     assert!(d.app().session.active_sequence().unwrap().find_item(first.id).is_none(), "the cut clip leaves the timeline");
 }
 
+#[test]
+fn swap_dimensions_uses_the_draft_in_both_sequence_forms() {
+    for command in ["sequence.settings", "file.newSequence"] {
+        let mut d = Driver::demo();
+        let before = (*d.app().session.project).clone();
+        d.menu(command);
+        d.frames(5);
+        let (width, height) = (1440, 960);
+        for (field, value) in [("width", width), ("height", height)] {
+            d.ok("ui.dialog.set", json!({"dialog":"top", "field":field, "value":value}));
+        }
+        d.frames(3);
+        d.click("sequenceSettings.swapDimensions");
+        d.frames(3);
+        assert_eq!(*d.app().session.project, before, "only the draft changes before OK");
+        d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+        d.frames(3);
+        let settings = &d.app().session.active_sequence().unwrap().settings;
+        assert_eq!((settings.width, settings.height), (height, width), "{command}");
+        d.exec("edit.undo", json!({}));
+        assert_eq!(*d.app().session.project, before, "one undo restores the initial project");
+    }
+}
+
 /// The width field and footer stay the same distance apart as the aspect ratio changes.
 #[test]
 fn sequence_settings_hold_width_while_editing_dimensions() {

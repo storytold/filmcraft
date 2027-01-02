@@ -296,6 +296,12 @@ Confirmations (`file.revert`, `file.recover`, Close Project and Quit with unsave
 New Project's and Demo Project's: the [copy they keep](project-files.md#auto-save) of the unsaved changes, or
 their refusal when no copy can be kept, stands in for the question.
 
+In New Sequence and Sequence Settings, **Swap Width and Height** (`sequenceSettings.swapDimensions`)
+exchanges the current frame dimensions, including any edits in the open form. For example, 1920 × 1080
+becomes 1080 × 1920. The display aspect ratio updates with the frame size. OK applies the change and
+Cancel discards it. Headless callers can pass the desired `width` and `height` directly to
+`file.newSequence` or `sequence.settings`.
+
 ## Panel docking commands
 
 `ui.menu.invoke` and `engine.execute` route these frontend commands:

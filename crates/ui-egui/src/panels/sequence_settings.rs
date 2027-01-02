@@ -1,13 +1,13 @@
 //! Hosted forms for sequence settings and new sequences.
 
-use craft::ui::contract::Bind;
+use craft::ui::contract::{Bind, Politeness, announce};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult, ParamTab};
 use filmcraft_color::{HlgSdr, WorkingSpace};
 use filmcraft_project::{AudioChannels, SequenceSettings};
 use filmcraft_time::{FrameRate, TimeDisplay};
 use serde_json::{Map, Value, json};
 
-use super::command_forms::{self, Accepted, FormOwner};
+use super::command_forms::{self, Accepted, ActionDone, FormOwner};
 use crate::{FilmcraftApp, i18n::t};
 
 const NOT_YET: &str = "Not supported in FilmCraft yet";
@@ -224,6 +224,7 @@ fn new_sequence_params(d: &SettingsValues) -> (Map<String, Value>, Map<String, V
 }
 
 struct Owner {
+    ctx: egui::Context,
     cur: SequenceSettings,
     name: String,
     bin: Option<u64>,
@@ -250,6 +251,16 @@ impl FormOwner for Owner {
                 _ => {}
             }
         }
+    }
+    fn action(&mut self, _: &mut FilmcraftApp, form: &mut HostedParamDialog, id: &str) -> ActionDone {
+        if id == "swapDimensions" {
+            let width = form.fields().int("height").unwrap_or(i64::from(self.cur.height));
+            let height = form.fields().int("width").unwrap_or(i64::from(self.cur.width));
+            form.set_field("width", width.into());
+            form.set_field("height", height.into());
+            announce(&self.ctx, tlf!("Frame size: {width} by {height} pixels", width, height), Politeness::Polite);
+        }
+        ActionDone::Stay
     }
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
         // The form compares its fields with the sequence it opened for; another one made active meanwhile would take
@@ -337,13 +348,19 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             .lists_every_option(),
             // Production framed each group's rows in a box with its title.
             Param::framed(tl!("Video")),
-            // Production's frame size: "[1920] horizontal [1080] vertical 16:9", the words after the bare numbers.
+            // Keep the labels after the numbers and the changing ratio on the swap button's row.
             Param::new("width", tl!("Frame Size"), ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.width))),
             Param::content_line("width.label", tl!("horizontal")).beside_previous(),
-            Param::new("height", "", ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.height)))
-                .beside_previous(),
+            Param::new(
+                "height",
+                tl!("vertical frame size"),
+                ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.height)),
+            )
+            .hide_caption()
+            .beside_previous(),
             Param::content_line("height.label", tl!("vertical")).beside_previous(),
-            Param::content_line("aspect", aspect(display_width(width, height, build_cur.par), height)).beside_previous(),
+            Param::read_only_text("aspect", tl!("Display Aspect Ratio"), aspect(display_width(width, height, build_cur.par), height))
+                .action("swapDimensions", tl!("Swap Width and Height")),
             Param::new("scaleMotion", tl!("Scale motion effects proportionally when changing frame size"), ParamKind::bool(true)),
             fixed("par", tl!("Pixel Aspect Ratio"), par_label(build_cur.par)),
             fixed("fields", tl!("Fields"), tl!("No Fields (Progressive Scan)").into()),
@@ -431,15 +448,13 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             );
         }
         ParamDialog::command("sequenceSettings", if new_sequence { tl!("New Sequence") } else { tl!("Sequence Settings") }, Vec::<Param>::new())
-            // Reserve space for the aspect ratio as a partial dimension changes it from
-            // a short ratio to a decimal. Keep the fields and footer still during typing.
             .shaped(command_forms::width(craft::ui::contract::LeastWidth::Points(560)))
             .tabs(tabs)
             .values(Bind::bound(fields))
     });
     // The menu route answers for the opener; a refused open leaves nothing to show.
     let sequence = if new_sequence { None } else { app.session.state.active_sequence.map(|s| s.0) };
-    let _ = command_forms::open(app, ctx, form, Box::new(Owner { cur, name, bin, new_sequence, sequence, drop_frame: None }));
+    let _ = command_forms::open(app, ctx, form, Box::new(Owner { ctx: ctx.clone(), cur, name, bin, new_sequence, sequence, drop_frame: None }));
 }
 
 /// Open settings for the active sequence.
