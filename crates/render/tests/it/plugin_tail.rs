@@ -1,13 +1,16 @@
-//! A plug-in's tail after a jump: what is heard from a point must not depend on where playback
-//! started, for a clip effect and for a track insert.
+//! Hosted plug-ins in the renderer, against stand-ins: what is heard from a point must not depend
+//! on where playback started (a tail, after a jump), nor on what was rendered before it (a playback
+//! graph continued by an export).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use filmcraft_media::SharedSource;
+use filmcraft_project::ItemId;
 use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
 use filmcraft_render::plugins::{PluginHost, PluginInstance, ScanReport};
-use filmcraft_render::{SourceMap, mixer};
+use filmcraft_render::{SourceMap, SourceProvider, mixer};
 
 #[path = "../support/mixer.rs"]
 mod support;
@@ -54,6 +57,17 @@ impl PluginInstance for Echo {
     }
 }
 
+/// Half as loud when started offline, so the two modes can be told apart.
+struct Mode(f32);
+
+impl PluginInstance for Mode {
+    fn set_param(&mut self, _: usize, _: f64) {}
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        channels.iter_mut().for_each(|c| c.iter_mut().for_each(|s| *s *= self.0));
+    }
+    fn reset(&mut self) {}
+}
+
 struct EchoHost;
 
 impl PluginHost for EchoHost {
@@ -66,9 +80,31 @@ impl PluginHost for EchoHost {
     fn scan(&self, _: &[(PluginFormat, PathBuf)]) -> ScanReport {
         ScanReport::default()
     }
-    fn instantiate(&self, _: &PluginDescriptor, _: f32, _: usize, _: usize, _: bool) -> Result<Box<dyn PluginInstance>, String> {
-        Ok(Box::new(Echo::new()))
+    fn instantiate(&self, d: &PluginDescriptor, _: f32, _: usize, _: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
+        Ok(if d.uid == "test.mode" { Box::new(Mode(if offline { 0.5 } else { 1.0 })) } else { Box::new(Echo::new()) })
     }
+}
+
+/// An effect of the stand-in `uid`, with both stand-ins scanned and their host installed.
+fn stand_in(uid: &str) -> filmcraft_project::effect::EffectInstance {
+    static SETUP: std::sync::Once = std::sync::Once::new();
+    let descriptor = |uid: &str| PluginDescriptor {
+        format: PluginFormat::Clap,
+        uid: uid.into(),
+        name: uid.into(),
+        vendor: String::new(),
+        version: String::new(),
+        path: "/nonexistent/stand-in.clap".into(),
+        params: Vec::new(),
+        inputs: 2,
+        outputs: 2,
+        native_layout: String::new(),
+    };
+    SETUP.call_once(|| {
+        filmcraft_project::plugin::set_scanned(vec![descriptor("test.echo"), descriptor("test.mode")]);
+        filmcraft_render::plugins::install(Arc::new(EchoHost));
+    });
+    filmcraft_project::find_effect(&descriptor(uid).effect_id()).expect("scanned").instance()
 }
 
 /// A tenth of a second of sound at the start.
@@ -78,21 +114,7 @@ fn burst(i: i64, _: usize) -> f32 {
 
 #[test]
 fn a_plugins_tail_is_there_when_playback_starts_inside_it() {
-    let d = PluginDescriptor {
-        format: PluginFormat::Clap,
-        uid: "test.echo".into(),
-        name: "Echo".into(),
-        vendor: String::new(),
-        version: String::new(),
-        path: "/nonexistent/echo.clap".into(),
-        params: Vec::new(),
-        inputs: 2,
-        outputs: 2,
-        native_layout: String::new(),
-    };
-    filmcraft_project::plugin::set_scanned(vec![d.clone()]);
-    filmcraft_render::plugins::install(Arc::new(EchoHost));
-    let effect = filmcraft_project::find_effect(&d.effect_id()).expect("scanned").instance();
+    let effect = stand_in("test.echo");
     for on_clip in [true, false] {
         let mut rig = Rig::new(&[burst]);
         if on_clip {
@@ -106,5 +128,38 @@ fn a_plugins_tail_is_there_when_playback_starts_inside_it() {
         assert!((through[0][at] - 0.18).abs() < 1e-3, "clip effect {on_clip}: {}", through[0][at]);
         let jumped = rig.mix(2 * SR, 1024);
         assert!((jumped[0][100] - through[0][at]).abs() < 1e-3, "clip effect {on_clip}: {} after a jump", jumped[0][100]);
+    }
+}
+
+/// The sources of a render that is written out.
+struct Offline<'a>(&'a SourceMap);
+
+impl SourceProvider for Offline<'_> {
+    fn source(&self, item: ItemId) -> Option<SharedSource> {
+        self.0.source(item)
+    }
+    fn renders_offline(&self) -> bool {
+        true
+    }
+}
+
+fn steady(_: i64, _: usize) -> f32 {
+    0.4
+}
+
+#[test]
+fn an_export_does_not_continue_the_graph_of_a_playback() {
+    // a plug-in on the clip, and on the track a built-in effect that holds samples back
+    let mut rig = Rig::new(&[steady]);
+    rig.track(0).items[0].effects.push(stand_in("test.mode"));
+    let limiter = filmcraft_project::find_effect("hard_limiter").expect("built in").instance();
+    rig.track(0).effects.push(limiter);
+    let seq = rig.p.sequence(rig.seq).unwrap();
+    let at = SR;
+    let played = mixer::mix_graph(&rig.p, seq, 0, at as usize, &rig.map, None);
+    assert!((played.channels[0][at as usize - 1] - 0.4).abs() < 1e-3, "played in real time");
+    let exported = mixer::mix_graph(&rig.p, seq, at, 1024, &Offline(&rig.map), None);
+    for (i, &s) in exported.channels[0].iter().enumerate() {
+        assert!((s - 0.2).abs() < 1e-3, "sample {i} of the export is {s}: playback's audio");
     }
 }

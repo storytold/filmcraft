@@ -491,6 +491,9 @@ impl<'a> Plan<'a> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         sr.hash(&mut h);
+        // an offline render's graph is not shared with realtime: its plug-ins are started so, and
+        // built-in effects after them (a limiter's look-ahead) hold what they put out
+        self.offline.hash(&mut h);
         for s in &self.strips {
             s.track.id.hash(&mut h);
             s.kind.hash(&mut h);
@@ -505,8 +508,6 @@ impl<'a> Plan<'a> {
                         // so does another saved copy of it (other units for its values)
                         filmcraft_project::plugin::generation().hash(&mut h);
                         crate::plugins::conversion_hash(&i.effect).hash(&mut h);
-                        // an offline render's instances are started so: not shared with realtime
-                        self.offline.hash(&mut h);
                     }
                     if i.effect.effect == "convolution_reverb" {
                         i.effect.uses_convolution_room_decay().hash(&mut h);
