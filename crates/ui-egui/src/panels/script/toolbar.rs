@@ -222,18 +222,43 @@ fn plan_summary(plan: &Value) -> String {
     )
 }
 
+/// The media root item and source time a plan entry's thumbnail shows: an explicit `sourceIn`,
+/// else a subclip's start or the clip's mark In (or the sequence's mark In), resolving subclips to
+/// their parent media.
+fn plan_thumbnail_target(project: &filmcraft_project::Project, entry: &Value) -> Option<(ItemId, Tick)> {
+    let source = ItemId(entry["source"].as_u64()?);
+    let resolved = project.resolve_media(source);
+    let item = resolved.map_or(source, |(root, _, _)| root);
+    let explicit = entry["sourceIn"].as_i64().map(Tick);
+    let time = explicit
+        .or_else(|| resolved.and_then(|(_, media, range)| range.map(|range| range.start).or(media.mark_in)))
+        .or_else(|| match &project.item(source)?.kind {
+            ItemKind::Sequence(sequence) => sequence.mark_in,
+            _ => None,
+        })
+        .unwrap_or(Tick::ZERO);
+    Some((item, time))
+}
+
 /// Thumbnails of the shooting plan's linked media, keyed by script line, with the alt text name.
 fn plan_thumbnails(app: &mut FilmcraftApp, ctx: &egui::Context, plan: &Value) -> HashMap<u64, (egui::TextureId, String)> {
+    let mut wanted = Vec::new();
+    {
+        let project = &app.session.project;
+        for entry in plan["lines"].as_array().into_iter().flatten() {
+            if entry["status"].as_str() != Some("linked") {
+                continue;
+            }
+            let Some(line) = entry["line"].as_u64() else { continue };
+            if let Some((item, time)) = plan_thumbnail_target(project, entry) {
+                wanted.push((line, item, time, entry["sourceName"].as_str().unwrap_or("").to_owned()));
+            }
+        }
+    }
     let mut pictures = HashMap::new();
     let mut pending = false;
-    for entry in plan["lines"].as_array().into_iter().flatten() {
-        if entry["status"].as_str() != Some("linked") {
-            continue;
-        }
-        let (Some(line), Some(source)) = (entry["line"].as_u64(), entry["source"].as_u64()) else { continue };
-        let time = Tick(entry["sourceIn"].as_i64().unwrap_or(0));
-        let name = entry["sourceName"].as_str().unwrap_or("").to_owned();
-        match app.thumbnail(ctx, ItemId(source), time, 64) {
+    for (line, item, time, name) in wanted {
+        match app.thumbnail(ctx, item, time, 64) {
             Some((texture, _)) => {
                 pictures.insert(line, (texture, name));
             }
