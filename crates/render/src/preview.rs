@@ -19,6 +19,8 @@
 //! Because positions are relative, a ripple edit that moves a segment along the timeline keeps
 //! its hash (and its preview); only the segments whose content changed get a new hash. Effects
 //! that print absolute sequence time (the Timecode effect) also hash the absolute start frame.
+//! A nested sequence counts by a digest of its own content, worked out once however many clips
+//! show it.
 //! The hash is computed from the serde JSON form of those values, so it is stable across
 //! save/load and across processes.
 //!
@@ -40,6 +42,8 @@
 //! clip with no standard effects, untouched Motion/Opacity, normal speed, and a source whose frame
 //! size and rate match the sequence. Green (a valid preview exists) is decided by the preview
 //! store, which knows which hashes have files.
+
+use std::collections::HashMap;
 
 use filmcraft_project::{ClipId, ItemId, ItemKind, Project, Sequence, TrackItem, TrackKind, Transition};
 use filmcraft_time::{FrameRate, Tick};
@@ -147,6 +151,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
     }
     cuts.sort_unstable();
     cuts.dedup();
+    let mut nests = Nests::new(project);
     let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (fa, fb) = (w[0], w[1]);
@@ -168,7 +173,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
             match l {
                 Layer::Item(ti, it) => {
                     h.json(&("item", ti));
-                    hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                    hash_item(&mut h, &mut nests, it, t, TrackKind::Video, 0);
                     absolute |= prints_time(it);
                     clips.push(it.id);
                 }
@@ -182,7 +187,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                     for side in [a, b] {
                         match side {
                             Some(it) => {
-                                hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                                hash_item(&mut h, &mut nests, it, t, TrackKind::Video, 0);
                                 absolute |= prints_time(it);
                                 clips.push(it.id);
                             }
@@ -195,7 +200,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         if absolute {
             h.json(&("absolute", fa));
         }
-        let cost_ms = estimate_cost(project, seq, &layers);
+        let cost_ms = estimate_cost(&mut nests, seq, &layers);
         let budget = rate.frame_duration().seconds() * 1000.0 * REALTIME_BUDGET;
         let need = if cost_ms > budget {
             Need::Render
@@ -255,6 +260,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     }
     // submixes (routing, inserts, automation) affect every segment
     global.json(&seq.submix_tracks);
+    let mut nests = Nests::new(project);
     let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -279,7 +285,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
                 for side in [x.from, x.to] {
                     match side.and_then(|id| tr.item(id)).filter(|i| i.enabled) {
                         Some(it) => {
-                            hash_item(&mut h, project, it, t, TrackKind::Audio, 0);
+                            hash_item(&mut h, &mut nests, it, t, TrackKind::Audio, 0);
                             heard = true;
                         }
                         None => h.json(&"none"),
@@ -287,7 +293,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
                 }
             } else if let Some(it) = tr.item_at(t).filter(|i| i.enabled) {
                 h.json(&("item", ti));
-                hash_item(&mut h, project, it, t, TrackKind::Audio, 0);
+                hash_item(&mut h, &mut nests, it, t, TrackKind::Audio, 0);
                 heard = true;
             }
         }
@@ -302,9 +308,33 @@ fn prints_time(it: &TrackItem) -> bool {
     it.effects.iter().any(|e| e.enabled && e.effect == "timecode")
 }
 
+/// What one pass over a sequence's segments has worked out about the sequences nested in it. Every
+/// cut of a multi-camera or compound clip shows the same nested sequence: walking its clips again
+/// for each cut, at every level, held the window for seconds after an import or an edit (#3530).
+struct Nests<'a> {
+    project: &'a Project,
+    /// The digest of a nested sequence's picture or sound, by the depth it is nested at: the walk
+    /// stops at a fixed depth, so how much of the sequence counts depends on it.
+    digests: HashMap<(ItemId, TrackKind, u32), String>,
+    /// [`decode_cost_ms`] of a nested sequence, by depth for the same reason.
+    costs: HashMap<(ItemId, u32), f64>,
+}
+
+impl<'a> Nests<'a> {
+    fn new(project: &'a Project) -> Self {
+        Self { project, digests: HashMap::new(), costs: HashMap::new() }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread walked the clips of a nested sequence, for the tests that count it.
+    pub(crate) static NEST_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Hash a clip and its source as heard (`kind` Audio) or seen (`kind` Video): a nested sequence
 /// contributes only the tracks of that kind, so editing its picture keeps its sound's previews.
-fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, kind: TrackKind, depth: u32) {
+fn hash_item(h: &mut Fnv128, nests: &mut Nests, it: &TrackItem, origin: Tick, kind: TrackKind, depth: u32) {
     let mut c = it.clone();
     c.id = Default::default();
     c.start -= origin;
@@ -316,11 +346,11 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
         c.name.clear();
     }
     h.json(&c);
-    hash_source(h, project, it.item, kind, depth);
+    hash_source(h, nests, it.item, kind, depth);
 }
 
-fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, depth: u32) {
-    let Some(pi) = project.item(id) else {
+fn hash_source(h: &mut Fnv128, nests: &mut Nests, id: ItemId, kind: TrackKind, depth: u32) {
+    let Some(pi) = nests.project.item(id) else {
         h.json(&"missing");
         return;
     };
@@ -338,42 +368,55 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
         }
         ItemKind::Subclip { parent, range, .. } => {
             h.json(&("subclip", range));
-            hash_source(h, project, *parent, kind, depth + 1);
+            hash_source(h, nests, *parent, kind, depth + 1);
         }
         ItemKind::AdjustmentLayer { .. } => h.json(&("adjustment", &pi.kind)),
         ItemKind::Graphic { .. } => h.json(&("graphic", &pi.kind)),
         ItemKind::Script(_) => h.json(&"script-not-media"),
         ItemKind::Sequence(s) => {
-            h.json(&("sequence", &s.settings));
-            if kind == TrackKind::Audio {
-                // the nest's sound is the nested sequence's whole mix (see `audio_segments`)
-                h.json(&("mix", s.master_volume_db, &s.master_effects, &s.master_mixer, &s.submix_tracks, &s.multicam));
-                for (ti, tr) in s.audio_tracks.iter().enumerate() {
-                    h.json(&("track", ti, tr.muted, tr.solo, tr.volume_db, tr.pan, tr.channels, &tr.effects, &tr.mixer, tr.items.len()));
-                    for it in &tr.items {
-                        hash_item(h, project, it, Tick::ZERO, kind, depth + 1);
-                    }
-                    for x in &tr.transitions {
-                        let mut xc = x.clone();
-                        xc.id = Default::default();
-                        h.json(&xc);
-                    }
-                }
-                return;
+            let key = (id, kind, depth);
+            if !nests.digests.contains_key(&key) {
+                let mut nest = Fnv128::new();
+                hash_nest(&mut nest, nests, s, kind, depth);
+                nests.digests.insert(key, nest.hex());
             }
-            // a nested sequence's captions are drawn into its picture
-            h.json(&("captions", &s.caption_tracks));
-            for (ti, tr) in s.video_tracks.iter().enumerate() {
-                h.json(&("track", ti, tr.enabled, tr.items.len()));
-                for it in &tr.items {
-                    hash_item(h, project, it, Tick::ZERO, kind, depth + 1);
-                }
-                for x in &tr.transitions {
-                    let mut xc = x.clone();
-                    xc.id = Default::default();
-                    h.json(&xc);
-                }
+            h.json(&("sequence", nests.digests.get(&key)));
+        }
+    }
+}
+
+/// Hash the picture or the sound of `s`, nested at `depth`.
+fn hash_nest(h: &mut Fnv128, nests: &mut Nests, s: &Sequence, kind: TrackKind, depth: u32) {
+    #[cfg(test)]
+    NEST_WALKS.set(NEST_WALKS.get() + 1);
+    h.json(&s.settings);
+    if kind == TrackKind::Audio {
+        // the nest's sound is the nested sequence's whole mix (see `audio_segments`)
+        h.json(&("mix", s.master_volume_db, &s.master_effects, &s.master_mixer, &s.submix_tracks, &s.multicam));
+        for (ti, tr) in s.audio_tracks.iter().enumerate() {
+            h.json(&("track", ti, tr.muted, tr.solo, tr.volume_db, tr.pan, tr.channels, &tr.effects, &tr.mixer, tr.items.len()));
+            for it in &tr.items {
+                hash_item(h, nests, it, Tick::ZERO, kind, depth + 1);
             }
+            for x in &tr.transitions {
+                let mut xc = x.clone();
+                xc.id = Default::default();
+                h.json(&xc);
+            }
+        }
+        return;
+    }
+    // a nested sequence's captions are drawn into its picture
+    h.json(&("captions", &s.caption_tracks));
+    for (ti, tr) in s.video_tracks.iter().enumerate() {
+        h.json(&("track", ti, tr.enabled, tr.items.len()));
+        for it in &tr.items {
+            hash_item(h, nests, it, Tick::ZERO, kind, depth + 1);
+        }
+        for x in &tr.transitions {
+            let mut xc = x.clone();
+            xc.id = Default::default();
+            h.json(&xc);
         }
     }
 }
@@ -436,12 +479,12 @@ pub fn effect_cost_ms(id: &str) -> f64 {
 /// Source references [`decode_cost_ms`] follows before giving up (nested sequences stop at 8).
 const MAX_COST_DEPTH: u32 = 64;
 
-fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
+fn decode_cost_ms(nests: &mut Nests, id: ItemId, depth: u32) -> f64 {
     // every source kind, not only sequences: subclip parents can form a cycle in a damaged project
     if depth > MAX_COST_DEPTH {
         return 0.0;
     }
-    let Some(pi) = project.item(id) else { return 0.0 };
+    let Some(pi) = nests.project.item(id) else { return 0.0 };
     match &pi.kind {
         ItemKind::Media(m) => {
             let Some(v) = &m.info.video else { return 0.0 };
@@ -463,7 +506,7 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
             };
             base * px
         }
-        ItemKind::Subclip { parent, .. } => decode_cost_ms(project, *parent, depth + 1),
+        ItemKind::Subclip { parent, .. } => decode_cost_ms(nests, *parent, depth + 1),
         ItemKind::AdjustmentLayer { .. } => 0.0,
         ItemKind::Script(_) => 0.0,
         // vector layers are drawn on the CPU (cached while static)
@@ -472,14 +515,20 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
             if depth > 8 {
                 return 0.0;
             }
+            if let Some(cost) = nests.costs.get(&(id, depth)) {
+                return *cost;
+            }
+            #[cfg(test)]
+            NEST_WALKS.set(NEST_WALKS.get() + 1);
             // a nested sequence renders its worst segment on the CPU
             let id_cost = s
                 .video_tracks
                 .iter()
                 .filter(|t| t.enabled)
                 .flat_map(|t| t.items.iter())
-                .map(|it| decode_cost_ms(project, it.item, depth + 1) + item_fx_cost(it, 1.0))
+                .map(|it| decode_cost_ms(nests, it.item, depth + 1) + item_fx_cost(it, 1.0))
                 .fold(0.0, f64::max);
+            nests.costs.insert((id, depth), 10.0 + id_cost);
             10.0 + id_cost
         }
     }
@@ -496,24 +545,25 @@ fn cpu_layer(project: &Project, it: &TrackItem) -> bool {
     fx || blend || nested
 }
 
-fn layer_cost(project: &Project, it: &TrackItem, px: f64, force_cpu: bool) -> f64 {
+fn layer_cost(nests: &mut Nests, it: &TrackItem, px: f64, force_cpu: bool) -> f64 {
+    let project = nests.project;
     if project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. })) {
         return 10.0 * px + item_fx_cost(it, px);
     }
-    let decode = decode_cost_ms(project, it.item, 0);
+    let decode = decode_cost_ms(nests, it.item, 0);
     let path = if force_cpu || cpu_layer(project, it) { 10.0 * px } else { 0.5 };
     decode + path + item_fx_cost(it, px)
 }
 
-fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {
+fn estimate_cost(nests: &mut Nests, seq: &Sequence, layers: &[Layer]) -> f64 {
     let px = (seq.settings.width as f64 * seq.settings.height as f64) / HD_PIXELS;
     let mut total = 0.0;
     for l in layers {
         total += match l {
-            Layer::Item(_, it) => layer_cost(project, it, px, false),
+            Layer::Item(_, it) => layer_cost(nests, it, px, false),
             Layer::Transition(_, x, a, b) => {
                 let simple = matches!(x.effect.effect.as_str(), "cross_dissolve" | "dip_to_black" | "dip_to_white" | "non_additive_dissolve");
-                let sides: f64 = [a, b].iter().filter_map(|s| s.map(|it| layer_cost(project, it, px, !simple))).sum();
+                let sides: f64 = [a, b].iter().filter_map(|s| s.map(|it| layer_cost(nests, it, px, !simple))).sum();
                 sides + if simple { 1.0 } else { 12.0 * px }
             }
         };
