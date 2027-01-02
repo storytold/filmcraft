@@ -1523,7 +1523,13 @@ fn new_generator(s: &mut Session, g: Generator, name: &str, label: Label, p: &Va
     let st = s.active_sequence().map(|q| q.settings.clone()).unwrap_or_default();
     let w = u64_p(p, "width").map(|v| v as u32).unwrap_or(st.width);
     let h = u64_p(p, "height").map(|v| v as u32).unwrap_or(st.height);
-    let secs = f64_p(p, "seconds").unwrap_or(5.0);
+    // the leader counts down from 8, once a second
+    let default_secs = match g {
+        Generator::CountingLeader => 8.0,
+        Generator::BarsAndTone => 10.0,
+        _ => 5.0,
+    };
+    let secs = f64_p(p, "seconds").unwrap_or(default_secs);
     let name = str_p(p, "name").unwrap_or(name).to_string();
     let src = GeneratorSource::new(g, w, h, st.frame_rate, Tick::from_seconds_f64(secs));
     let pool = s.media.clone();

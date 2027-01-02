@@ -1905,6 +1905,20 @@ fn color_matte_color_changes_and_undoes() {
     assert!(s.execute("project.matteColor", json!({"item": matte, "color": "green"})).is_err());
 }
 
+#[test]
+fn a_new_counting_leader_counts_to_its_end() {
+    let mut s = demo();
+    for (command, params, seconds) in [
+        ("file.newCountingLeader", json!({}), 8),
+        ("file.newBarsAndTone", json!({}), 10),
+        ("file.newBarsAndTone", json!({"seconds": 3}), 3),
+        ("file.newColorMatte", json!({}), 5),
+    ] {
+        let id = ItemId(s.execute(command, params).unwrap()["item"].as_u64().unwrap());
+        assert_eq!(s.project.item(id).unwrap().duration(), Tick(seconds * TICKS_PER_SECOND), "{command}");
+    }
+}
+
 /// #918: non-ripple Speed/Duration 200% halves a 100-frame clip; a 10-frame fade-out must
 /// move from frames 90–100 to 40–50 (the new clip end), not stay past the clip.
 #[test]
