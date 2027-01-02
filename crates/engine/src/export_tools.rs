@@ -481,18 +481,22 @@ pub fn file_safe(n: &str) -> String {
     if s.is_empty() || matches!(s.as_str(), "." | "..") { "Export".into() } else { s }
 }
 
+/// `path` already ends in the settings' extension, or in another spelling of it (`.tiff`, `.jpeg`,
+/// `.aac`): an export keeps such a name as it is.
+pub fn has_extension(path: &str, settings: &ExportSettings) -> bool {
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        e.eq_ignore_ascii_case(settings.extension())
+            || (settings.format == Format::TiffSequence && e.eq_ignore_ascii_case("tiff"))
+            || (settings.format == Format::JpegSequence && e.eq_ignore_ascii_case("jpeg"))
+            || (settings.format == Format::Aac && e.eq_ignore_ascii_case("aac"))
+    })
+}
+
 /// `path` with the settings' extension (added when missing; image sequences keep theirs).
 fn with_extension(path: &str, settings: &ExportSettings) -> String {
     let ext = settings.extension();
     match Path::new(path).extension().and_then(|e| e.to_str()) {
-        Some(e)
-            if e.eq_ignore_ascii_case(ext)
-                || (settings.format == Format::TiffSequence && e.eq_ignore_ascii_case("tiff"))
-                || (settings.format == Format::JpegSequence && e.eq_ignore_ascii_case("jpeg"))
-                || (settings.format == Format::Aac && e.eq_ignore_ascii_case("aac")) =>
-        {
-            path.to_string()
-        }
+        Some(_) if has_extension(path, settings) => path.to_string(),
         Some(_) if settings.is_image_sequence() || matches!(settings.format, Format::Aiff) => format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0)),
         _ => format!("{path}.{ext}"),
     }

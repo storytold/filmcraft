@@ -255,7 +255,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .show(ui);
             });
             let name = super::output_file_name(ex);
-            if name.rsplit_once('.').is_some_and(|(stem, _)| stem != ex.file_name) {
+            if name != ex.file_name && name.rsplit_once('.').is_some_and(|(stem, _)| stem != ex.file_name) {
                 unlabelled(tl!("Export filename")).show(ui, |ui, _| {
                     Text::new(tlf!("Will save as {name}", name)).show(ui);
                 });
