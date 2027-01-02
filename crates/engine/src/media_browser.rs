@@ -1221,8 +1221,15 @@ mod tests {
         std::fs::create_dir(dir.path().join("nas")).unwrap();
         let mode = |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
         mode(0o400);
+        // root may ask all the same, and a file system that lists no types has to be asked
+        let may_ask = dir.path().join("nas").is_dir();
+        let lists_types = std::fs::read_dir(dir.path()).unwrap().flatten().all(|e| e.file_type().is_ok());
         let names = dir_names(dir.path().to_str().unwrap());
         mode(0o700);
+        if may_ask || !lists_types {
+            eprintln!("SKIPPED: this user may search any folder, or the file system lists no types");
+            return;
+        }
         assert_eq!(names, ["nas"]);
     }
 
