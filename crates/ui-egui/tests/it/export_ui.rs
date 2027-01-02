@@ -34,7 +34,9 @@ impl Driver {
         let mut s = demo_session();
         s.export_presets.set_dir(&dir.join("data"));
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
+        let mut app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
+        // the settings sections start closed; these tests read the Video and Audio rows, so they start with both open
+        app.ui.export.open_sections = vec!["video".into(), "audio".into()];
         let files = Arc::new(ScriptedFiles::held());
         let host_files = files.clone();
         let harness = with_snapshots(builder()).build_eframe(move |cc| {
@@ -281,11 +283,17 @@ fn uncompressed_export_keeps_audio_toggle_and_shows_metadata() {
     d.frames(4);
     assert!(d.has("export.video.uncompressedPixelFormat"));
     assert!(d.app().ui.export.settings.include_audio);
-    d.click("export.audio.include");
+    // the Audio header's switch (the section's shared "Enable" switch, in the Audio group) turns the audio off and
+    // on, and says so
+    let switch = d.harness.get_by_role_and_label(Role::Switch, "Enable");
+    assert_eq!(switch.accesskit_node().toggled(), Some(Toggled::True));
+    switch.click();
+    d.frames(3);
     assert!(!d.app().ui.export.settings.include_audio);
-    let checkbox = d.harness.get_by_role_and_label(Role::CheckBox, "Export Audio");
-    assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::False));
-    d.click("export.audio.include");
+    let switch = d.harness.get_by_role_and_label(Role::Switch, "Enable");
+    assert_eq!(switch.accesskit_node().toggled(), Some(Toggled::False));
+    switch.click();
+    d.frames(3);
     assert!(d.app().ui.export.settings.include_audio);
     d.click("export.section.metadata");
     assert!(d.has("export.metadata.title"));

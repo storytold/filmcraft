@@ -128,7 +128,7 @@ impl Default for ExportUi {
             range: "entire".into(),
             custom_start: 0.0,
             custom_end: 10.0,
-            open_sections: vec!["video".into(), "audio".into()],
+            open_sections: Vec::new(),
             for_sequence: None,
             quick_open: false,
             quick_path: String::new(),
