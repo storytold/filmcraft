@@ -435,6 +435,8 @@ fn open_tab(app: &mut FilmcraftApp, ctx: &egui::Context, from: Panel, bin: u64) 
     };
     app.ui.project_panel.active_tab = Some(n);
     dock(app, ctx, vec![Action::activate(PanelKind::Project)])?;
+    // a widened frame beside it would keep the new tab out of sight
+    app.uncover_panel(PanelKind::Project);
     Ok(json!({"opened": "tab", "bin": bin, "panel": PanelKind::Bin(n).id()}))
 }
 

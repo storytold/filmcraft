@@ -739,6 +739,8 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     if let Some(f) = s("focused").and_then(PanelKind::from_name) {
         app.ui.focused = f;
         app.dock_focus = Some(f);
+        // its keys apply, so a frame widened over it is restored
+        app.uncover_panel(f);
     }
     if let Some(name) = s("cpuPreview") {
         app.ui.program.cpu_preview = crate::panels::monitor_view::cpu_preview_named(name).ok_or_else(|| format!("unknown CPU preview mode `{name}`"))?;
@@ -1001,7 +1003,9 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
         "engine.commands" => Reply::from_result(app.session.execute("command.list", json!({})).map_err(|e| e.to_string())),
         "ui.menu.list" => ok(menu_list(app)),
         "ui.inspect" => ok(inspect(app, ctx)),
-        "ui.docking" => ok(json!({"layout": app.ui.dock, "focused": app.ui.focused, "maximized": app.ui.keys.maximized})),
+        "ui.docking" => {
+            ok(json!({"layout": app.ui.dock, "focused": app.ui.focused, "maximized": app.ui.keys.maximized, "maximizedWidth": app.ui.keys.maximized_width}))
+        }
         "perf.stats" => ok(crate::perf::stats(app)),
         "ui.elements" => Reply::from_result(elements(app, ctx, s("prefix").unwrap_or(""))),
         "ui.set" => Reply::from_result(handle_ui_set(app, ctx, p).map(|()| Value::Null)),
