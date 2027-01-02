@@ -10,7 +10,7 @@ use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton, SwitchMeaning, ToggleButton};
 use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _};
-use craft::ui::display::Text;
+use craft::ui::display::{Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::Menu;
@@ -290,6 +290,68 @@ fn plan_line_label(entry: &Value) -> String {
     tlf!("{time} · {heading} — {status}", time = time, heading = heading, status = status)
 }
 
+/// Suggested project media for unlinked B-roll lines; each candidate is linked only when the user
+/// presses its own Link button.
+fn suggest_media_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, item: Option<u64>, actions: &mut Vec<Action>) {
+    let suggest = Button::new(tl!("Suggest media"))
+        .tooltip(tl!("Suggest Project media for unlinked B-roll lines from their text, role and linked media; choose a match to link it"))
+        .automation_key("script.suggestMedia.open")
+        .show(ui);
+    if suggest.clicked() {
+        app.ui.script.suggest_media_open = !app.ui.script.suggest_media_open;
+    }
+    let open_state = app.ui.script.suggest_media_open;
+    let suggestions = if open_state { item.and_then(|item| app.session.execute("script.suggestMedia", json!({"item": item})).ok()) } else { None };
+    let mut open = open_state;
+    let mut links = Vec::new();
+    let _ = Popover::new(tl!("Media suggestions"), Bind::bound(&mut open)).opened_by(&suggest.response).show(ui, |ui, _| {
+        if let Some(result) = &suggestions {
+            Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                let count = result["count"].as_u64().unwrap_or(0);
+                let lines = result["lineCount"].as_u64().unwrap_or(0);
+                Text::new(tlf!("{count} suggested media for {lines} B-roll line(s)", count = count, lines = lines))
+                    .automation_key("script.suggestMedia.summary")
+                    .show(ui);
+                if result["suggestions"].as_array().is_none_or(Vec::is_empty) {
+                    Text::new(tl!("No media suggestions")).shade(Shade::Muted).automation_key("script.suggestMedia.none").show(ui);
+                }
+                for row in result["suggestions"].as_array().into_iter().flatten() {
+                    let line = row["line"].as_u64().unwrap_or(0);
+                    let role = row["role"].as_str().unwrap_or("");
+                    let text = row["text"].as_str().unwrap_or("");
+                    let heading = if role.is_empty() { text.to_owned() } else { format!("{role}: {text}") };
+                    Text::new(heading).role(TypeRole::BodyStrong).automation_key(format!("script.suggestMedia.line.{line}")).show(ui);
+                    let candidates = row["candidates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                    if candidates.is_empty() {
+                        Text::new(tl!("No matching media")).shade(Shade::Muted).automation_key(format!("script.suggestMedia.empty.{line}")).show(ui);
+                    }
+                    for candidate in candidates {
+                        let source = candidate["item"].as_u64().unwrap_or(0);
+                        let name = candidate["name"].as_str().unwrap_or("");
+                        let reasons = candidate["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ");
+                        let label = if reasons.is_empty() { name.to_owned() } else { format!("{name} — {reasons}") };
+                        ui.horizontal(|ui| {
+                            Text::new(label).automation_key(format!("script.suggestMedia.candidate.{line}.{source}")).show(ui);
+                            if Button::new(tl!("Link this media"))
+                                .variant(craft::theme::Variant::GHOST)
+                                .automation_key(format!("script.suggestMedia.link.{line}.{source}"))
+                                .show(ui)
+                                .clicked()
+                            {
+                                links.push((line, source));
+                            }
+                        });
+                    }
+                }
+            });
+        }
+    });
+    app.ui.script.suggest_media_open = open;
+    for (line, source) in links {
+        actions.push(Action::LinkMedia { line, source });
+    }
+}
+
 /// Media link buttons, the selected line's linked-media status and the shooting-plan popover.
 fn media_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, current: Option<&ScriptLine>, actions: &mut Vec<Action>) {
     let selected_source = selected_link_source(app);
@@ -314,6 +376,7 @@ fn media_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, current: Option<&Sc
         actions.push(Action::Command("script.unlinkMedia", json!({"item": app.ui.script.item, "line": line.id.0})));
     }
     Text::new(media_status_text(app, current)).automation_key("script.mediaStatus").show(ui);
+    suggest_media_controls(app, ui, app.ui.script.item, actions);
 
     // The shooting plan: line order, roles, cumulative timing and linked media state.
     let plan_button = Button::new(tl!("Shooting plan"))

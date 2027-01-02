@@ -155,6 +155,9 @@ pub struct ScriptUi {
     /// The shooting-plan popover is open.
     #[serde(skip)]
     shooting_plan_open: bool,
+    /// The media-suggestions popover is open.
+    #[serde(skip)]
+    suggest_media_open: bool,
     /// The document last shown; a different one is a new content version.
     #[serde(skip)]
     shown_doc: Option<Arc<ScriptDocument>>,

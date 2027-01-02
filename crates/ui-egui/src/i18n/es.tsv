@@ -4207,7 +4207,7 @@
 	Insert the linked media of each script line on the B-roll track at its target timing; creates the B-roll track if needed	Insertar el medio vinculado de cada línea del guion en la pista B-roll en su tiempo objetivo; crea la pista B-roll si es necesario
 	Link media to this script line	Vincular medio a esta línea del guion
 	Script B-roll media links and shooting plan	Vínculos de medios B-roll y plan de rodaje
-	Link project media to script lines by selection or drag and drop, review the cumulative shooting plan with thumbnails, shot checkboxes and missing-media status, copy or export the plan text, insert the linked B-roll on a dedicated track in one undo step, and sync inserted B-roll timing, new lines and deleted lines back to the script pacing.	Vincular medios del proyecto a las líneas del guion mediante selección o arrastrar y soltar, revisar el plan de rodaje acumulado con miniaturas, casillas «rodado» y estado de medios faltantes, copiar o exportar el texto del plan, insertar los B-roll vinculados en una pista dedicada en un solo paso de deshacer y sincronizar los B-roll insertados (tiempo, líneas nuevas y líneas eliminadas) con el ritmo del guion.
+	Link project media to script lines by selection or drag and drop, suggest matches for unlinked B-roll lines from text, role and linked media, review the cumulative shooting plan with thumbnails, shot checkboxes and missing-media status, copy or export the plan text, insert the linked B-roll on a dedicated track in one undo step, and sync inserted B-roll timing, new lines and deleted lines back to the script pacing.	Vincular medios del proyecto a las líneas del guion mediante selección o arrastrar y soltar, sugerir coincidencias para las líneas B-roll sin vínculo a partir del texto, rol y medios vinculados, revisar el plan de rodaje acumulado con miniaturas, casillas «rodado» y estado de medios faltantes, copiar o exportar el texto del plan, insertar los B-roll vinculados en una pista dedicada en un solo paso de deshacer y sincronizar los B-roll insertados (tiempo, líneas nuevas y líneas eliminadas) con el ritmo del guion.
 	{start} s – {end} s · {seconds} s	{start} s – {end} s · {seconds} s
 	{time} · {heading} — {status}	{time} · {heading} — {status}
 	Sync linked media	Sincronizar medios vinculados
@@ -4232,3 +4232,10 @@
 	Compact	Compacto
 	Comfortable	Cómodo
 	Wide	Amplio
+	Suggest media	Sugerir medios
+	Suggest Project media for unlinked B-roll lines from their text, role and linked media; choose a match to link it	Sugerir medios del proyecto para las líneas B-roll sin vínculo a partir de su texto, rol y medios vinculados; elige una coincidencia para vincularla
+	Media suggestions	Sugerencias de medios
+	{count} suggested media for {lines} B-roll line(s)	{count} medio(s) sugerido(s) para {lines} línea(s) B-roll
+	No media suggestions	No hay sugerencias de medios
+	No matching media	Ningún medio coincidente
+	Link this media	Vincular este medio

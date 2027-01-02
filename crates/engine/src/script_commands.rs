@@ -942,6 +942,158 @@ fn set_shot(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"lines": updated, "shot": shot}))
 }
 
+const SUGGESTION_STOP_WORDS: &[&str] = &[
+    "a", "an", "and", "the", "of", "to", "in", "on", "for", "with", "at", "by", "or", "is", "it", "de", "la", "le", "les", "des", "du", "un", "une", "et",
+    "pour", "dans", "sur", "avec", "au", "aux", "en", "se", "sa", "son", "ses", "ce", "cette", "ces",
+];
+
+fn suggestion_stem(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() && ext.len() <= 5 && ext.chars().all(|ch| ch.is_ascii_alphanumeric()) => stem,
+        _ => name,
+    }
+}
+
+fn suggestion_tokens(text: &str) -> BTreeSet<String> {
+    let mut tokens = BTreeSet::new();
+    let mut current = String::new();
+    let mut push = |token: &mut String| {
+        if token.chars().count() >= 2 && !SUGGESTION_STOP_WORDS.contains(&token.as_str()) && !token.chars().all(|ch| ch.is_ascii_digit()) {
+            tokens.insert(token.clone());
+        }
+        token.clear();
+    };
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            push(&mut current);
+        }
+    }
+    if !current.is_empty() {
+        push(&mut current);
+    }
+    tokens
+}
+
+fn item_suggestion_tokens(item: &filmcraft_project::ProjectItem) -> BTreeSet<String> {
+    let mut tokens = suggestion_tokens(suggestion_stem(&item.name));
+    for value in item.metadata.values() {
+        tokens.extend(suggestion_tokens(value));
+    }
+    tokens
+}
+
+fn item_suggestion_search(item: &filmcraft_project::ProjectItem) -> String {
+    let mut text = suggestion_stem(&item.name).to_lowercase();
+    for value in item.metadata.values() {
+        text.push(' ');
+        text.push_str(&value.to_lowercase());
+    }
+    text
+}
+
+fn is_broll_role(role: Option<&str>) -> bool {
+    role.is_some_and(|role| role.eq_ignore_ascii_case("B-roll"))
+}
+
+fn suggest_media(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.suggestMedia";
+    let item_id = item(p, cmd)?;
+    let doc = script(&s.project, item_id, cmd)?.clone();
+    let line_filter = p.get("line").filter(|value| !value.is_null()).map(|_| id(p, "line", cmd).map(ScriptLineId)).transpose()?;
+    let limit = match p.get("limit").filter(|value| !value.is_null()) {
+        None => 5usize,
+        Some(value) => {
+            let limit = value.as_u64().ok_or_else(|| bad(cmd, "`limit` must be a number between 1 and 20"))?;
+            if !(1..=20).contains(&limit) {
+                return Err(bad(cmd, "`limit` must be between 1 and 20"));
+            }
+            limit as usize
+        }
+    };
+    let eligible: Vec<&ScriptLine> = if let Some(line) = line_filter {
+        vec![doc.lines.iter().find(|row| row.id == line).ok_or_else(|| bad(cmd, "line does not exist"))?]
+    } else {
+        doc.lines.iter().filter(|row| !row.text.trim().is_empty() && is_broll_role(row.role.as_deref()) && row.media.is_none()).collect()
+    };
+    let linked_sources: BTreeSet<ItemId> = doc.lines.iter().filter_map(|row| row.media.as_ref()).filter_map(|link| link.source).collect();
+    let mut linked_tokens = BTreeSet::new();
+    for link in doc.lines.iter().filter_map(|row| row.media.as_ref()) {
+        if let Some(source) = link.source
+            && let Some(source_item) = s.project.item(source)
+        {
+            linked_tokens.extend(item_suggestion_tokens(source_item));
+        } else {
+            linked_tokens.extend(suggestion_tokens(suggestion_stem(&link.source_name)));
+        }
+    }
+    let candidates: Vec<(&filmcraft_project::ProjectItem, BTreeSet<String>, String)> = s
+        .project
+        .items
+        .values()
+        .filter(|candidate| {
+            allowed_source(&s.project, candidate.id, cmd).is_ok()
+                && !linked_sources.contains(&candidate.id)
+                && !candidate.as_media().is_some_and(|media| media.offline)
+        })
+        .map(|candidate| (candidate, item_suggestion_tokens(candidate), item_suggestion_search(candidate)))
+        .collect();
+    let mut suggestions = Vec::with_capacity(eligible.len());
+    let mut count = 0u64;
+    for row in eligible {
+        let text_tokens = suggestion_tokens(&row.text);
+        let role_lower = row.role.as_deref().map(str::to_lowercase);
+        let mut candidates_json = Vec::new();
+        for (candidate, tokens, search) in &candidates {
+            let text_hits: Vec<String> = text_tokens.intersection(tokens).cloned().collect();
+            if text_hits.is_empty() {
+                continue;
+            }
+            let linked_hits: Vec<String> = linked_tokens.intersection(tokens).filter(|token| !text_tokens.contains(*token)).cloned().collect();
+            let role_match = role_lower.as_deref().is_some_and(|role| search.contains(role));
+            let score = 3 * text_hits.len() + linked_hits.len() + usize::from(role_match);
+            let mut reasons = Vec::new();
+            if !text_hits.is_empty() {
+                reasons.push(format!("Matches line text: {}", text_hits.join(", ")));
+            }
+            if !linked_hits.is_empty() {
+                reasons.push(format!("Related to linked media: {}", linked_hits.join(", ")));
+            }
+            if role_match && let Some(role) = &row.role {
+                reasons.push(format!("Matches role: {role}"));
+            }
+            candidates_json.push(json!({
+                "item": candidate.id.0,
+                "name": candidate.name,
+                "score": score,
+                "reasons": reasons,
+            }));
+        }
+        candidates_json.sort_by(|a, b| {
+            b["score"]
+                .as_u64()
+                .cmp(&a["score"].as_u64())
+                .then_with(|| a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase()))
+                .then_with(|| a["item"].as_u64().cmp(&b["item"].as_u64()))
+        });
+        candidates_json.truncate(limit);
+        count += candidates_json.len() as u64;
+        suggestions.push(json!({
+            "line": row.id.0,
+            "role": row.role,
+            "text": row.text.trim(),
+            "candidates": candidates_json,
+        }));
+    }
+    Ok(json!({
+        "item": item_id.0,
+        "lineCount": suggestions.len(),
+        "count": count,
+        "suggestions": suggestions,
+    }))
+}
+
 fn plan_media_label(entry: &Value) -> String {
     let name = entry["sourceName"].as_str().unwrap_or("");
     match entry["status"].as_str().unwrap_or("unlinked") {
@@ -3358,6 +3510,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("script.linkMedia", "Link Script Media", r#"{"item":id,"line":id,"source":id,"sourceIn":ticks|null?,"duration":ticks|null?}"#, link_media, true),
         spec("script.unlinkMedia", "Unlink Script Media", r#"{"item":id,"line":id}"#, unlink_media, true),
         spec("script.shootingPlan", "Inspect Script Shooting Plan", r#"{"item":id}"#, shooting_plan, false),
+        spec("script.suggestMedia", "Suggest Script Media", r#"{"item":id,"line":id?,"limit":n=5}"#, suggest_media, false),
         spec("script.setShot", "Mark Script Line Shot", r#"{"item":id,"line":id,"endLine":id?,"shot":bool}"#, set_shot, true),
         spec("script.shootingPlanText", "Export Shooting Plan Text", r#"{"item":id,"format":"text"|"markdown"?}"#, shooting_plan_text, false),
         spec(
@@ -5032,6 +5185,68 @@ mod tests {
         assert_eq!(overwritten["conflicts"].as_array().unwrap().len(), 1, "the conflict stays reported even when overwritten");
         let track = broll_track(&s, seq);
         assert_eq!((track.items[1].start.0, track.items[1].duration.0, track.items[1].id.0), (2 * TICKS_PER_SECOND, 5 * TICKS_PER_SECOND, clip_ids[1]));
+    }
+
+    #[test]
+    fn script_suggest_media_ranks_text_role_and_linked_media_matches() {
+        let mut s = Session::default();
+        let beach1 = source(&mut s, "Beach_B-roll_01.mp4", 10);
+        let beach2 = source(&mut s, "Beach_B-roll_02.mp4", 11);
+        let kitchen = source(&mut s, "Kitchen_Cooking_01.mp4", 12);
+        let kitchen_alt = source(&mut s, "Kitchen_Tools.mp4", 13);
+        let offline = source(&mut s, "Beach_Offline.mp4", 14);
+        {
+            let project = Arc::make_mut(&mut s.project);
+            project.item_mut(kitchen).unwrap().metadata.insert("Description".into(), "Close-up recipe prep".into());
+            project.item_mut(offline).unwrap().as_media_mut().unwrap().offline = true;
+        }
+        let script = s
+            .execute("script.importText", json!({"name":"Suggest","text":"[Hook] Welcome\n- Beach b-roll opener\n- Beach waves at sunset\n- Kitchen recipe closeup\n[CTA] Subscribe","format":"markdown"}))
+            .unwrap()["item"]
+            .as_u64()
+            .unwrap();
+        let lines: Vec<u64> = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        s.execute("script.linkMedia", json!({"item":script,"line":lines[1],"source":beach2.0})).unwrap();
+        let before = s.project.clone();
+        let result = s.execute("script.suggestMedia", json!({"item":script})).unwrap();
+        assert_eq!(s.project.as_ref(), before.as_ref(), "suggestions never change the project");
+        assert_eq!((result["lineCount"].as_u64(), result["count"].as_u64()), (Some(2), Some(3)), "{result}");
+        let suggestions = result["suggestions"].as_array().unwrap();
+        assert_eq!(suggestions[0]["line"], json!(lines[2]), "only unlinked B-roll lines are suggested by default");
+        let beach = &suggestions[0]["candidates"][0];
+        assert_eq!((beach["item"].as_u64(), beach["name"].as_str()), (Some(beach1.0), Some("Beach_B-roll_01.mp4")), "{beach}");
+        assert!(beach["score"].as_u64().unwrap() >= 4, "{beach}");
+        let beach_reasons = beach["reasons"].as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" | ");
+        assert!(beach_reasons.contains("Matches line text: beach") && beach_reasons.contains("Related to linked media"), "{beach_reasons}");
+        assert_eq!(suggestions[1]["line"], json!(lines[3]));
+        let kitchen_candidates = suggestions[1]["candidates"].as_array().unwrap();
+        assert_eq!(kitchen_candidates[0]["item"].as_u64(), Some(kitchen.0), "{kitchen_candidates:?}");
+        assert_eq!(kitchen_candidates[1]["item"].as_u64(), Some(kitchen_alt.0), "{kitchen_candidates:?}");
+        let kitchen_reasons = kitchen_candidates[0]["reasons"].as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" | ");
+        assert!(kitchen_reasons.contains("recipe"), "metadata values participate: {kitchen_reasons}");
+        assert!(
+            suggestions
+                .iter()
+                .flat_map(|row| row["candidates"].as_array().unwrap())
+                .all(|candidate| candidate["item"] != json!(beach2.0) && candidate["item"] != json!(offline.0)),
+            "already linked and offline media are not suggested"
+        );
+
+        let limited = s.execute("script.suggestMedia", json!({"item":script,"line":lines[3],"limit":1})).unwrap();
+        assert_eq!((limited["lineCount"].as_u64(), limited["count"].as_u64()), (Some(1), Some(1)), "{limited}");
+        assert_eq!(limited["suggestions"][0]["candidates"].as_array().unwrap().len(), 1);
+        let explicit = s.execute("script.suggestMedia", json!({"item":script,"line":lines[0]})).unwrap();
+        assert_eq!((explicit["lineCount"].as_u64(), explicit["count"].as_u64()), (Some(1), Some(0)), "{explicit}");
+        for params in [
+            json!({"item":script,"limit":0}),
+            json!({"item":script,"limit":21}),
+            json!({"item":script,"limit":"five"}),
+            json!({"item":script,"line":999999}),
+            json!({"item":script,"line":0}),
+        ] {
+            assert!(s.execute("script.suggestMedia", params.clone()).is_err(), "{params}");
+            assert_eq!(s.project.as_ref(), before.as_ref());
+        }
     }
 
     #[test]

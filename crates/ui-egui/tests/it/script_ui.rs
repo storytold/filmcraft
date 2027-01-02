@@ -2616,6 +2616,40 @@ fn social_media_script_dropping_project_media_links_the_row() {
 }
 
 #[test]
+fn social_media_script_suggests_media_and_links_the_picked_match() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let media = driver.exec("file.newBarsAndTone", json!({"seconds":5}))["item"].as_u64().unwrap();
+    let script = driver
+        .exec("script.importText", json!({"name":"Media Suggestions","text":"[Hook] Intro\n- Bars and tone check\n[CTA] End","format":"markdown"}))["item"]
+        .as_u64()
+        .unwrap();
+    let lines: Vec<_> = driver.exec("script.inspect", json!({"item":script}))["document"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["id"].as_u64().unwrap())
+        .collect();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(3);
+    let _ = driver.rect("script.suggestMedia.open");
+    driver.ok("ui.click", json!({"id":"script.suggestMedia.open"}));
+    driver.frames(4);
+    let summary = driver.element("script.suggestMedia.summary")["label"].as_str().unwrap_or("").to_owned();
+    assert!(summary.contains('1'), "the suggestions summary counts lines: {summary}");
+    let _ = driver.rect(&format!("script.suggestMedia.line.{}", lines[1]));
+    let candidate = driver.element(&format!("script.suggestMedia.candidate.{}.{media}", lines[1]));
+    let label = candidate["label"].as_str().unwrap_or("").to_owned();
+    assert!(label.contains("Bars and Tone") && label.contains("bars") && label.contains("tone"), "the candidate explains its text matches: {label}");
+    driver.ok("ui.click", json!({"id":format!("script.suggestMedia.link.{}.{media}", lines[1])}));
+    driver.frames(5);
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    assert_eq!(doc["document"]["lines"][1]["media"]["source"], json!(media), "only the picked suggestion is linked");
+    assert_eq!(driver.harness.state().ui.script.selected_lines, Some((lines[1], lines[1])));
+    let _ = driver.rect("script.suggestMedia.none");
+}
+
+#[test]
 fn social_media_script_sync_previews_conflicts_and_targets_sequences() {
     let mut driver = Driver::new();
     driver.arrange_script_panels();

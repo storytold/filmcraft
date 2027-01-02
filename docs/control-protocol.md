@@ -356,7 +356,12 @@ when unset, older scripts read with no link); `sourceIn` must fall inside the so
 `shot`, `brollShot`). `script.setShot {item, line, endLine?, shot: bool}` checks or clears the
 optional `ScriptLine.shot` flag on a row range; `script.shootingPlanText {item, format?:
 "text"|"markdown"}` returns the plan text (Markdown task list when requested) with `text`,
-`lines`, `counts` and `totalSeconds`.
+`lines`, `counts` and `totalSeconds`. `script.suggestMedia {item, line?, limit?}` returns ranked
+media suggestions for unlinked B-roll lines (or one explicit line) from line-text tokens matched
+against item names and metadata, with a smaller boost from already-linked media tokens and role
+matching; already-linked and offline media are excluded, `limit` is 1–20 (default 5), and the
+response is `{item, lineCount, count, suggestions: [{line, role, text, candidates: [{item, name,
+score, reasons}]}]}` without changing the project.
 `script.insertMedia {item, sequence?, lines?, track?, audioTrack?, video?, audio?}` inserts the
 linked clip of each non-empty linked line at its cumulative target timing on the **B-roll**
 track (created if absent; named/id/`V1` or `"new"`; optional **B-roll Audio** with `audio:

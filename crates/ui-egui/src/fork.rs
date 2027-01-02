@@ -203,10 +203,11 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "script-media-links",
         category: ForkCategory::Script,
         title: "Script B-roll media links and shooting plan",
-        description: "Link project media to script lines by selection or drag and drop, review the cumulative shooting plan with thumbnails, shot checkboxes and missing-media status, copy or export the plan text, insert the linked B-roll on a dedicated track in one undo step, and sync inserted B-roll timing, new lines and deleted lines back to the script pacing.",
+        description: "Link project media to script lines by selection or drag and drop, suggest matches for unlinked B-roll lines from text, role and linked media, review the cumulative shooting plan with thumbnails, shot checkboxes and missing-media status, copy or export the plan text, insert the linked B-roll on a dedicated track in one undo step, and sync inserted B-roll timing, new lines and deleted lines back to the script pacing.",
         commands: &[
             "script.linkMedia",
             "script.unlinkMedia",
+            "script.suggestMedia",
             "script.shootingPlan",
             "script.setShot",
             "script.shootingPlanText",

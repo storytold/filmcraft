@@ -169,6 +169,19 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   (`script.linkMedia`) and clears it with **Unlink media** (`script.unlinkMedia`); dragging a
   Project clip onto a row links that row (`script.linkMediaPreview`). Lined mode drops still add
   takes. The toolbar shows the selected line's state (`script.mediaStatus`).
+- **Media suggestions:** `script.suggestMedia {item, line?, limit?}` suggests Project media for
+  unlinked B-roll lines (`role` equal to `B-roll`), or for one explicit `line`, without changing
+  the script. It tokenizes the line text and matches it against media item names (extension
+  stripped) and metadata values; already linked and offline media are excluded. Candidates that
+  also share tokens with the script's already-linked media and whose search text matches the line
+  role get a smaller ranking boost; each candidate is returned as `{item, name, score, reasons}`
+  sorted by score, name and id and limited per line (`limit` 1–20, default 5). The response is
+  `{item, lineCount, count, suggestions: [{line, role, text, candidates}]}`. The toolbar's
+  **Suggest media** button (`script.suggestMedia.open`) opens a popover with the summary
+  (`script.suggestMedia.summary`), each line (`script.suggestMedia.line.<line id>`), its candidates
+  with reasons (`script.suggestMedia.candidate.<line id>.<item id>`) and an explicit **Link this
+  media** button (`script.suggestMedia.link.<line id>.<item id>`) per candidate; nothing is linked
+  until a suggestion is chosen. Keyboard and automation reach the button, candidates and links.
 - **Shooting plan:** `script.shootingPlan {item}` returns every non-empty line in order with its
   role, text, cumulative `startSeconds`/`endSeconds`/`seconds`, `isBroll`, linked-media fields,
   `status` (`linked`, `missing`, `unlinked`) and `shot`, plus `totalSeconds` and `counts` (`lines`,
@@ -251,4 +264,6 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   writer, PDF or image export), and thumbnails are visual only. The teleprompter has no
   microphone/speech tracking or automatic pause detection (pauses are marked manually); it has no
   mirror mode, and the speech timer only excludes marked pauses while the prompter is playing.
-  Pacing gaps come from manual line stepping, role jumps or running past the target runtime.
+  Media suggestions use local token/metadata matching only (no semantic or audio analysis) and
+  never link automatically. Pacing gaps come from manual line stepping, role jumps or running past
+  the target runtime.
