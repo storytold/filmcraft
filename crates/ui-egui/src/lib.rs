@@ -288,6 +288,8 @@ pub struct FilmcraftApp {
     pub(crate) save_prompt: Option<panels::save_prompts::SavePrompt>,
     /// The open Delete Redoable prompt.
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
+    /// The question before an export replaces a file, and what the user has agreed to.
+    pub(crate) export_ask: panels::export_mode::ask::ExportAsk,
     /// The open hosted forms.
     pub(crate) forms: panels::command_forms::OpenForms,
     /// The mask pen in progress.

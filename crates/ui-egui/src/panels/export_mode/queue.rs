@@ -76,10 +76,17 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             RenderQueueEvent::ClearFinished => Some(("export.queue.clear", json!({}))),
             _ => None,
         };
-        if let Some((command, params)) = action
-            && let Err(e) = app.session.execute(command, params)
-        {
-            app.ui.status = e.to_string();
+        match action {
+            Some((command @ ("export.queue.start" | "export.queue.retry"), params)) => super::ask::start_queue(app, ui.ctx(), command, params),
+            Some((command, params)) => run(app, command, params),
+            None => {}
         }
+    }
+}
+
+/// Runs a command of the queue and says why it could not.
+pub(super) fn run(app: &mut FilmcraftApp, command: &str, params: Value) {
+    if let Err(e) = app.session.execute(command, params) {
+        app.ui.status = e.to_string();
     }
 }
