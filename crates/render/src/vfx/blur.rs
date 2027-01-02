@@ -219,7 +219,29 @@ pub fn focus(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 }
 
 /// Reduce Interlace Flicker: a vertical-only softening across fields.
+///
+/// An instance saved before #6379 blurs with three boxes of sigma = Softness; a new one
+/// (`REFERENCE_SHARPEN`) first moves the picture up by `Softness^0.683` rows, then blurs it with a
+/// true vertical Gaussian of sigma 0.415 × Softness, in linear light as before. The shift is a
+/// fitted model, `shift = Softness^0.683` rows, fitted to the reference; it is 0 at Softness 0.
 pub fn interlace_flicker(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let s = fv(e, "softness", cx) * cx.px_scale.max(0.25);
-    gaussian(img, 0.0, s, true);
+    let softness = fv(e, "softness", cx);
+    // The blur has a quarter-resolution floor. The shift always follows the picture scale.
+    let s = softness * cx.px_scale.max(0.25);
+    if bv(e, filmcraft_project::effect::REFERENCE_SHARPEN) {
+        if softness.is_finite() && softness > 0.0 {
+            let shift = softness.min(1e4).powf(0.683) * cx.px_scale;
+            let src = img.clone();
+            let w = img.w;
+            img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                for x in 0..w {
+                    row[x * 4..x * 4 + 4].copy_from_slice(&src.sample_bilinear_clamped(x as f32 + 0.5, y as f32 + 0.5 + shift));
+                }
+            });
+        }
+        let soft = crate::effects::Soft::new(img.w, img.h, 0.0, s * 0.415);
+        crate::effects::soft_blur(img, &soft);
+    } else {
+        gaussian(img, 0.0, s, true);
+    }
 }

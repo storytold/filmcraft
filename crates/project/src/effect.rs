@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if has_reference_sharpen(self.id) {
+            params.insert(REFERENCE_SHARPEN.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
             params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
@@ -153,6 +156,21 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "lens_distortion" => &["curvature"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after Sharpen, Unsharp Mask and Reduce
+/// Interlace Flicker were tuned to the reference's strength and blur shape (#6379). It works like
+/// [`REFERENCE_SIGN`]: [`EffectDef::instance`] writes it on every new instance of the effects
+/// [`has_reference_sharpen`] names, interchange import flags the instances it reads, and an
+/// instance saved without it keeps the filter it was made with, so opening a saved project never
+/// changes its picture. Not a declared parameter: Effect Controls and `effects.list` don't show
+/// it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_SHARPEN: &str = "reference_sharpen";
+
+/// Whether [`REFERENCE_SHARPEN`] applies to `effect`: Sharpen, Unsharp Mask and Reduce Interlace
+/// Flicker.
+pub fn has_reference_sharpen(effect: &str) -> bool {
+    matches!(effect, "sharpen" | "unsharp_mask" | "reduce_interlace_flicker")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1226,10 +1244,15 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ, REFERENCE_SHARPEN]
+                    .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
+        }
+        // #6379: a new Sharpen, Unsharp Mask or Reduce Interlace Flicker carries the hidden flag, nothing else does
+        for e in effect_defs() {
+            assert_eq!(e.instance().params.contains_key(REFERENCE_SHARPEN), has_reference_sharpen(e.id), "{}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

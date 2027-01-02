@@ -51,6 +51,16 @@ fn string(value: &Value) -> String {
     value.as_str().map(str::to_owned).unwrap_or_else(|| if value.is_null() { String::new() } else { value.to_string() })
 }
 
+/// Keep the XML writer's compatibility notes available after the save panel closes.
+pub(crate) fn xml_export_report(app: &mut FilmcraftApp, ctx: &egui::Context, entries: &[Value]) {
+    let rows: Vec<_> =
+        entries.iter().filter_map(Value::as_str).enumerate().map(|(i, line)| Param::content_line(format!("entry.{i}"), line.to_owned()).full_width()).collect();
+    if !rows.is_empty() {
+        announce(ctx, app.ui.status.clone(), Politeness::Polite);
+        show_report(app, ctx, tl!("XML export report"), "xmlExportReport", tl!("Close"), rows);
+    }
+}
+
 /// Report every skipped source and unused file in the same scrollable form as Properties.
 pub(crate) fn proxy_results(app: &mut FilmcraftApp, ctx: &egui::Context, total: usize, result: Result<Value, String>) {
     let mut rows = Vec::new();
