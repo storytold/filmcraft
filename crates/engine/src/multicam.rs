@@ -590,7 +590,14 @@ fn merge_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let settings = settings_for(s, clips[0].item);
     let rate = settings.frame_rate;
     let anchors = sync::anchors(s, &clips, 0, &method, offset_p(p, rate))?;
-    let starts = sync::placements(&clips, &anchors, rate, false);
+    let mut starts = sync::placements(&clips, &anchors, rate, false);
+    if !videos.is_empty() {
+        // The picture starts on a frame. Between two, `placed_item` takes the part of a frame off
+        // its In, and each picture shows up to a frame late. The sound moves with it, so what the
+        // sync found is kept to the sample.
+        let to_frame = rate.tick_of(rate.frame_at(starts[0] + rate.frame_duration() - Tick(1))) - starts[0];
+        starts.iter_mut().for_each(|t| *t += to_frame);
+    }
     let remove_video_audio = bool_p(p, "removeVideoAudio").unwrap_or(false);
     let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| format!("{} - Merged", clips[0].name));
     let video = videos.first().map(|_| clips[0].item);

@@ -269,6 +269,32 @@ fn merge_clips_by_audio() {
     assert!(on_items(&mut s, "clip.mergeClips", &items[..1], json!({})).is_err(), "needs audio clips");
 }
 
+/// A recorder rarely starts on a frame of the camera. The merged clip plays the camera from its
+/// first frame all the same, on a whole frame: from a part of one, each picture would show late.
+/// The sound keeps its exact distance to the picture.
+#[test]
+fn the_picture_of_a_merged_clip_plays_from_a_whole_frame() {
+    let mut s = Session::default();
+    let file = |s: &mut Session, video: bool| {
+        let r = s.execute("file.newOfflineFile", json!({"video": video, "audio": !video, "seconds": 5.0})).unwrap();
+        ItemId(r["item"].as_u64().unwrap())
+    };
+    let (camera, recorder) = (file(&mut s, true), file(&mut s, false));
+    let rate = s.project.item(camera).unwrap().as_media().unwrap().frame_rate();
+    for part in [0, 1, 2, 3] {
+        // the recorder ran for two frames and `part` quarters of one before the camera
+        let before = rate.tick_of(2) + Tick(rate.frame_duration().0 * part / 4);
+        let mut p = (*s.project).clone();
+        p.item_mut(recorder).unwrap().as_media_mut().unwrap().mark_in = Some(before);
+        s.project = std::sync::Arc::new(p);
+        let r = on_items(&mut s, "clip.mergeClips", &[camera, recorder], json!({"method": "in"})).unwrap();
+        let q = s.project.sequence(ItemId(r["item"].as_u64().unwrap())).unwrap();
+        let (v, a) = (find_clip(q, camera, true), find_clip(q, recorder, false));
+        assert_eq!((v.start, v.source_in), (rate.tick_of(2 + (part > 0) as i64), Tick::ZERO), "{part} quarters: the picture");
+        assert_eq!((v.start - v.source_in) - (a.start - a.source_in), before, "{part} quarters: the distance");
+    }
+}
+
 #[test]
 fn timeline_synchronize_by_audio_and_timecode() {
     let Some((a, b, rec)) = fixtures() else { return };
