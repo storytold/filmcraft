@@ -445,27 +445,22 @@ impl<'a> Plan<'a> {
         let n = self.strips.len();
         let soloed: Vec<usize> = (0..n).filter(|&i| self.strips[i].kind != Kind::Master && self.strips[i].track.solo).collect();
         if !soloed.is_empty() {
-            let mut keep: HashSet<usize> = soloed.iter().copied().collect();
-            keep.extend((0..n).filter(|&i| self.strips[i].kind != Kind::Master && self.strips[i].track.mixer.solo_safe));
-            let seeds: Vec<usize> = keep.iter().copied().collect();
-            // downstream and upstream closures
-            for &s in &seeds {
-                let mut stack = vec![s];
+            let mut seeds = soloed;
+            seeds.extend((0..n).filter(|&i| self.strips[i].kind != Kind::Master && self.strips[i].track.mixer.solo_safe));
+            // downstream and upstream closures, each with its own record of the strips it has seen: one goes on through
+            // a strip the other has been to
+            let mut keep: HashSet<usize> = HashSet::new();
+            for ends in [|r: &RouteSpec| (r.src, r.target), |r: &RouteSpec| (r.target, r.src)] {
+                let mut seen: HashSet<usize> = seeds.iter().copied().collect();
+                let mut stack = seeds.clone();
                 while let Some(x) = stack.pop() {
-                    for r in self.routes.iter().filter(|r| r.src == x) {
-                        if keep.insert(r.target) {
-                            stack.push(r.target);
+                    for (_, next) in self.routes.iter().map(ends).filter(|&(from, _)| from == x) {
+                        if seen.insert(next) {
+                            stack.push(next);
                         }
                     }
                 }
-                let mut stack = vec![s];
-                while let Some(x) = stack.pop() {
-                    for r in self.routes.iter().filter(|r| r.target == x) {
-                        if keep.insert(r.src) {
-                            stack.push(r.src);
-                        }
-                    }
-                }
+                keep.extend(seen);
             }
             for (i, s) in self.strips.iter_mut().enumerate() {
                 if s.kind != Kind::Master && !keep.contains(&i) {
