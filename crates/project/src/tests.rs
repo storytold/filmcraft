@@ -57,6 +57,12 @@ fn hostile_frame_rates_are_rejected_before_frame_arithmetic() {
     }
     assert!(validate_frame_size(32768, 16384).is_err());
     assert!(validate_frame_size(65536, 1).is_err());
+    for (width, height) in [(1, 1), (40_000, 1000), (1000, 40_000), (268_435_456, 1)] {
+        assert!(validate_media_size(width, height).is_ok(), "{width}x{height}");
+    }
+    for (width, height) in [(0, 1), (1, 0), (32768, 16384), (u32::MAX, u32::MAX)] {
+        assert!(validate_media_size(width, height).is_err(), "{width}x{height}");
+    }
 }
 
 #[test]

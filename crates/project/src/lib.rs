@@ -76,7 +76,7 @@ pub use label::Label;
 pub use sequence::bounded_time_range;
 pub use sequence::{
     MAX_FRAME_PIXELS, MAX_FRAME_SIDE, MAX_PIXEL_ASPECT, Sequence, SequenceSettings, SplitMarks, checked_par, conformed_size, marked_end, par_ratio, sane_par,
-    validate_frame_size,
+    validate_frame_size, validate_media_size,
 };
 pub use settings::{IngestAction, IngestSettings, ProjectSettings, ScratchDisks};
 pub use source::{resolve_auto_points, resolve_frame_auto_points};
