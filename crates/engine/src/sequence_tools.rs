@@ -1024,6 +1024,14 @@ impl Side {
             }
         }
     }
+    /// Where a split point asked for at `t` stands: a picture one on the nearest frame of `rate` (a picture starts and
+    /// ends on a frame), a sound one at `t` as given.
+    fn land(self, t: Tick, rate: FrameRate) -> Tick {
+        match self {
+            Side::VideoIn | Side::VideoOut => rate.snap_nearest(t),
+            Side::AudioIn | Side::AudioOut => t,
+        }
+    }
     /// The effective point (the split point, or the ordinary In/Out).
     fn get(self, m: &SplitMarks, mark_in: Option<Tick>, mark_out: Option<Tick>) -> Option<Tick> {
         match self {
@@ -1056,7 +1064,7 @@ fn mark_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
         return Ok(serde_json::to_value(split).unwrap_or_default());
     }
     s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let t = side.land(time_p(s, p, "").unwrap_or(s.playhead()), s.sequence_rate());
     let split = s.edit_sequence(&label, |q, _, _| {
         side.set(&mut q.split, t);
         Ok(q.split)
