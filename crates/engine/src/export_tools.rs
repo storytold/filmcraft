@@ -878,6 +878,9 @@ pub struct ExportQueue {
     pub items: Vec<QueueItem>,
     /// Started: ready items are encoded one after another.
     pub running: bool,
+    /// The items this run has come to, with their jobs or why they could not start, for the message at
+    /// its end. The list itself keeps earlier runs' items, and loses those the person clears.
+    run: Vec<(u64, std::result::Result<u64, String>)>,
     next_id: u64,
     /// Quick Export's preset (the last one used).
     pub quick_preset: Option<String>,
@@ -886,6 +889,14 @@ pub struct ExportQueue {
 impl ExportQueue {
     pub fn is_active(&self) -> bool {
         self.items.iter().any(|i| i.status == QueueStatus::Encoding) || (self.running && self.items.iter().any(|i| i.status == QueueStatus::Ready))
+    }
+
+    /// Before an item becomes ready: a run that was stopped or cancelled with nothing left to go on
+    /// with is over, so what it did is not part of the next one.
+    fn end_stopped_run(&mut self) {
+        if !self.running && !self.items.iter().any(|i| matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding)) {
+            self.run.clear();
+        }
     }
 }
 
@@ -993,16 +1004,67 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         }
         let Some(i) = s.export_queue.items.iter().position(|i| i.status == QueueStatus::Ready) else {
             s.export_queue.running = false;
-            if finished_any || !wait {
-                let failed = s.export_queue.items.iter().filter(|i| i.status == QueueStatus::Failed).count();
-                let message = if failed > 0 { format!("Export queue finished ({failed} failed)") } else { "Export queue finished".into() };
-                s.events.push(Event::Toast { message, error: failed > 0 });
+            let run = std::mem::take(&mut s.export_queue.run);
+            // `finished_any` is this pass's: a waited run whose last item could not start says so too
+            if !run.is_empty() || finished_any || !wait {
+                let jobs: Vec<u64> = run.iter().filter_map(|(_, job)| job.as_ref().ok().copied()).collect();
+                let (mut done, mut failed, mut unstarted, mut reasons) = (Vec::new(), 0usize, false, Vec::new());
+                for (_, job) in run {
+                    let id = match job {
+                        Ok(id) => id,
+                        Err(why) => {
+                            failed += 1;
+                            unstarted = true;
+                            reasons.push(why);
+                            continue;
+                        }
+                    };
+                    let Some(j) = s.jobs.iter().find(|j| j.id == id) else { continue };
+                    match &*j.result.lock().unwrap_or_else(|e| e.into_inner()) {
+                        // a cancelled or failed one left no file that could lack its media
+                        Some(Ok(_)) => done.push(id),
+                        Some(Err(e)) if e != "cancelled" => {
+                            failed += 1;
+                            // the others had a message of their own
+                            if s.log.jobs.get(&id) != Some(&true) {
+                                reasons.push(format!("{} failed: {e}", j.label));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let mut message = if failed > 0 { format!("Export queue finished ({failed} failed)") } else { "Export queue finished".into() };
+                let media = crate::panels::unavailable_media(s, done);
+                if let Some(media) = &media {
+                    message += &format!(", without some media: {media}");
+                }
+                let mut error = failed > 0 || media.is_some();
+                if media.is_some() || unstarted {
+                    // The window shows the last message that comes. An export's own may be long gone, and
+                    // one that could not start has none, so this one comes last and says why.
+                    for why in reasons.iter().take(3) {
+                        message += &format!("; {why}");
+                    }
+                    if reasons.len() > 3 {
+                        message += &format!("; and {} more failed", reasons.len() - 3);
+                    }
+                    // it also takes the place of what other exports that ended just now had to say; one
+                    // whose thread could not start is not in `jobs`, but its reason is given above
+                    for (_, why) in crate::panels::log_jobs(s).into_iter().filter(|(id, why)| !jobs.contains(id) && !reasons.contains(why)) {
+                        message += &format!("; {why}");
+                        error = true;
+                    }
+                }
+                s.events.push(Event::Toast { message, error });
             }
             return;
         };
         let it = s.export_queue.items[i].clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
-        match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
+        let started = spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label.clone(), crate::JobKind::Queue, wait);
+        let job = started.as_ref().map(|(job, _)| *job).map_err(|e| format!("{label} failed: {e}"));
+        s.export_queue.run.push((it.id, job));
+        match started {
             Ok((job, _)) => {
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Encoding;
@@ -1231,6 +1293,7 @@ struct PendingExport {
 }
 
 fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&ExportPreset>, items: Vec<PendingExport>) -> Vec<u64> {
+    s.export_queue.end_stopped_run();
     let mut ids = Vec::new();
     for PendingExport { sequence, settings, source_item } in items {
         s.export_queue.next_id += 1;
@@ -1305,6 +1368,8 @@ fn queue_cancel(s: &mut Session, p: &Value) -> Result<Value> {
         target = Some(i);
     } else {
         s.export_queue.running = false;
+        // the run is over, also while its encode still stops: what it did is not part of the next one
+        s.export_queue.run.clear();
         for i in 0..s.export_queue.items.len() {
             cancel_item(s, i);
         }
@@ -1346,14 +1411,18 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
         }
         renamed
     };
+    s.export_queue.end_stopped_run();
     let Some(it) = s.export_queue.items.get_mut(i) else { return Err(bad(cmd, "no such item")) };
     if let Some(path) = renamed {
         it.settings.path = path;
     }
+    let id = it.id;
     it.status = QueueStatus::Ready;
     it.error = None;
     it.reached = None;
     it.job = None;
+    // how it ends now is what counts
+    s.export_queue.run.retain(|(item, _)| *item != id);
     if bool_p(p, "start").unwrap_or(false) {
         s.export_queue.running = true;
         pump_queue(s, bool_p(p, "wait").unwrap_or(false));

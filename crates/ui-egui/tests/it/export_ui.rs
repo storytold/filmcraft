@@ -715,6 +715,30 @@ fn export_button_locks_and_cancels_during_active_export() {
     assert_eq!(d.app().session.jobs.len(), jobs_before, "cancelling the active export does not dispatch another job");
 }
 
+/// A message that says what the last one said, as a retry that fails the same way, is shown for its
+/// full eight seconds again.
+#[test]
+fn a_repeated_message_is_shown_for_its_full_time() {
+    let mut d = Driver::new("repeated-message");
+    let message = "Export a.wav failed: disk full";
+    let say = |d: &mut Driver| d.app().session.events.push(filmcraft_engine::Event::Toast { message: message.into(), error: true });
+    let step = |d: &mut Driver, seconds: f64| {
+        let time = |d: &Driver| d.harness.ctx.input(|i| i.time);
+        let end = time(d) + seconds;
+        while time(d) < end {
+            d.frames(1);
+        }
+    };
+    say(&mut d);
+    step(&mut d, 6.0);
+    assert_eq!(d.app().ui.status, message);
+    say(&mut d);
+    step(&mut d, 6.0);
+    assert_eq!(d.app().ui.status, message, "twelve seconds after the first, six after the second");
+    step(&mut d, 4.0);
+    assert_eq!(d.app().ui.status, "");
+}
+
 /// #4040: while the queue encodes, the settings, the range and Send to Queue stay usable, so more
 /// ranges can be queued; Export waits for the queue. An Export still locks them all (#2670).
 #[test]
