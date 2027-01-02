@@ -463,12 +463,17 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         let grow = (sh.size + sh.blur) * s + 2.0;
         bb = union(bb, [bb[0] + shadow_dev.0 - grow, bb[1] + shadow_dev.1 - grow, bb[2] + shadow_dev.0 + grow, bb[3] + shadow_dev.1 + grow]);
     }
-    // A shadow can reach the canvas from farther away than its width. Keep the
-    // offset in the source bounds, and limit the actual allocation below.
-    let margin = ap.shadow.as_ref().map_or(2.0, |sh| (sh.blur + sh.size) * s + shadow_dev.0.abs().max(shadow_dev.1.abs()) + 2.0);
-    if !margin.is_finite() || margin > (i32::MAX / 2) as f32 {
+    // The raster reaches beyond the canvas by what the blur reads (blur and size), at most one
+    // canvas length: a wider blur or size gives nearly the same picture on the canvas, and
+    // the allocation stays in proportion to the canvas. The shadow's offset is not part of the
+    // margin: the shadow is cast from a source window shifted back by the offset, so a layer
+    // far off the canvas still casts its shadow onto it.
+    let reach = ap.shadow.as_ref().map_or(2.0, |sh| (sh.blur + sh.size) * s + 2.0);
+    let far = (1i32 << 28) as f32;
+    if !reach.is_finite() || !(shadow_dev.0.abs() <= far && shadow_dev.1.abs() <= far) {
         return None;
     }
+    let margin = reach.min(cw.max(ch).max(1) as f32).max(2.0);
     let x0 = bb[0].floor().max(-margin) as i32;
     let y0 = bb[1].floor().max(-margin) as i32;
     let x1 = bb[2].ceil().min(cw as f32 + margin) as i32;
@@ -480,35 +485,58 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
     if w.checked_mul(h)? > 64 << 20 {
         return None;
     }
-    let mut cover = Mask::new(w, h);
-    if let Some(l) = &text {
-        render::draw(l, m, &mut cover, (x0, y0));
-    }
-    if let Some(p) = &shape {
-        fill_into(p, &mut cover, -x0 as f32, -y0 as f32);
-    }
+    // The layer's fill coverage over the `w`×`h` window whose pixel (0, 0) is device pixel `origin`.
+    let cover_at = |origin: (i32, i32)| {
+        let mut cover = Mask::new(w, h);
+        if let Some(l) = &text {
+            render::draw(l, m, &mut cover, origin);
+        }
+        if let Some(p) = &shape {
+            fill_into(p, &mut cover, -origin.0 as f32, -origin.1 as f32);
+        }
+        cover
+    };
+    let bg_at = |origin: (i32, i32)| {
+        ap.background.map(|(c, pad, r)| {
+            let p = filmcraft_text::Path::round_rect(lb[0] - pad, lb[1] - pad, lb[2] + pad, lb[3] + pad, r).transformed(m);
+            let mut bm = Mask::new(w, h);
+            fill_into(&p, &mut bm, -origin.0 as f32, -origin.1 as f32);
+            (bm, c)
+        })
+    };
+    let cover = cover_at((x0, y0));
     let stroke_cover = StrokeCoverage { cover: &cover, text: text.as_deref(), transform: m, origin: (x0, y0), scale: s, filled: ap.fill.is_some() };
     let strokes: Vec<_> = ap.strokes.iter().map(|stroke| stroke_cover.prepare(stroke)).collect();
     let outer = |k: u32| k != 1 && k != 2;
-    let bg = ap.background.map(|(c, pad, r)| {
-        let p = filmcraft_text::Path::round_rect(lb[0] - pad, lb[1] - pad, lb[2] + pad, lb[3] + pad, r).transformed(m);
-        let mut bm = Mask::new(w, h);
-        fill_into(&p, &mut bm, -x0 as f32, -y0 as f32);
-        (bm, c)
-    });
+    let bg = bg_at((x0, y0));
     let mut px = vec![0.0f32; w * h * 4];
     if let Some(sh) = &ap.shadow {
-        let mut u = if ap.fill.is_some() { cover.clone() } else { Mask::new(w, h) };
-        for stroke in &strokes {
-            stroke_cover.visit(stroke, |_| true, |sm, _| u.max_with(sm));
-        }
-        if let Some((bm, _)) = &bg {
-            u.max_with(bm);
-        }
+        // What the shadow is cast from, as a mask over the raster window: its source
+        // (fill, strokes and background) drawn from the window shifted back by the offset.
+        let shadow_source = |source: &StrokeCoverage, plans: &[StrokePlan], bg: Option<&Mask>| {
+            let mut u = if ap.fill.is_some() { source.cover.clone() } else { Mask::new(w, h) };
+            for plan in plans {
+                source.visit(plan, |_| true, |sm, _| u.max_with(sm));
+            }
+            if let Some(bm) = bg {
+                u.max_with(bm);
+            }
+            u
+        };
+        let (dx, dy) = (shadow_dev.0.round() as i32, shadow_dev.1.round() as i32);
+        let so = (x0.saturating_sub(dx), y0.saturating_sub(dy));
+        let mut u = if so == (x0, y0) {
+            shadow_source(&stroke_cover, &strokes, bg.as_ref().map(|b| &b.0))
+        } else {
+            let shifted = cover_at(so);
+            let source = StrokeCoverage { cover: &shifted, text: text.as_deref(), transform: m, origin: so, scale: s, filled: ap.fill.is_some() };
+            let plans: Vec<_> = ap.strokes.iter().map(|stroke| source.prepare(stroke)).collect();
+            let shifted_bg = bg_at(so);
+            shadow_source(&source, &plans, shifted_bg.as_ref().map(|b| &b.0))
+        };
         if sh.size > 0.0 {
             u = mask::stroke(&u, sh.size * s, StrokeKind::Outer);
         }
-        let u = mask::offset(&u, shadow_dev.0.round() as i32, shadow_dev.1.round() as i32);
         let u = mask::blur(&u, sh.blur * s / 3.0);
         over_mask(&mut px, &u, premul_linear(sh.color));
     }
