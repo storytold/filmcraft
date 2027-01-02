@@ -629,6 +629,35 @@ fn make_offline_acts_on_the_clips_the_dialog_opened_for() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Make Offline ▸ delete says which file it kept, and which clip still needs it.
+#[test]
+fn make_offline_says_which_file_it_kept_and_why() {
+    let root = tmp_dir("make-offline-kept");
+    let files = [root.join("A.mov"), root.join("B.mov")];
+    for file in &files {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    s.edit("Second clip of A", |p, _| {
+        let m = p.item_mut(filmcraft_engine::project::ItemId(items[1])).and_then(|i| i.as_media_mut()).unwrap();
+        m.media = filmcraft_engine::project::MediaRef::File { path: files[0].to_string_lossy().into_owned() };
+        Ok(())
+    })
+    .unwrap();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": [items[0]]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.makeOffline"}));
+    d.frames(3);
+    d.click("makeOffline.deleteFiles.delete");
+    d.click("makeOffline.ok");
+    let status = d.app().ui.status.clone();
+    assert!(files[0].exists());
+    assert!(status.contains("A.mov") && status.contains("B.mov"), "the file and the clip that needs it: {status:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// #111: Link Media ▸ Locate… relinks the selected clip instead of importing it.
 #[test]
 fn locate_relinks_instead_of_importing() {

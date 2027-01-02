@@ -744,6 +744,151 @@ fn make_offline_delete_only_removes_the_media_the_item_was_linked_to() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Make Offline ▸ delete keeps a file that another project item points to: as its media under any spelling of the path, or
+/// as its proxy. It goes when all of them are taken offline together.
+#[test]
+fn make_offline_keeps_a_file_another_item_still_uses() {
+    let root = tmp_dir("relink-delete-shared");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let offline = |s: &mut Session, items: &[ItemId]| {
+        let items: Vec<u64> = items.iter().map(|i| i.0).collect();
+        s.execute("media.makeOffline", json!({"items": items, "deleteFiles": true})).unwrap()
+    };
+    let respelled = root.join("sub").join("..").join("a.mov");
+    for path in [&a, &respelled] {
+        let (mut s, items, _) = session_with(&[&a, &b]);
+        set_media_path(&mut s, items[1], &path.to_string_lossy());
+        let name = s.project.item(items[1]).unwrap().name.clone();
+        let r = offline(&mut s, &items[..1]);
+        assert!(a.exists(), "{path:?}: deleted while {name} reads it");
+        assert_eq!(r["deleted"], json!([]));
+        assert_eq!(r["kept"], json!([{"path": a, "usedBy": [name]}]), "{path:?}");
+        assert!(s.project.item(items[0]).unwrap().as_media().unwrap().offline, "the item goes offline all the same");
+    }
+
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    s.edit("Attach", |p, _| {
+        let m = p.item_mut(items[1]).and_then(|i| i.as_media_mut()).unwrap();
+        m.proxy = Some(filmcraft_project::MediaRef::File { path: a.to_string_lossy().into_owned() });
+        Ok(())
+    })
+    .unwrap();
+    offline(&mut s, &items[..1]);
+    assert!(a.exists(), "deleted while it is the proxy of another item");
+
+    // two selected items of one file that a third still reads: the file is listed once
+    // copies of one movie, so each item's record matches the file it is pointed at
+    let (c, d) = (root.join("c.mov"), root.join("d.mov"));
+    std::fs::copy(&a, &c).unwrap();
+    std::fs::copy(&a, &d).unwrap();
+    let (mut s, items, _) = session_with(&[&a, &c, &d]);
+    set_media_path(&mut s, items[1], &a.to_string_lossy());
+    set_media_path(&mut s, items[2], &respelled.to_string_lossy());
+    let r = offline(&mut s, &items[..2]);
+    assert_eq!(r["kept"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(a.exists());
+
+    // two items of one file: gone when both go offline
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    set_media_path(&mut s, items[1], &a.to_string_lossy());
+    let r = offline(&mut s, &items);
+    assert_eq!((r["deleted"].as_array().map(Vec::len), r["kept"].clone()), (Some(1), json!([])), "{r}");
+    assert!(!a.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The items are told apart by their key in the project: a damaged document can write another item's id inside one.
+#[test]
+fn make_offline_keeps_the_file_of_an_item_that_carries_a_selected_id() {
+    let root = tmp_dir("relink-delete-same-id");
+    std::fs::create_dir_all(&root).unwrap();
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    set_media_path(&mut s, items[1], &a.to_string_lossy());
+    std::sync::Arc::make_mut(&mut s.project).item_mut(items[1]).unwrap().id = items[0];
+    let r = s.execute("media.makeOffline", json!({"items": [items[0].0], "deleteFiles": true})).unwrap();
+    assert!(a.exists(), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Three numbered stills in `root`; returns the path of picture `n`.
+fn numbered_stills(root: &std::path::Path) -> impl Fn(u32) -> std::path::PathBuf {
+    std::fs::create_dir_all(root).unwrap();
+    let root = root.to_path_buf();
+    let frame = move |n: u32| root.join(format!("shot_{n:04}.png"));
+    for n in 1..=3 {
+        image::RgbaImage::from_pixel(32, 18, image::Rgba([n as u8 * 40, 9, 7, 255])).save(frame(n)).unwrap();
+    }
+    frame
+}
+
+/// A still that is also a picture of an image sequence item stays on disk, also once the sequence's first picture is
+/// gone. A picture numbered before the sequence starts is not one of its pictures.
+#[test]
+fn make_offline_keeps_a_still_that_is_a_frame_of_an_image_sequence() {
+    let root = tmp_dir("relink-delete-frame");
+    let frame = numbered_stills(&root);
+    let mut s = Session::default();
+    let sequence = s.execute("file.importImageSequence", json!({"path": frame(1)})).unwrap()["items"][0].clone();
+    let still = s.execute("file.import", json!({"paths": [frame(2)]})).unwrap()["items"][0].clone();
+    let offline = |s: &mut Session, item: &serde_json::Value| s.execute("media.makeOffline", json!({"items": [item], "deleteFiles": true})).unwrap();
+    let r = offline(&mut s, &still);
+    assert!(frame(2).exists(), "{r}");
+    assert_eq!(r["kept"].as_array().map(Vec::len), Some(1), "{r}");
+
+    offline(&mut s, &sequence);
+    assert!(!frame(1).exists(), "the sequence's own file goes, as before");
+    let r = offline(&mut s, &still);
+    assert!(frame(2).exists(), "the sequence was not selected: {r}");
+
+    let frame = numbered_stills(&root);
+    let mut s = Session::default();
+    s.execute("file.importImageSequence", json!({"path": frame(2)})).unwrap();
+    let still = s.execute("file.import", json!({"paths": [frame(1)]})).unwrap()["items"][0].clone();
+    let r = offline(&mut s, &still);
+    assert!(!frame(1).exists(), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The other pictures of a sequence are those beside its first one, also when that one is a link to elsewhere.
+#[cfg(unix)]
+#[test]
+fn make_offline_keeps_a_frame_beside_a_first_picture_that_is_a_link() {
+    let root = tmp_dir("relink-delete-linked-first");
+    let frame = numbered_stills(&root);
+    let stored = root.join("store").join("plate.png");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    std::fs::rename(frame(1), &stored).unwrap();
+    std::os::unix::fs::symlink(&stored, frame(1)).unwrap();
+    let mut s = Session::default();
+    s.execute("file.importImageSequence", json!({"path": frame(1)})).unwrap();
+    let still = s.execute("file.import", json!({"paths": [frame(2)]})).unwrap()["items"][0].clone();
+    let r = s.execute("media.makeOffline", json!({"items": [still], "deleteFiles": true})).unwrap();
+    assert!(frame(2).exists(), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A sequence imported by a bare file name, as a script in that folder writes it, has its pictures in the working folder.
+#[test]
+fn a_sequence_with_a_bare_first_name_uses_the_pictures_of_the_working_folder() {
+    let root = tmp_dir("relink-bare-first");
+    let frame = numbered_stills(&root);
+    let mut s = Session::default();
+    let item = s.execute("file.importImageSequence", json!({"path": frame(1)})).unwrap()["items"][0].as_u64().unwrap();
+    let name = s.project.item(ItemId(item)).unwrap().name.clone();
+    let media = &mut std::sync::Arc::make_mut(&mut s.project).item_mut(ItemId(item)).unwrap().as_media_mut().unwrap().media;
+    let bare = |n: u32| frame(n).file_name().unwrap().to_str().unwrap().to_owned();
+    *media = filmcraft_project::MediaRef::File { path: bare(1) };
+    let second = std::env::current_dir().unwrap().canonicalize().unwrap().join(bare(2));
+    assert_eq!(crate::relink::OtherUsers::read(&s, &[]).names(&s, &second), [name]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Make Offline lets go of the source the pool holds for each of its items at the moment the flag
 /// moves, before any view asks for a slate: the command may go on to delete the file itself (an
 /// open handle would stop that on Windows), and the file may change unseen while its media is

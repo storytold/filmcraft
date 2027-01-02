@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::MediaInfo;
+use filmcraft_media::sequence::Numbered;
 use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, ParamValue, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
@@ -767,7 +768,8 @@ fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
     recorded.is_some_and(|want| identity_of(&*s.services, path).is_ok_and(|have| have == want))
 }
 
-/// `media.makeOffline {items?, deleteFiles?}`.
+/// `media.makeOffline {items?, deleteFiles?}`. Answers with the files `deleted` and those `kept` because other project
+/// items use them ([`OtherUsers`]).
 pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
     let items = target_items_p(p, "media.makeOffline")?.unwrap_or_else(|| s.state.project_selection.clone());
     let files: Vec<(ItemId, String)> = items
@@ -783,22 +785,87 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
     let delete = bool_p(p, "deleteFiles").unwrap_or(false);
     let ids: Vec<ItemId> = files.iter().map(|(i, _)| *i).collect();
     mark_offline(s, "Make Offline", &ids)?;
-    let mut deleted = Vec::new();
+    let (mut deleted, mut kept) = (Vec::new(), Vec::new());
+    // a kept file is listed once, however many of the items read it
+    let mut listed = BTreeSet::new();
     if delete {
+        // read once: the dialog runs this command on the interface thread
+        let others = OtherUsers::read(s, &ids);
         for (id, path) in &files {
             // Stored paths in an opened document are not authority to delete arbitrary files.
             // Delete only the resolved path that the media pool permits opening, and only when
             // it is a regular media file that is still the one the item was linked to.
-            if let Ok(path) = s.media.follow(path)
-                && deletable_media(s, *id, &path)
-                && std::fs::remove_file(&path).is_ok()
-            {
-                deleted.push(path.clone());
+            let Ok(path) = s.media.follow(path) else { continue };
+            if !deletable_media(s, *id, &path) {
+                continue;
+            }
+            let file = real_path(Path::new(&path));
+            let used_by = others.names(s, &file);
+            if !used_by.is_empty() {
+                if listed.insert(file) {
+                    kept.push(json!({"path": path, "usedBy": used_by}));
+                }
+            } else if std::fs::remove_file(&path).is_ok() {
+                deleted.push(path);
             }
         }
     }
     refresh(s);
-    Ok(json!({"offline": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "deleted": deleted}))
+    Ok(json!({"offline": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "deleted": deleted, "kept": kept}))
+}
+
+/// `path` with links and `..` resolved; as written when that fails. The empty path, the folder of a bare file name, is
+/// the working folder.
+fn real_path(path: &Path) -> PathBuf {
+    let path = if path.as_os_str().is_empty() { Path::new(".") } else { path };
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// What the project items that stay as they are read: their media and proxy files, and the pictures of their image
+/// sequences. Clips in sequences and subclips read their file through such an item, so those of the items made offline
+/// go offline with them.
+#[derive(Default)]
+pub(crate) struct OtherUsers {
+    /// A media or proxy file (real path) and the items that point to it.
+    files: BTreeMap<PathBuf, BTreeSet<ItemId>>,
+    /// The folder (real path) of image sequences, with the first picture and item of each.
+    sequences: BTreeMap<PathBuf, Vec<(Numbered, ItemId)>>,
+}
+
+impl OtherUsers {
+    /// Read every project item besides `selected`, online or offline.
+    pub(crate) fn read(s: &Session, selected: &[ItemId]) -> Self {
+        let selected: BTreeSet<ItemId> = selected.iter().copied().collect();
+        let mut users = OtherUsers::default();
+        // by the key in the item map: a damaged document can write another item's id inside an item
+        for (id, item) in s.project.items.iter().filter(|(id, _)| !selected.contains(id)) {
+            let Some(m) = item.as_media() else { continue };
+            for (media, original) in [(Some(&m.media), true), (m.proxy.as_ref(), false)] {
+                let Some(MediaRef::File { path }) = media else { continue };
+                let Ok(path) = s.media.follow(path) else { continue };
+                users.files.entry(real_path(Path::new(&path))).or_default().insert(*id);
+                // the folder of the path as written: the first picture may be a link that leads elsewhere
+                if original
+                    && m.info.kind == filmcraft_media::MediaKind::ImageSequence
+                    && let Some(first) = Numbered::parse(&path)
+                {
+                    users.sequences.entry(real_path(Path::new(&first.dir))).or_default().push((first, *id));
+                }
+            }
+        }
+        users
+    }
+
+    /// The names of the items that read `file` (a real path). A sequence's pictures are known by folder and name, so
+    /// they count while its first picture is gone, and no folder is listed.
+    pub(crate) fn names(&self, s: &Session, file: &Path) -> Vec<String> {
+        let mut ids = self.files.get(file).cloned().unwrap_or_default();
+        if let (Some(folder), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) {
+            let sequences = self.sequences.get(folder).into_iter().flatten();
+            ids.extend(sequences.filter(|(first, _)| first.number_of(name).is_some_and(|n| n >= first.number)).map(|(_, id)| *id));
+        }
+        ids.iter().filter_map(|id| s.project.items.get(id)).map(|item| item.name.clone()).collect()
+    }
 }
 
 /// Make the media `items` offline on purpose, as one undo step labelled `label`. Like every move
