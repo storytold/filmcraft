@@ -31,7 +31,7 @@ pub(crate) use restoration::{DeHum, DeNoise};
 pub use reverbs::convolution_room_preroll;
 pub(crate) use reverbs::{ConvolutionReverb, SurroundReverb};
 pub use special::LoudnessMeterFx;
-pub(crate) use special::{AmbisonicsPanner, Binauralizer, ChannelMixer, Distortion, GuitarSuite, Mastering, Mute, StereoExpander, VocalEnhancer};
+pub(crate) use special::{AmbisonicsPanner, Binauralizer, Bitcrusher, ChannelMixer, Distortion, GuitarSuite, Mastering, Mute, StereoExpander, VocalEnhancer};
 pub(crate) use time::{Delay, Reverb};
 
 use crate::{AudioEffect, ParamSpec};
@@ -139,6 +139,7 @@ static REGISTRY: &[EffectInfo] = &[
     entry!("click_remover", "Automatic Click Remover", Restoration, ClickRemover),
     entry!("channel_mixer", "Channel Mixer", Channel, ChannelMixer),
     entry!("distortion", "Distortion", Special, Distortion),
+    entry!("bitcrusher", "Bit Reduction", Special, Bitcrusher),
     entry!("guitar_suite", "GuitarSuite", Special, GuitarSuite),
     entry!("mastering", "Mastering", Special, Mastering),
     entry!("vocal_enhancer", "Vocal Enhancer", Special, VocalEnhancer),
@@ -324,6 +325,35 @@ mod tests {
                 assert!((p - q).abs() < 1e-6, "{}: reset didn't clear state", e.id);
             }
         }
+    }
+
+    /// Fewer bits leave fewer distinct levels, a lower rate holds each value longer, and Mix at
+    /// zero passes the input through.
+    #[test]
+    fn bitcrusher_reduces_levels_and_rate() {
+        let x = noise(21, 48000, 0.9);
+        let crush = |params: &[(&str, f32)]| {
+            let mut fx = create_effect("bitcrusher", SR, 2).unwrap();
+            for (p, v) in params {
+                assert!(fx.set_param(p, *v));
+            }
+            fx.reset();
+            let (mut l, mut r) = (x.clone(), x.clone());
+            fx.process(&mut [&mut l, &mut r]);
+            l
+        };
+        let levels = |s: &[f32]| s.iter().map(|v| (v + 0.0).to_bits()).collect::<std::collections::HashSet<_>>().len();
+        let changes = |s: &[f32]| s.windows(2).filter(|w| w[0] != w[1]).count();
+
+        let (fine, coarse) = (crush(&[("bits", 12.0), ("rate", 48000.0)]), crush(&[("bits", 3.0), ("rate", 48000.0)]));
+        assert!(levels(&coarse) < levels(&fine), "fewer bits, fewer levels");
+        assert!(levels(&coarse) <= 9, "3 bits: at most 2^3 + 1 levels");
+
+        let (full, slow) = (crush(&[("bits", 16.0), ("rate", 48000.0)]), crush(&[("bits", 16.0), ("rate", 4000.0)]));
+        assert!(changes(&slow) * 4 < changes(&full), "a lower rate holds samples");
+
+        let dry = crush(&[("bits", 2.0), ("rate", 1000.0), ("mix", 0.0)]);
+        assert!(dry.iter().zip(&x).all(|(a, b)| (a - b).abs() < 1e-6), "Mix 0 is the dry signal");
     }
 }
 
