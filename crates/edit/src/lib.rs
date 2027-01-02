@@ -234,7 +234,7 @@ fn drop_orphans(track: &mut Track) {
 /// only [`drop_orphans`].
 pub fn remove_orphan_transitions(track: &mut Track) {
     drop_orphans(track);
-    let mut spans: Vec<Option<(Tick, Tick, Tick)>> = track.transitions.iter().map(|tr| clips_span(track, tr, same_media, touches)).collect();
+    let mut spans: Vec<Option<(Tick, Tick, Tick)>> = clips_spans(track, same_media, touches);
     spans.reverse();
     track.transitions.retain_mut(|tr| {
         let span = spans.pop().flatten();
@@ -250,11 +250,20 @@ pub fn remove_orphan_transitions(track: &mut Track) {
     });
 }
 
+/// Where each clip of a track is in its `items`, for edits that look up the clips of every transition.
+fn clip_positions(track: &Track) -> HashMap<ClipId, usize> {
+    let mut positions = HashMap::with_capacity(track.items.len());
+    for (n, i) in track.items.iter().enumerate() {
+        positions.entry(i.id).or_insert(n);
+    }
+    positions
+}
+
 /// Where a transition sits: the incoming clip's start, or the outgoing clip's end for a fade to nothing.
-fn transition_anchor(track: &Track, tr: &Transition) -> Option<Tick> {
+fn transition_anchor<'a>(clip: impl Fn(ClipId) -> Option<&'a TrackItem>, tr: &Transition) -> Option<Tick> {
     match (tr.from, tr.to) {
-        (_, Some(to)) => track.item(to).map(|i| i.start),
-        (Some(from), None) => track.item(from).map(|i| i.end()),
+        (_, Some(to)) => clip(to).map(|i| i.start),
+        (Some(from), None) => clip(from).map(|i| i.end()),
         (None, None) => None,
     }
 }
@@ -268,25 +277,29 @@ fn transition_anchor(track: &Track, tr: &Transition) -> Option<Tick> {
 /// next shot up to it).
 fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
     let frame = after.settings.frame_rate.frame_duration();
-    for track in after.all_tracks_mut() {
+    for track in after.all_tracks_mut().filter(|t| !t.transitions.is_empty()) {
         let Some(old) = before.track(track.id) else { continue };
-        let prior_durations: HashMap<ClipId, Tick> = old.items.iter().map(|i| (i.id, i.duration)).collect();
-        let reaches = |a: &TrackItem, b: &TrackItem| touches(a, b) && (same_media(a, b) || prior_durations.get(&a.id).is_none_or(|d| *d <= a.duration));
+        let (old_positions, positions) = (clip_positions(old), clip_positions(track));
+        let prior = |c: ClipId| old_positions.get(&c).map(|n| &old.items[*n]);
+        let now = |c: ClipId| positions.get(&c).map(|n| &track.items[*n]);
+        let reaches = |a: &TrackItem, b: &TrackItem| touches(a, b) && (same_media(a, b) || prior(a.id).is_none_or(|p| p.duration <= a.duration));
+        let spans = clips_spans(track, same_media, reaches);
         let shifts: Vec<_> = track
             .transitions
             .iter()
-            .map(|tr| {
+            .zip(spans)
+            .map(|(tr, span)| {
                 if let Some(clip) = fade_clip(tr)
-                    && let (Some(prior), Some(edge)) = (old.item(clip), fade_edge(track, clip))
+                    && let (Some(prior), Some(edge)) = (prior(clip), now(clip).map(|i| fade_edge(track.kind, i)))
                     && prior.duration != edge.range.duration
                 {
                     return (Tick::ZERO, None, Some(edge));
                 }
-                let d = match (transition_anchor(old, tr), transition_anchor(track, tr)) {
+                let d = match (transition_anchor(prior, tr), transition_anchor(now, tr)) {
                     (Some(a), Some(b)) => b - a,
                     _ => Tick::ZERO,
                 };
-                (d, clips_span(track, tr, same_media, reaches), None)
+                (d, span, None)
             })
             .collect();
         for (tr, (d, within, fade_edge)) in track.transitions.iter_mut().zip(shifts) {
@@ -397,6 +410,38 @@ fn clips_span(
     (lo < hi).then_some((lo, cut, hi))
 }
 
+/// [`clips_span`] for every transition of the track, in one pass over its clips.
+fn clips_spans(
+    track: &Track,
+    before: impl Fn(&TrackItem, &TrackItem) -> bool,
+    after: impl Fn(&TrackItem, &TrackItem) -> bool,
+) -> Vec<Option<(Tick, Tick, Tick)>> {
+    if !track.transitions.iter().any(|tr| tr.from.is_some() && tr.to.is_some()) {
+        return vec![None; track.transitions.len()];
+    }
+    let items = &track.items;
+    // how far each clip reaches back, and how far on
+    let mut starts: Vec<Tick> = items.iter().map(|i| i.start).collect();
+    let mut ends: Vec<Tick> = items.iter().map(|i| i.end()).collect();
+    for n in 1..items.len() {
+        if before(&items[n - 1], &items[n]) {
+            starts[n] = starts[n - 1];
+        }
+    }
+    for n in (1..items.len()).rev() {
+        if after(&items[n - 1], &items[n]) {
+            ends[n - 1] = ends[n];
+        }
+    }
+    let positions = clip_positions(track);
+    let span = |tr: &Transition| {
+        let (left, right) = (*positions.get(&tr.from?)?, *positions.get(&tr.to?)?);
+        let (lo, hi) = (starts[left], ends[right]);
+        (lo < hi).then_some((lo, items[right].start, hi))
+    };
+    track.transitions.iter().map(span).collect()
+}
+
 /// Move a transition that reaches past its two clips (`span`, from [`clips_span`]) back inside
 /// them, shortened when the clips are now shorter than it. Its stored alignment follows where that
 /// leaves it on the cut, as `transitions::set_span` stores it (interchange): Custom Start has no
@@ -426,11 +471,10 @@ struct FadeEdge {
     keep_duration: bool,
 }
 
-fn fade_edge(track: &Track, clip: ClipId) -> Option<FadeEdge> {
-    let item = track.item(clip)?;
+fn fade_edge(kind: TrackKind, item: &TrackItem) -> FadeEdge {
     // Track::multicam_fade_span bounds the rendered audio even when a break
     // leaves only the anchor piece. Keep the requested duration so it can regrow.
-    Some(FadeEdge { range: item.range(), keep_duration: track.kind == TrackKind::Audio && item.multicam.is_some() })
+    FadeEdge { range: item.range(), keep_duration: kind == TrackKind::Audio && item.multicam.is_some() }
 }
 
 fn place_edge_fade(tr: &mut Transition, edge: &FadeEdge) {
@@ -444,7 +488,7 @@ fn place_edge_fade(tr: &mut Transition, edge: &FadeEdge) {
 /// after a regular trim moved them (#374). Ordinary fades fit within the clip. Transitions between
 /// two clips are left alone: a regular trim cannot move their cut.
 fn fades_follow_edges(track: &mut Track, clip: ClipId) {
-    let Some(edge) = fade_edge(track, clip) else { return };
+    let Some(edge) = track.item(clip).map(|i| fade_edge(track.kind, i)) else { return };
     for tr in &mut track.transitions {
         if fade_clip(tr) == Some(clip) {
             place_edge_fade(tr, &edge);
@@ -457,7 +501,7 @@ fn fades_follow_edges(track: &mut Track, clip: ClipId) {
 /// shorter clip can also end the run of media ([`same_media`]) before a cut, or of touching clips
 /// ([`touches`]) after it, that a transition beside it reached across.
 fn transitions_stay_within_clips(track: &mut Track, frame: Tick) {
-    let spans: Vec<Option<(Tick, Tick, Tick)>> = track.transitions.iter().map(|tr| clips_span(track, tr, same_media, touches)).collect();
+    let spans = clips_spans(track, same_media, touches);
     for (tr, span) in track.transitions.iter_mut().zip(spans) {
         if let Some(span) = span {
             keep_within_clips(tr, span, frame);
