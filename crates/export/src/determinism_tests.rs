@@ -352,6 +352,7 @@ fn cancelling_drops_the_batch_rendered_ahead() {
         assert_eq!(prog.done.load(Ordering::Relaxed), 4);
         prog.cancel.store(true, Ordering::Relaxed);
         assert!(matches!(ex.step(&m, &prog), Err(ExportError::Cancelled)));
+        assert!(ex.lookahead_stopped(), "a cancelled export stops its lookahead");
         assert_eq!(ex.frames_ahead(), 0);
         assert_eq!(prog.done.load(Ordering::Relaxed), 4, "nothing more was encoded");
     });
@@ -371,6 +372,7 @@ fn a_panic_while_rendering_ahead_is_an_error() {
         flaky.panic_from.store(flaky.calls.load(Ordering::SeqCst), Ordering::SeqCst);
         let r = ex.step(&flaky, &prog);
         assert!(matches!(r, Err(ExportError::Encode(_))), "{:?}", r.map(|_| ()));
+        assert!(ex.lookahead_stopped(), "a failed export stops its lookahead");
     });
 }
 
@@ -499,4 +501,78 @@ fn max_threads_is_a_setting_of_the_json_interface() {
     assert_eq!(s.max_threads, 2);
     assert_eq!(ExportSettings::default().max_threads, 0, "all cores unless asked");
     assert_eq!(serde_json::to_value(&s).unwrap()["maxThreads"], serde_json::json!(2));
+}
+
+// -------------------------------------------------------------------------------------------------
+// the cut-ahead lookahead (job.rs, "warms the decoder of the clips that start just ahead of the
+// render cursor")
+// -------------------------------------------------------------------------------------------------
+
+/// Render the reel (four 1-second clips, a cut every second) with the lookahead on or off; returns
+/// the file and how many warm requests were queued.
+fn export_reel(lookahead: bool, threads: usize, batch: i64, name: &str) -> (Vec<u8>, usize) {
+    let (p, seq, m) = crate::tests::reel_project();
+    let settings = ExportSettings { format: Format::H264, path: tmp(name), ..Default::default() };
+    pool(threads).install(|| {
+        let prog = Progress::default();
+        let mut ex = Exporter::new(p, seq, &settings, &prog).unwrap();
+        ex.set_batch(batch);
+        ex.set_lookahead(lookahead);
+        while !matches!(ex.step(&m, &prog).unwrap(), Step::Done(_)) {}
+        assert!(ex.lookahead_stopped(), "a finished export stops its lookahead");
+        (std::fs::read(&settings.path).unwrap(), ex.warms_scheduled())
+    })
+}
+
+#[test]
+fn the_lookahead_never_changes_the_file() {
+    for (batch, threads) in [(1, 2), (8, 3)] {
+        let (reference, warms) = export_reel(false, threads, batch, "lookahead-ref.mp4");
+        assert_eq!(warms, 0, "the lookahead is off");
+        let (other, warms) = export_reel(true, threads, batch, "lookahead-on.mp4");
+        assert!(warms > 0, "the lookahead warmed the next clips");
+        assert!(reference == other, "the lookahead gives a different file (batch {batch})");
+    }
+}
+
+/// A provider that remembers, per item, the number of frames the export had done when it was first
+/// asked for that item — so a test can tell a clip it renders from one it plans ahead.
+struct FirstAsk<'a> {
+    inner: &'a SourceMap,
+    progress: &'a Progress,
+    first: &'a std::sync::Mutex<std::collections::HashMap<ItemId, u64>>,
+}
+
+impl SourceProvider for FirstAsk<'_> {
+    fn source(&self, item: ItemId) -> Option<SharedSource> {
+        let mut first = self.first.lock().unwrap_or_else(|e| e.into_inner());
+        first.entry(item).or_insert_with(|| self.progress.done.load(Ordering::Relaxed));
+        self.inner.source(item)
+    }
+}
+
+/// The cut-ahead lookahead is off: the export must not ask the provider for a clip before that
+/// clip's frames are being rendered (a lookahead seek plan would open a future clip speculatively).
+#[test]
+fn a_disabled_lookahead_never_asks_for_a_clip_before_it_renders() {
+    let (p, seq, m) = crate::tests::reel_project();
+    let items: Vec<ItemId> = p.sequence(seq).unwrap().video_tracks[0].items.iter().map(|i| i.item).collect();
+    assert_eq!(items.len(), 4, "the reel has four clips");
+    let first = std::sync::Mutex::new(std::collections::HashMap::new());
+    let settings = ExportSettings { format: Format::Mjpeg, path: tmp("disabled-lookahead.mov"), ..Default::default() };
+    pool(2).install(|| {
+        let prog = Progress::default();
+        let mut ex = Exporter::new(p, seq, &settings, &prog).unwrap();
+        ex.set_batch(1);
+        ex.set_overlap(false);
+        ex.set_lookahead(false);
+        let counting = FirstAsk { inner: &m, progress: &prog, first: &first };
+        while !matches!(ex.step(&counting, &prog).unwrap(), Step::Done(_)) {}
+        let first = first.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, &item) in items.iter().enumerate() {
+            let start = i as u64 * 24;
+            let done = *first.get(&item).unwrap_or_else(|| panic!("clip {i} was never asked for"));
+            assert!(done >= start, "clip {i} was asked for after only {done} frames were done (clip starts at frame {start})");
+        }
+    });
 }
