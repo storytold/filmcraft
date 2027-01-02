@@ -817,6 +817,9 @@ struct Snapshot {
     media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
+    /// The project file's thumbnail, kept when Auto Save also saves the current project (the recovery journal and the
+    /// auto-save versions are written without one).
+    thumbnail: Option<filmcraft_format::Thumbnail>,
 }
 
 enum Msg {
@@ -967,8 +970,15 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+    pub(crate) fn send_dirty(
+        &self,
+        project: Arc<Project>,
+        media: Arc<crate::MediaPool>,
+        revision: u64,
+        path: Option<String>,
+        thumbnail: Option<filmcraft_format::Thumbnail>,
+    ) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path, thumbnail }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1364,7 +1374,9 @@ impl Worker {
                     && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
+                    // the project file keeps its thumbnail (Home ▸ Recent Projects)
+                    let current = filmcraft_format::encode_with_view_and_thumbnail(&stored, None, s.thumbnail.as_ref(), false);
+                    match filmcraft_format::atomic_write(Path::new(p), &current) {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }

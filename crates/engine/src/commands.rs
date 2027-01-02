@@ -6158,7 +6158,15 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     // media paths are stored relative to the file when they can be (#3067): the session's project
     // keeps its own paths
     let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
-    let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
+    // and a thumbnail of what the Program Monitor shows; without one (nothing open, nothing could
+    // be rendered) the file keeps the thumbnail it was opened with. The open project takes the new
+    // one only once its own file is written (not for Save a Copy, not when the write fails).
+    let t_thumb = web_time::Instant::now();
+    let rendered = project_thumbnail(s);
+    let thumb_ms = t_thumb.elapsed().as_secs_f64() * 1000.0;
+    let thumb = rendered.as_ref().or(s.thumbnail.as_ref());
+    let bytes = filmcraft_format::encode_with_view_and_thumbnail(&stored, Some(&view), thumb, false);
+    let thumbnail = thumb.map(|t| json!({"width": t.width, "height": t.height, "bytes": t.data.len(), "ms": thumb_ms}));
     let mut backup = None;
     let written = (|| -> Result<()> {
         if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
@@ -6182,6 +6190,9 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         return Err(e);
     }
     if adopt {
+        if rendered.is_some() {
+            s.thumbnail = rendered;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             s.folder = None;
@@ -6192,7 +6203,36 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
-    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
+    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup, "thumbnail": thumbnail}))
+}
+
+/// The Program Monitor frame of the active sequence at its playhead, rendered straight at
+/// thumbnail size (proxies when they are on), or `None` when there is no sequence or the frame
+/// cannot be rendered now. Never an error: a save never fails over its thumbnail.
+fn project_thumbnail(s: &Session) -> Option<filmcraft_format::Thumbnail> {
+    let id = s.state.active_sequence?;
+    let seq = s.project.sequence(id)?;
+    let longest = seq.settings.width.max(seq.settings.height);
+    if longest == 0 {
+        return None;
+    }
+    // at least a pixel or two on the short side, at most the sequence's own size
+    let scale = (filmcraft_format::THUMBNAIL_SIDE as f32 / longest as f32).min(1.0);
+    let t = s.state.playheads.get(&id).copied().unwrap_or_default().max(Tick::ZERO);
+    // Its own copy of each file, closed when the provider drops: a decoder the save left in the pool would keep the
+    // media open, and Windows refuses to move or rename a folder holding an open file.
+    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
+    let opts = filmcraft_render::RenderOptions { scale, captions: true, ..Default::default() };
+    let _ = filmcraft_media::pending::take();
+    let img = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_render::render_sequence(&s.project, id, t, opts, &provider)))
+        .map_err(|_| log::warn!("rendering the project thumbnail panicked; saving without a new one"))
+        .ok()?;
+    // web: a frame still loading would make a blank or partial thumbnail; keep the old one
+    if filmcraft_media::pending::take() {
+        return None;
+    }
+    let (w, h) = (u32::try_from(img.w).ok()?, u32::try_from(img.h).ok()?);
+    filmcraft_format::Thumbnail::from_rgba8(w, h, &img.over_black_rgba8()).map_err(|e| log::warn!("{e}")).ok()
 }
 
 /// The folder the file `path` is in, as [`Services::list_dir`](crate::Services::list_dir) takes it.
@@ -6341,6 +6381,7 @@ fn install_loaded(s: &mut Session, path: &str, discard: bool, loaded: filmcraft_
     let backed = snapshot.is_none() || s.services.file_size(path).is_ok();
     crate::masks::discard_jobs(s);
     install_with_migration(s, loaded.project, Some(path.to_string()), backed, before_change);
+    s.thumbnail = loaded.thumbnail;
     if let Some(view) = loaded.view {
         s.restore_project_view(view);
     }
@@ -6367,7 +6408,13 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let c = per.candidates.get(idx).cloned().ok_or_else(|| bad("file.recover", "no recovery session"))?;
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
+    // the recovery snapshot has no thumbnail: keep the one in the project's file, which an auto-save
+    // of the current project would otherwise write over with none
+    let project_path = c.meta.project_path.as_deref();
+    let thumbnail =
+        project_path.and_then(|p| s.services.read_file_bounded(p, filmcraft_format::MAX_PROJECT_BYTES).ok()).and_then(|b| filmcraft_format::scan_thumbnail(&b));
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    s.thumbnail = thumbnail;
     // Resolve media against the source first. Recovery owns no live folder revision.
     #[cfg(not(target_arch = "wasm32"))]
     if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {

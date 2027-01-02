@@ -701,6 +701,9 @@ pub struct Session {
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
     /// save over it keeps a backup of the original).
     pub loaded_schema: u32,
+    /// The project's picture (Home ▸ Recent Projects): the one read from its file, replaced by the Program Monitor's
+    /// frame at each save. Not part of the project: never dirty, never undone.
+    pub thumbnail: Option<filmcraft_format::Thumbnail>,
     /// Render preview files + render-bar segments (shared with the frontend's frame workers).
     pub previews: Arc<previews::PreviewStore>,
     /// Audio Track Mixer automation pass in progress.
@@ -861,6 +864,8 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        // it belongs to the document replaced
+        self.thumbnail = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -900,6 +905,7 @@ impl Session {
             persistence: None,
             snapshot_dirs: Vec::new(),
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
+            thumbnail: None,
             previews: Arc::new(previews::PreviewStore::temp()),
             mixrec: Default::default(),
             mcrec: Default::default(),
@@ -1008,7 +1014,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), self.thumbnail.clone());
         } else {
             p.send_clean();
         }

@@ -6,6 +6,7 @@
 //! good; the demo stays in File ▸ New.
 
 mod demo_poster;
+mod project_thumbs;
 mod recent;
 
 use craft::behavior::{IconId, keyed};
@@ -270,6 +271,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let demo_open = open && app.session.demo_open();
     let open_path = if open { app.session.path.clone() } else { None };
     let (mut close_action, mut hide_action) = (false, false);
+    let saved = app.session.thumbnail.as_ref().filter(|_| open_path.is_some()).map(project_thumbs::OpenThumb::new);
     let rows = recent::rows(&ctx, &app.session.prefs.general.recent_projects, &app.session.services);
     // The starting points, in order. Importing files, Bars and Tone and the demo footage are for a project already
     // open: they are on the Import tab, in File ▸ Import and File ▸ New, and dropping files on the window.
@@ -391,7 +393,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 }
                             }
                         });
-                        if let Some(action) = recent::show(ui, &rows, open_path.as_deref()) {
+                        if let Some(action) = recent::show(ui, &rows, open_path.as_deref(), saved.as_ref()) {
                             recent_action = Some(action);
                         }
                     });

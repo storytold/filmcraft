@@ -9,6 +9,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 {
   "format": "filmcraft.project",
   "schema_version": 22,
+  "thumbnail": { "format": "jpeg", "width": 320, "height": 180, "data": "/9j/4AAQSkZJRg…" },
   "generator": "FilmCraft 0.12.0",
   "project": { "name": "…", "settings": { … }, "root": { … }, "items": { … }, "next_id": 48 },
   "view": { "open_sequences": [21, 50], "active_sequence": 50, "sequences": { "21": { "pps": 40.0, "scroll": 0.0, … } } }
@@ -30,6 +31,17 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   ignore unfamiliar view fields. On load, FilmCraft drops missing or mismatched tab IDs, clamps
   view values to their supported ranges, and snaps each playhead to a frame of its sequence.
   A project with an unreadable or missing view opens on its first sequence and the Help script.
+- `thumbnail` (optional) is a small picture of the project for Home ▸ Recent Projects: the Program
+  Monitor frame of the active sequence at its playhead when the project was saved, at most 320 px
+  on its longest side, stored as base64 JPEG. Like `view` it is beside the project, not in it: it is
+  never an undo step, saving it does not mark the project as changed, and older builds ignore it.
+  A save with no open sequence, or whose frame cannot be rendered, keeps the thumbnail the file was
+  opened with; the thumbnail never fails a save. One that is damaged, larger than 1024 px a side or
+  over 512 KB is ignored, never a load error. It is written before `project`, so
+  `filmcraft_format::read_thumbnail(path)` reads only the start of the file (at most about 0.75 MB)
+  and never builds the project. Auto-save versions and recovery snapshots carry none; Auto Save's
+  "also save the current project" keeps the project file's. The key, its limits and its reader are
+  `craft-fcproj-format`'s, in storytold/craft-libs.
 - A coordinate of an effect's point parameter may be `null`. Point parameters use NaN for "auto"
   (the frame centre, or the source centre for `anchor`), and JSON writes NaN as `null`; it reads back
   as "auto". Placing a clip resolves these points at once. An interchange import resolves them

@@ -625,3 +625,32 @@ fn with_no_project_open_a_bin_makes_a_project_and_text_fields_keep_their_edit_co
     assert!(d.app().project_open());
     assert_eq!(d.app().ui.mode, Mode::Edit);
 }
+
+/// Each recent project shows the picture it was saved with: the open one's from the session, so a save shows its new
+/// frame, any other's from its file, read off the UI thread. A project saved with nothing open shows the icon.
+#[test]
+fn recent_projects_show_the_picture_they_were_saved_with() {
+    let mut d = Driver::demo();
+    let dir = tempfile::tempdir().unwrap();
+    let [demo, empty] = ["demo.fcproj", "empty.fcproj"].map(|name| dir.path().join(name).to_string_lossy().into_owned());
+    // saved with no sequence open, so without a picture
+    Session::default().execute("file.saveAs", json!({"path": empty})).unwrap();
+    d.exec("file.saveAs", json!({"path": demo}));
+    d.exec("file.open", json!({"path": empty}));
+    d.home();
+    assert_eq!(d.recent()[..2], [empty.clone(), demo.clone()], "the newest first");
+    d.wait_until("the demo's picture, from its file", |d| d.has("home.thumbnail.1"));
+    assert!(!d.has("home.thumbnail.0"), "a project saved with nothing open has no picture");
+    assert!(d.names("Image").iter().any(|n| n == "Thumbnail of demo.fcproj"), "the picture and its row have names of their own");
+    d.snapshot("thumbnails");
+
+    // opened and saved at another frame, the demo's comes from the session
+    d.exec("file.open", json!({"path": demo}));
+    let before = d.app().session.thumbnail.clone().expect("the file's picture");
+    let sequence = d.app().session.state.active_sequence.unwrap();
+    d.app().session.state.playheads.insert(sequence, filmcraft_time::Tick(254_016_000_000 * 4));
+    d.exec("file.save", json!({}));
+    assert_ne!(d.app().session.thumbnail.as_ref(), Some(&before), "a later frame makes a new picture");
+    d.home();
+    d.wait_until("the open project's picture", |d| d.has("home.thumbnail.0"));
+}

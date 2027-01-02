@@ -961,3 +961,18 @@ fn an_edl_imported_again_over_its_file_written_over_is_the_latest_read_of_it() {
     s.undo().unwrap();
     assert!(stale(&mut s), "the list imported again read another file at the clip's path");
 }
+
+/// Saving renders the project's thumbnail from its media but leaves none of it open: Windows refuses to move or
+/// rename a folder holding an open file, so a save must never stop the user moving their media.
+#[test]
+fn saving_leaves_no_media_open() {
+    let root = tmp_dir("relink-save-closes");
+    let (path, _) = saved_project(&root);
+    let mut s = open(&path);
+    let before = s.media.open_sources();
+    s.execute("file.save", json!({"path": path})).unwrap();
+    assert!(s.thumbnail.is_some(), "the save rendered a thumbnail from the media");
+    assert_eq!(s.media.open_sources(), before, "the thumbnail's files closed with it");
+    std::fs::rename(root.join("Media"), root.join("Moved")).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}

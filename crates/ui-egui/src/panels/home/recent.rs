@@ -1,6 +1,7 @@
 //! The Home page's recent projects: a table of name, type, date modified, size and folder.
 //!
 //! The rows are File ▸ Open Recent's list (`file.recentProjects` gives the same details to the automation interface).
+//! Each row shows the picture its project was saved with ([`super::project_thumbs`]).
 //! A click or Enter opens a project; Delete or the minus sign at its row's end (shown on hover or focus) takes it off
 //! the list, leaving its file; and the row menu also shows it in its folder or clears the list. The open project's row
 //! says so, and its Close box and menu close it (File ▸ Close Project).
@@ -15,20 +16,26 @@ use craft::ui::contract::{
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
-use craft::ui::list::{CellStatus, ListRow};
+use craft::ui::list::{CellStatus, ListRow, ThumbAspect, ThumbSize, ThumbTarget};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
+use craft::ui::primitives::textures::{Priority, TextureState, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails};
 use craft::ui::runtime::env::{AgeStyle, Env};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::TypeRole;
 use craft::ui::table::Table;
 use filmcraft_engine::recent_projects::RecentProject;
 
+use super::project_thumbs::{OpenThumb, ProjectThumbs};
+
 const TYPE: ColumnKey = ColumnKey::new("type");
 const MODIFIED: ColumnKey = ColumnKey::new("modified");
 const SIZE: ColumnKey = ColumnKey::new("size");
 const LOCATION: ColumnKey = ColumnKey::new("location");
 const NAME: ColumnKey = ColumnKey::new("name");
+
+/// The sequence icon of a project without a picture is this share of its frame's height.
+const GLYPH_SHARE: f32 = 0.7;
 
 /// How long the files' details are kept before they are read again: a project saved elsewhere shows its new date
 /// soon after, and the page does not touch the disk on every pass.
@@ -155,8 +162,8 @@ fn modified_text(env: &Env, row: &RecentProject, now: u64) -> String {
 }
 
 /// Shows the Recent Projects heading and table (or the empty state) and returns what the user asked. `open` is the
-/// open project's file, as the list holds it.
-pub(super) fn show(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Option<RecentAction> {
+/// open project's file, as the list holds it, and `saved` the picture its last save stored.
+pub(super) fn show(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>, saved: Option<&OpenThumb>) -> Option<RecentAction> {
     let mut action = None;
     Stack::new().gap(Gap::PageHeading).fill_width().show(ui, |ui, _| {
         Text::new(tl!("Recent Projects")).role(TypeRole::Heading).show(ui);
@@ -166,14 +173,14 @@ pub(super) fn show(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>
                 .automation_key("home.recent.empty")
                 .show(ui);
         } else {
-            action = table(ui, rows, open);
+            action = table(ui, rows, open, saved);
         }
     });
     action
 }
 
 /// The table of the recent projects, and what the user asked of it.
-fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Option<RecentAction> {
+fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>, saved: Option<&OpenThumb>) -> Option<RecentAction> {
     let env = Env::of(ui);
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let specs = vec![
@@ -184,6 +191,10 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
         ColumnSpec::new(LOCATION, tl!("Location"), ColumnWidth::fill(3.0)).resizable(),
     ];
     let source = Rows(rows);
+    let ctx = ui.ctx().clone();
+    let pictures = Thumbnails::<String>::in_context(&ctx, "filmcraft.home.projectThumbnails", ThumbnailOptions::new());
+    let picture_source = ProjectThumbs { rows, open: open.zip(saved) };
+    let request = ThumbRequest::for_cell(env.tokens.size.thumb.md * 16.0 / 9.0, ctx.pixels_per_point());
     let out = Table::<String>::new(tl!("Recent Projects"), specs)
         .automation_key("home.recent")
         .select(SelectMode::Single)
@@ -206,10 +217,25 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
             } else {
                 list_row.cell(MODIFIED, modified).cell_muted(MODIFIED)
             };
+            let picture = pictures.state(&ctx, &picture_source, path, &request, Priority::VISIBLE);
+            let has_picture = matches!(picture, TextureState::Ready(_) | TextureState::Loading { stand_in: Some(_), .. });
+            let pictures = pictures.clone();
+            // The picture fitted in a 16:9 frame, so vertical and square projects keep their shape; the sequence icon
+            // where a project has none.
+            let list_row = list_row.thumb_aspect(ThumbSize::Medium, ThumbAspect::new(16, 9), move |cx, rect| {
+                if !pictures.paint(cx, rect, &picture, &ThumbPaint::default().checker(false)) {
+                    let side = rect.height() * GLYPH_SHARE;
+                    cx.icon(egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(side)), &IconSpec::svg(IconId::new("sequence")));
+                }
+            });
+            let list_row = if has_picture {
+                list_row.thumb_name(ThumbTarget::First, tl!("Thumbnail of {row}"), None).thumb_key(format!("home.thumbnail.{at}"))
+            } else {
+                list_row
+            };
             list_row
                 .cells(icx.cells())
                 .striped(icx.row.striped)
-                .icon(IconSpec::svg(IconId::new("sequence")))
                 .automation_key(format!("home.recent.{at}"))
                 .cell(TYPE, kind_text(row))
                 .cell_muted(TYPE)

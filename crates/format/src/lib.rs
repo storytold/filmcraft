@@ -63,6 +63,8 @@ use serde_json::Value;
 pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow, atomic_write_with};
 
 pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION, detect_version, migrate_with};
+/// The project's picture on the Home page: its place in the file, its limits and its reader are craft-fcproj-format's.
+pub use craft_fcproj_format::{THUMBNAIL_SIDE, Thumbnail, ThumbnailError, ThumbnailFormat, ThumbnailImage, read_thumbnail, scan_thumbnail};
 
 /// Largest project file this build will read (256 MiB). Project JSON is read whole, so
 /// larger files would commit several times their size in memory before validation.
@@ -79,6 +81,8 @@ pub struct Loaded {
     /// What was open when the file was saved (sequence tabs and how each was shown), when the
     /// file records it and it can be read.
     pub view: Option<ProjectView>,
+    /// The picture saved with the project, when the file has one that can be read.
+    pub thumbnail: Option<Thumbnail>,
 }
 
 impl Loaded {
@@ -95,7 +99,7 @@ pub fn generator() -> String {
 
 fn loaded(env: craft_fcproj_format::EnvelopeIn<Project>, schema_version: u32) -> Loaded {
     let view = env.view.and_then(|v| serde_json::from_value(v).ok());
-    Loaded { project: env.project, schema_version, generator: env.generator, view }
+    Loaded { project: env.project, schema_version, generator: env.generator, view, thumbnail: env.thumbnail }
 }
 
 /// Serialize a project in the current schema. `pretty` = indented (human-diffable; used for the
@@ -108,7 +112,13 @@ pub fn encode(project: &Project, pretty: bool) -> Vec<u8> {
 /// outside the schema's promises: builds that do not know it ignore it, and it is dropped rather
 /// than migrated when it cannot be read.
 pub fn encode_with_view(project: &Project, view: Option<&ProjectView>, pretty: bool) -> Vec<u8> {
-    craft_fcproj_format::encode(project, view, generator(), pretty)
+    encode_with_view_and_thumbnail(project, view, None, pretty)
+}
+
+/// [`encode_with_view`], with the project's `thumbnail` stored before the project, where [`read_thumbnail`] finds it
+/// without reading the rest of the file. Like the view it is outside the schema's promises.
+pub fn encode_with_view_and_thumbnail(project: &Project, view: Option<&ProjectView>, thumbnail: Option<&Thumbnail>, pretty: bool) -> Vec<u8> {
+    craft_fcproj_format::encode_with_thumbnail(project, view, thumbnail, generator(), pretty)
 }
 
 /// Read a project file (any supported schema).
