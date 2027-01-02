@@ -510,6 +510,7 @@ fn gpu_hook_scenarios() {
     gpu_hook_cpu_adjustment_layer_fallback();
     gpu_hook_gpu_adjustment_layer_caps();
     reuse_scenario();
+    gpu_hook_frames_the_cpu_draws_look_like_the_renderers();
     gpu_hook_rgba8_direct_bypasses();
     gpu_hook_rgba8_direct_hdr_limiter_and_fallbacks();
     crate::job::a_resident_picture_reads_back_only_when_the_encoder_declines_it();
@@ -655,6 +656,107 @@ fn gpu_hook_cpu_adjustment_layer_fallback() {
         assert_eq!(frame("adj-off", f), frame("adj-auto", f), "frame {f}: an adjustment layer frame is the CPU's");
     }
     assert_eq!((gpu_render_stats().frames, gpu_render_stats().fallbacks), (12, 12), "{:?}", gpu_render_stats());
+}
+
+/// Draws what the planner gives a GPU compositor, but not the second frame.
+struct SkippingRenderer;
+
+impl FrameRenderer for SkippingRenderer {
+    fn render(
+        &mut self,
+        p: &Project,
+        seq: ItemId,
+        t: Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn SourceProvider,
+    ) -> Option<filmcraft_render::Image> {
+        let plan = filmcraft_render::plan::plan_frame(p, seq, t, opts, self.caps(), sources);
+        (t != FrameRate::FPS_24.tick_of(1)).then(|| filmcraft_render::plan::execute_cpu(&plan))
+    }
+
+    fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
+        filmcraft_render::plan::DeviceCaps::ALL
+    }
+}
+
+/// One picture of 4:2:0 video, with an edge between strong colours at every third chroma sample.
+struct StillVideo(filmcraft_media::MediaInfo);
+
+impl MediaSource for StillVideo {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        use filmcraft_frame::{Chroma, PixelData, VideoFrame};
+        let edges = |a: u8, b: u8| Arc::new((0..160 * 90).map(|i| if ((i % 160) / 3) % 2 == 0 { a } else { b }).collect::<Vec<u8>>());
+        Ok(Arc::new(VideoFrame {
+            data: PixelData::Yuv8 { planes: [Arc::new(vec![120; 320 * 180]), edges(100, 150), edges(98, 158)], chroma: Chroma::C420, alpha: None },
+            color: filmcraft_color::ColorInfo::REC709,
+            ..VideoFrame::transparent_f32(320, 180)
+        }))
+    }
+    fn audio(&self, _: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Ok(filmcraft_frame::AudioBuffer::silence(rate, 2, frames))
+    }
+}
+
+fn gpu_hook_frames_the_cpu_draws_look_like_the_renderers() {
+    // 7. A keyed video clip that does not change, over a track with a wipe from frame 2 on: frame 0
+    //    is the renderer's, frame 1 one it declined, frame 2 one the planner leaves to the CPU. All
+    //    of them must read the video alike, or the clip flickers there.
+    let (p, seq, mut m) = project();
+    let mut p = Arc::unwrap_or_clone(p);
+    let r = FrameRate::FPS_24;
+    let media = p.sequence(seq).unwrap().video_tracks[0].items[0].item;
+    let info = m.0.get(&media).unwrap().info().clone();
+    m.0.insert(media, Arc::new(StillVideo(info)));
+    let mut unseen = p.make_track_item(media, TrackKind::Video, r.tick_of(2), TimeRange::new(Tick::ZERO, r.tick_of(12)), r).unwrap();
+    unseen.effect_mut("opacity").unwrap().param_mut("opacity").unwrap().value = filmcraft_project::ParamValue::Float(0.0);
+    let mut key = filmcraft_project::find_effect("color_key").unwrap().instance();
+    for (name, value) in [
+        ("color", filmcraft_project::ParamValue::Color([0.5, 0.4, 0.3, 1.0])),
+        ("tolerance", filmcraft_project::ParamValue::Float(30.0)),
+        ("feather", filmcraft_project::ParamValue::Float(50.0)),
+    ] {
+        key.param_mut(name).unwrap().value = value;
+    }
+    let v2 = filmcraft_project::TrackId(p.alloc_id());
+    let q = p.sequence_mut(seq).unwrap();
+    q.video_tracks[0].items[0].effects.push(key);
+    q.video_tracks.insert(0, filmcraft_project::Track::new(v2, TrackKind::Video, "Video 2".into()));
+    q.video_tracks[0].transitions.push(filmcraft_project::Transition {
+        id: Default::default(),
+        effect: filmcraft_project::find_effect("linear_wipe").unwrap().instance(),
+        start: r.tick_of(2),
+        duration: r.tick_of(6),
+        from: None,
+        to: Some(unseen.id),
+        align: Default::default(),
+        reverse: false,
+    });
+    q.video_tracks[0].items.push(unseen);
+    let p = Arc::new(p);
+    // with the renderer's 8-bit pictures, and with its float ones (a picture with alpha)
+    for alpha in [false, true] {
+        for gpu in [crate::GpuRendering::Auto, crate::GpuRendering::Off] {
+            crate::reset_frame_renderers_for_tests();
+            crate::register_frame_renderer(|| Some(Box::new(SkippingRenderer) as Box<dyn FrameRenderer>));
+            let name = format!("whole-{alpha}-{gpu:?}");
+            let mut s = ExportSettings { format: Format::PngSequence, path: tmp(&format!("{name}.png")), alpha, ..Default::default() };
+            s.range = Some(TimeRange::new(Tick::ZERO, r.tick_of(4)));
+            s.gpu_rendering = gpu;
+            export(&p, seq, &s, &m, &Progress::default()).unwrap();
+            if gpu == crate::GpuRendering::Auto {
+                assert_eq!((gpu_render_stats().frames, gpu_render_stats().fallbacks), (1, 3), "{name}");
+            }
+            let frame = |f: u32| image::open(tmp(&format!("{name}{f:03}.png"))).unwrap().to_rgba8();
+            let first = frame(0);
+            for f in 1..4 {
+                let d = first.as_raw().iter().zip(frame(f).as_raw()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                assert!(d <= 1, "{name}: frame {f} is {d} steps from frame 0");
+            }
+        }
+    }
 }
 
 fn gpu_hook_gpu_adjustment_layer_caps() {

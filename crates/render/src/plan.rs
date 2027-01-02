@@ -285,12 +285,12 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
     let Some(seq) = project.sequence(seq_id) else { return FramePlan::Image(crate::Image::new(1, 1)) };
     let (w, h) = output_size(seq, opts.scale);
     if whole_frame_on_cpu(project, seq, t, opts.scale, caps) {
-        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        return FramePlan::Image(render_whole_frame(project, seq_id, t, opts, sources));
     }
     let mut layers = PlanStack::default();
     push_tracks(Scene { project, seq, t, opts, caps, sources, nest: 0 }, &mut layers);
     if layers.exhausted || layers.cpu_only {
-        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        return FramePlan::Image(render_whole_frame(project, seq_id, t, opts, sources));
     }
     if opts.captions {
         for o in crate::caption_overlays(seq, t, w, h) {
@@ -303,9 +303,18 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
         }
     }
     if layers.exhausted {
-        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        return FramePlan::Image(render_whole_frame(project, seq_id, t, opts, sources));
     }
     layers.finish(w, h)
+}
+
+/// The frame at `t` rendered whole on the CPU, for a sequence whose other frames a GPU compositor
+/// draws: it reads the video as they do ([`RenderOptions::smooth_chroma`]), so that a clip keeps its
+/// colours from one to the next. An HDR / wide-gamut sequence has no planned frames
+/// ([`is_cpu_frame`]) and is rendered as `opts` says.
+pub fn render_whole_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> crate::Image {
+    let planned = project.sequence(seq_id).is_some_and(|seq| seq.settings.color.is_plain());
+    crate::render_sequence(project, seq_id, t, RenderOptions { smooth_chroma: planned || opts.smooth_chroma, ..opts }, sources)
 }
 
 /// Whether [`plan_frame`] hands the frame at `t` back as one CPU image ([`FramePlan::Image`]) for
@@ -666,7 +675,9 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
             return true;
         }
     }
-    // CPU-rendered layer (standard effects): drawn by the GPU as a pre-rendered canvas image.
+    // CPU-rendered layer (standard effects): drawn by the GPU as a pre-rendered canvas image. Its video's chroma is
+    // read as the shader reads it in the layers it draws itself ([`RenderOptions::smooth_chroma`]).
+    let opts = RenderOptions { smooth_chroma: true, ..opts };
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
     if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
         out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
