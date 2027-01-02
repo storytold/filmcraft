@@ -548,6 +548,11 @@ opens the dialog on a page.
 | Timeline | video / audio transition and still image default durations (frames or seconds), playback auto-scrolling (none / page / smooth), snap playhead, return to beginning at playback end, play after rendering previews, Show Clip Mismatch Warning dialog (the first clip put into an empty sequence it doesn't match asks whether the sequence takes the clip's settings) |
 | Trim | Large Trim Offset, Selection tool picks roll (on the cut) / ripple (on the edge) without a modifier, playhead determines trim loop |
 
+In **Clip Mismatch Warning**, **Don't show again** turns off the warning after the edit succeeds.
+Either choice still applies to the current edit. Future clips keep the existing sequence settings.
+Cancel leaves the preference alone. Turn **Show Clip Mismatch Warning dialog** back on in
+**Settings ▸ Timeline** or set `timeline.clipMismatchWarning` to `true` with `prefs.set`.
+
 The remaining fields are kept for parity and shown, but have no effect yet (`wired: false`).
 
 UI automation ids: `settings.category.<id>`; `settings.<key>` for every control (for example
