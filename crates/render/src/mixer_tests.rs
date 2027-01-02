@@ -892,8 +892,8 @@ fn maintain_audio_pitch_keeps_a_faster_or_slower_clip_at_its_pitch() {
     assert!((pitch_hz(&mix) - 1000.0).abs() < 10.0, "{}", pitch_hz(&mix));
 }
 
-/// A read whose source span is longer than one stretch can take (a very fast clip read in one long
-/// request) is left to varispeed: `stretch::read` declines it without reading the source.
+/// A read still falls back to varispeed if even the smallest stretch block
+/// would exceed the source span limit.
 #[test]
 fn a_stretch_too_long_for_one_read_falls_back_to_varispeed() {
     let (p, outer, _) = tone_at_speed(100.0, false, true);
@@ -904,10 +904,12 @@ fn a_stretch_too_long_for_one_read_falls_back_to_varispeed() {
         reads.set(reads.get() + 1);
         Some(AudioBuffer::silence(48_000, 2, n))
     };
-    // 200 000 output samples at 100× read 20 million source samples, more than 2^24
-    assert!(crate::stretch::read(&item, &src, 0, 200_000, 48_000, 2).is_none());
+    // Even the minimum 4096-sample block spans more than 2^24 source samples here.
+    item.speed = 8000.0;
+    assert!(crate::stretch::read(&item, &src, 0, 4096, 48_000, 2).is_none());
     assert_eq!(reads.get(), 0, "the source is not read");
-    // a short read of the same clip is stretched
+    // The same clip at a lower speed can be stretched.
+    item.speed = 100.0;
     assert!(crate::stretch::read(&item, &src, 0, 4_800, 48_000, 2).is_some());
 }
 
@@ -968,6 +970,49 @@ fn stretched_clip(id: u64, speed: f64, reverse: bool) -> filmcraft_project::Trac
     item.duration = Tick(2 * TICKS_PER_SECOND);
     item.source_in = Tick(3 * TICKS_PER_SECOND);
     item
+}
+
+/// #6500: A fresh seek into a steady 120 Hz tone gives the new Super Narrow cut time to settle.
+#[test]
+fn narrow_notch_settles_on_a_cold_clip_seek() {
+    check_cold_notch_seek(650_019_001, 120.0, 48_000);
+}
+
+/// A cold seek near Nyquist should preserve the steady-state cut at a lower sample rate.
+#[test]
+fn narrow_notch_settles_near_nyquist_on_a_cold_clip_seek() {
+    check_cold_notch_seek(650_019_003, 15_000.0, 32_000);
+}
+
+fn check_cold_notch_seek(id: u64, frequency: f64, rate: u32) {
+    let mut continuous = stretched_clip(id, 1.0, false);
+    continuous.start = Tick::ZERO;
+    continuous.duration = Tick(6 * TICKS_PER_SECOND);
+    let mut notch = filmcraft_project::find_effect("notch").unwrap().instance();
+    for id in ["n1_on", "n2_on", "n3_on", "n4_on", "n5_on", "n6_on"] {
+        notch.param_mut(id).unwrap().value = ParamValue::Bool(id == "n1_on");
+    }
+    notch.param_mut("n1_freq").unwrap().value = ParamValue::Float(frequency);
+    notch.param_mut("n1_gain").unwrap().value = ParamValue::Float(-30.0);
+    notch.param_mut("width").unwrap().value = ParamValue::Choice(2);
+    continuous.effects = vec![notch];
+    let mut cold = continuous.clone();
+    cold.id = filmcraft_project::ClipId(id + 1);
+    let at = 5 * rate as usize;
+    let count = rate as usize / 5;
+    let read = |start: i64, size: usize| {
+        vec![
+            (start..start + size as i64)
+                .map(|s| if s < 0 { 0.0 } else { (std::f64::consts::TAU * frequency * s as f64 / f64::from(rate)).sin() as f32 })
+                .collect(),
+        ]
+    };
+    let played = crate::audio_fx::process(&continuous, 0, at + count, rate, &read);
+    let seek = crate::audio_fx::process(&cold, at as i64, count, rate, &read);
+    let rms = |samples: &[f32]| (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / samples.len() as f64).sqrt();
+    let target = rms(&played[0][at..]);
+    let actual = rms(&seek[0]);
+    assert!(target < 0.04 && (actual - target).abs() < 0.08 * target, "seek RMS {actual}, continuous RMS {target}");
 }
 
 /// Timeline samples `[a0, a0 + total)` of `item` read with `stretch::read` in blocks of `block`.

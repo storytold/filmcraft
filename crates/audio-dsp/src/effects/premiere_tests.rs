@@ -197,6 +197,13 @@ fn parametric_eq_full_sections() {
     }
 }
 
+/// #6500: near Nyquist the widest cut has two real poles, and its history follows the slower one.
+#[test]
+fn notch_preroll_follows_the_slower_real_pole_near_nyquist() {
+    let history = |centre| reference_notch_preroll(centre, 0.0, 32_000);
+    assert!(history(15_680.0) > history(15_000.0));
+}
+
 #[test]
 fn notch_filter_removes_tones() {
     let mut e = fx("notch_filter", &[("n1_on", 1.0), ("n1_freq", 1000.0), ("n1_gain", -60.0), ("width", 2.0)]);
