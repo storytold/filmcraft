@@ -653,17 +653,26 @@ impl Drop for VideoLease {
     }
 }
 
-/// A process id may be reused. Skip occupied names without unlinking them.
-fn create_video_part(dir: &Path, name: &str) -> std::io::Result<(PathBuf, VideoLease, std::fs::File)> {
+/// A process id may be reused. Skip occupied names without unlinking them. On a file system that won't
+/// lock an open file the part is still created exclusively, but without a lease: no scan can tell it
+/// from a live job's part there, so none reclaims it (a crash can leave it behind), and rendering
+/// previews works as it did before leases.
+fn create_video_part(dir: &Path, name: &str) -> std::io::Result<(PathBuf, Option<VideoLease>, std::fs::File)> {
     let index = lease_index(dir)?;
-    index.lock()?;
+    let leased = index.lock().is_ok();
     static VIDEO_PART: AtomicU64 = AtomicU64::new(0);
     for _ in 0..256 {
         let part = dir.join(format!("{name}.{}-{}.part", std::process::id(), VIDEO_PART.fetch_add(1, Ordering::Relaxed)));
-        let lease = match VideoLease::acquire(&part) {
-            Ok(lease) => lease,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+        let lease = if leased {
+            match VideoLease::acquire(&part) {
+                Ok(lease) => Some(lease),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        } else if part.with_extension("part.lock").symlink_metadata().is_ok() {
+            continue;
+        } else {
+            None
         };
         match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&part) {
             Ok(file) => return Ok((part, lease, file)),
