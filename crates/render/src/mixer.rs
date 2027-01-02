@@ -344,6 +344,9 @@ struct RouteSpec {
 struct Plan<'a> {
     strips: Vec<Strip<'a>>,
     routes: Vec<RouteSpec>,
+    /// The render is written out ([`crate::SourceProvider::renders_offline`]): its plug-in
+    /// inserts are started offline.
+    offline: bool,
 }
 
 fn inserts<'a>(track: &'a Track, post: bool) -> Vec<Insert<'a>> {
@@ -450,7 +453,7 @@ impl<'a> Plan<'a> {
             let target = s.track.mixer.output.and_then(index_of).filter(|&ti| valid(ti)).unwrap_or(mi);
             routes.push(RouteSpec { src: si, tap: Tap::Out, send: None, target });
         }
-        let mut plan = Plan { strips, routes };
+        let mut plan = Plan { strips, routes, offline: false };
         plan.solo(ovs);
         plan
     }
@@ -503,6 +506,9 @@ impl<'a> Plan<'a> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         sr.hash(&mut h);
+        // an offline render's graph is not shared with realtime: its plug-ins are started so, and
+        // built-in effects after them (a limiter's look-ahead) hold what they put out
+        self.offline.hash(&mut h);
         for s in &self.strips {
             s.track.id.hash(&mut h);
             s.kind.hash(&mut h);
@@ -626,8 +632,9 @@ struct GraphState {
 /// `at`: the timeline time the graph starts at, whose values the inserts start with (so their
 /// latency is the one of those values).
 fn build_state(plan: &Plan, sr: u32, at: Tick) -> Option<GraphState> {
-    let mk =
-        |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> { v.iter().filter_map(|i| crate::audio_fx::create_at(&i.effect, &i.map, sr, w, at)).collect() };
+    let mk = |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> {
+        v.iter().filter_map(|i| crate::audio_fx::create_at(&i.effect, &i.map, sr, w, at, plan.offline)).collect()
+    };
     let mut strips: Vec<StripState> = plan
         .strips
         .iter()
@@ -1102,7 +1109,8 @@ fn mix_graph_once(
     // would otherwise multiply every nested request by the clamp at each level
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
-    let plan = Plan::build(seq, &ovs);
+    let mut plan = Plan::build(seq, &ovs);
+    plan.offline = sources.renders_offline();
     let key = plan.structure_hash(sr);
     let taken = if continue_cached {
         let mut c = lock(cache());
@@ -1141,7 +1149,9 @@ fn mix_graph_once(
                 report();
                 return Some(refused());
             };
-            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
+            // a plug-in insert's tail comes on top of the graph's latency, as in a clip's chain
+            let tail = st.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|d| d.tail()).max().filter(|&t| t > 0);
+            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency).max(tail.map_or(0, |t| t.saturating_add(st.latency)));
             (st, pre)
         }
     };

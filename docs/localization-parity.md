@@ -22,6 +22,11 @@ label; `ja.tsv`, `fr.tsv`, `pt-br.tsv` and `de.tsv` have the same entries but ar
 entry without a Spanish one). Engine error messages, the
 control channel, the CLI and MCP stay English.
 
+For tutorials that use English names, turn on **Show English alongside translated menu, panel and effect names**
+in Settings ▸ General (`general.showEnglishLabels`). For example, a French Effects search for
+`Clone` shows **Cloner (Clone)**. This setting starts off and keeps the language selection intact.
+Untranslated names appear once. Custom preset and bin names stay as entered.
+
 Fonts come from [craft-fonts](https://github.com/storytold/craft-fonts) (`CRAFT_FONTS_DIR`, all
 official releases) or an installed system face; without one, switching to Japanese or Chinese is
 refused with a message. Simplified Chinese is picked for `zh`, `zh-CN`, `zh-SG`, `zh-Hans`, not

@@ -5,6 +5,7 @@
 //! are offered to editor instances only.
 
 use std::ffi::{c_char, c_int, c_void};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,8 +25,8 @@ use clap_sys::plugin::clap_plugin;
 use filmcraft_project::plugin::PluginDescriptor;
 use filmcraft_render::plugins::{EditorEvents, EditorWindow};
 
-use super::{Events, Host, Plugin, events_get, events_size, load, main_thread, new_host, on_main, push_param, x11};
-use crate::editor::{Hosted, Job};
+use super::{Events, Host, MainThread, Plugin, events_get, events_size, load, main_thread, new_host, on_main, push_param, x11};
+use crate::editor::{Hosted, Post};
 
 /// The most timers or file descriptors one plug-in may register.
 const MAX_REGISTERED: usize = 64;
@@ -364,34 +365,42 @@ impl Drop for Editor {
 }
 
 /// An editor instance of `d`'s plug-in, on the main thread.
-fn instance(d: &PluginDescriptor) -> Result<Plugin, String> {
-    let module = load(std::path::Path::new(&d.path))?;
+fn instance(main: &'static MainThread, d: &PluginDescriptor) -> Result<Plugin, String> {
+    let module = load(Path::new(&d.path))?;
     let id = std::ffi::CString::new(d.uid.clone()).map_err(|_| "bad plug-in id")?;
-    let mut host = new_host();
+    let mut host = new_host(main);
     host.gui = Some(Box::default());
-    Plugin::create_with(&module, &id, host).ok_or_else(|| "the plug-in could not be created".into())
+    Plugin::create_with(main, &module, &id, host).ok_or_else(|| "the plug-in could not be created".into())
 }
 
 /// Whether `d`'s plug-in has an editor that embeds in an X11 window.
 pub(crate) fn probe(d: &PluginDescriptor) -> bool {
     let d = d.clone();
-    on_main(move || instance(&d).is_ok_and(|p| Editor::gui(&p).is_some())).unwrap_or(false)
+    let Some(main) = main_thread(Path::new(&d.path)) else { return false };
+    on_main(main, move || instance(main, &d).is_ok_and(|p| Editor::gui(&p).is_some())).unwrap_or(false)
 }
 
-fn post(job: Job) {
-    if let Some(m) = main_thread() {
-        m.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(job);
-        m.thread.unpark();
-    }
+fn post_to(main: &'static MainThread) -> Post {
+    Box::new(move |job| {
+        main.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(job);
+        main.wake();
+    })
 }
 
 pub(crate) fn open(d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn EditorEvents>) -> Result<Box<dyn EditorWindow>, String> {
     let (d, title, values) = (d.clone(), title.to_string(), values.to_vec());
-    on_main(move || open_here(&d, &title, &values, events)).unwrap_or_else(|| Err("opening the editor failed".into()))
+    let main = main_thread(Path::new(&d.path)).ok_or("no thread for the editor")?;
+    on_main(main, move || open_here(main, &d, &title, &values, events)).unwrap_or_else(|| Err("opening the editor failed".into()))
 }
 
-fn open_here(d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn EditorEvents>) -> Result<Box<dyn EditorWindow>, String> {
-    let plugin = instance(d)?;
+fn open_here(
+    main: &'static MainThread,
+    d: &PluginDescriptor,
+    title: &str,
+    values: &[f64],
+    events: Arc<dyn EditorEvents>,
+) -> Result<Box<dyn EditorWindow>, String> {
+    let plugin = instance(main, d)?;
     let raw = plugin.plugin;
     let ids: Vec<u32> = d.params.iter().map(|p| p.id.parse().unwrap_or(u32::MAX)).collect();
     let mut editor = Editor {
@@ -430,5 +439,5 @@ fn open_here(d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn 
     for (index, value) in values.iter().enumerate() {
         editor.set_param(index, *value);
     }
-    Ok(Box::new(crate::editor::add(Box::new(editor), events, post)))
+    Ok(Box::new(crate::editor::add(Box::new(editor), events, post_to(main))))
 }

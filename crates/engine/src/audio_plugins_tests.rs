@@ -152,6 +152,42 @@ fn gain(path: &str) -> PluginDescriptor {
     }
 }
 
+/// The mode of each start, in order.
+static MODES: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+
+/// While set, an instance started offline halves its output, so a mix shows which mode ran.
+static HALVE_OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A [`Gain`] started offline.
+struct Offline(Gain);
+
+impl PluginInstance for Offline {
+    fn set_param(&mut self, index: usize, value: f64) {
+        self.0.set_param(index, value);
+    }
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        self.0.process(channels);
+        if HALVE_OFFLINE.load(std::sync::atomic::Ordering::SeqCst) {
+            channels.iter_mut().for_each(|c| c.iter_mut().for_each(|v| *v *= 0.5));
+        }
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn latency(&self) -> usize {
+        self.0.latency()
+    }
+    fn output_channels(&self) -> usize {
+        self.0.output_channels()
+    }
+    fn failure(&self) -> Option<&str> {
+        self.0.failure()
+    }
+    fn block_failure(&self) -> Option<&str> {
+        self.0.block_failure()
+    }
+}
+
 impl PluginHost for StandIn {
     fn formats(&self) -> Vec<PluginFormat> {
         vec![PluginFormat::Clap]
@@ -163,10 +199,37 @@ impl PluginHost for StandIn {
         let plugins = folders.iter().filter(|(_, p)| p.ends_with("with-gain")).map(|(_, p)| gain(&p.join("gain.clap").to_string_lossy())).collect();
         ScanReport { plugins, failures: Vec::new(), folders: folders.to_vec() }
     }
+    fn scan_watched(&self, folders: &[(PluginFormat, PathBuf)], watch: &mut dyn filmcraft_render::plugins::ScanWatch) -> ScanReport {
+        let mut report = self.scan(folders);
+        let mut left = Vec::new();
+        report.plugins.retain(|p| {
+            let file = PathBuf::from(&p.path);
+            match watch.reading(&file) {
+                Some(why) => {
+                    left.push((file, why));
+                    false
+                }
+                None => {
+                    watch.read();
+                    true
+                }
+            }
+        });
+        report.failures.extend(left);
+        report
+    }
     fn executable_identity(&self, plugin: &PluginDescriptor) -> Option<(String, u64, u128)> {
         Some((plugin.path.clone(), IDENTITY.load(std::sync::atomic::Ordering::SeqCst), 0))
     }
-    fn instantiate(&self, plugin: &PluginDescriptor, _sr: f32, _channels: usize, _max_block: usize) -> std::result::Result<Box<dyn PluginInstance>, String> {
+    fn instantiate(
+        &self,
+        plugin: &PluginDescriptor,
+        _sr: f32,
+        _channels: usize,
+        _max_block: usize,
+        offline: bool,
+    ) -> std::result::Result<Box<dyn PluginInstance>, String> {
+        MODES.lock().unwrap_or_else(|e| e.into_inner()).push(offline);
         if UPDATED_ON_START.swap(false, std::sync::atomic::Ordering::SeqCst) {
             IDENTITY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -174,7 +237,10 @@ impl PluginHost for StandIn {
             filmcraft_project::plugin::set_scanned(vec![gain("/plugins/elsewhere/gain.clap")]);
             return Err(filmcraft_render::plugins::LIST_CHANGED.into());
         }
-        if plugin.path.contains("with-gain") && !REFUSE.load(std::sync::atomic::Ordering::SeqCst) { Ok(Box::new(Gain::new())) } else { Err("not here".into()) }
+        if !plugin.path.contains("with-gain") || REFUSE.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("not here".into());
+        }
+        Ok(if offline { Box::new(Offline(Gain::new())) } else { Box::new(Gain::new()) })
     }
 }
 
@@ -1139,4 +1205,196 @@ fn a_plugin_on_the_mix_is_heard_and_its_latency_compensated() {
     let k = 10f32.powf(-6.0 / 20.0);
     let aligned = dry.iter().flatten().zip(wet.iter().flatten()).all(|(d, w)| (d * k - w).abs() < 1e-3);
     assert!(aligned, "the Mix insert lowers every sample in place");
+}
+
+/// RMS (dB) of the mix's `n` samples from `start`, as playback renders them or written out.
+fn mix_db_at(s: &Session, start: i64, n: usize, offline: bool) -> f64 {
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let q = s.active_sequence().unwrap();
+    let b = if offline {
+        filmcraft_render::audio::mix_sequence(&s.project, q, start, n, &filmcraft_render::OfflineSources(&provider))
+    } else {
+        filmcraft_render::audio::mix_sequence(&s.project, q, start, n, &provider)
+    };
+    let all: Vec<f32> = b.channels.iter().flatten().copied().collect();
+    let rms = (all.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / all.len().max(1) as f64).sqrt();
+    20.0 * rms.max(1e-12).log10()
+}
+
+#[test]
+fn an_export_and_render_audio_start_plugins_offline_and_playback_does_not() {
+    let _turn = turn();
+    let mut s = demo();
+    let tmp = tempfile::TempDir::new().unwrap();
+    s.previews.set_dir(Some(tmp.path().join("previews")));
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    let start = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.start;
+    s.edit_sequence("marks", |q, _, _| {
+        q.mark_in = Some(start);
+        q.mark_out = Some(start + filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND / 2));
+        Ok(())
+    })
+    .unwrap();
+    let modes = || std::mem::take(&mut *MODES.lock().unwrap_or_else(|e| e.into_inner()));
+    modes();
+    let _ = mix_db(&s, 48_000);
+    let playback = modes();
+    assert!(!playback.is_empty() && !playback.contains(&true), "{playback:?}");
+    let path = tmp.path().join("out.wav").to_string_lossy().into_owned();
+    s.execute("file.exportMedia", json!({"path": path, "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "wait": true})).unwrap();
+    let export = modes();
+    assert!(!export.is_empty() && !export.contains(&false), "export: {export:?}");
+    // (the export's idle instance would serve the preview: a rescan retires it)
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    modes();
+    s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
+    let preview = modes();
+    assert!(!preview.is_empty() && !preview.contains(&false), "Render Audio: {preview:?}");
+    // AAF / OMF essence rendered with the clip effects is written out too
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    modes();
+    let path = tmp.path().join("out.omf").to_string_lossy().into_owned();
+    let seq = s.state.active_sequence.unwrap();
+    s.execute("file.exportOmf", json!({"path": path, "renderAudioEffects": true, "handles": 0, "sequence": seq.0})).unwrap();
+    let omf = modes();
+    assert!(!omf.is_empty() && !omf.contains(&false), "OMF: {omf:?}");
+}
+
+#[test]
+fn playback_and_a_written_out_render_never_continue_each_others_plugins() {
+    let _turn = turn();
+    const N: usize = 4800;
+    for on_track in [false, true] {
+        let mut s = demo();
+        s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+        let reference: Vec<f64> = (0..3).map(|i| mix_db_at(&s, i * N as i64, N, false)).collect();
+        if on_track {
+            let e = filmcraft_project::find_effect("plugin:clap:test.engine-gain").unwrap().instance();
+            let seq = s.state.active_sequence.unwrap();
+            let mut p = (*s.project).clone();
+            p.sequence_mut(seq).unwrap().audio_tracks[0].effects.push(e);
+            s.project = Arc::new(p);
+        } else {
+            let clip = a1_clip(&s);
+            s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+        }
+        HALVE_OFFLINE.store(true, std::sync::atomic::Ordering::SeqCst);
+        // each request starts where the one before, in the other mode, ended
+        let heard = mix_db_at(&s, 0, N, false);
+        let written = mix_db_at(&s, N as i64, N, true);
+        let again = mix_db_at(&s, 2 * N as i64, N, false);
+        HALVE_OFFLINE.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!((heard - reference[0]).abs() < 0.01, "track {on_track}: {heard} {reference:?}");
+        assert!(reference[1] - written > 1.0, "track {on_track}: the offline instance ran: {written} {reference:?}");
+        assert!((again - reference[2]).abs() < 0.01, "track {on_track}: the realtime one ran: {again} {reference:?}");
+    }
+}
+
+/// A stand-in whose scan reads the file `a.clap` of a CLAP folder, then `b.clap`, telling the
+/// watch; `seen` gets what was read and what was saved by then.
+fn watched_reads(watch: &mut dyn filmcraft_render::plugins::ScanWatch, folder: &std::path::Path, read: &mut Vec<String>) -> Vec<String> {
+    let mut left_alone = Vec::new();
+    for name in ["a.clap", "b.clap"] {
+        match watch.reading(&folder.join(name)) {
+            Some(why) => left_alone.push(why),
+            None => {
+                read.push(name.into());
+                watch.read();
+            }
+        }
+    }
+    left_alone
+}
+
+#[test]
+fn a_file_a_scan_stopped_in_is_left_alone_until_it_changes() {
+    use crate::audio_plugins::marker::{CRASHED_FILE, LOCK_FILE, Marker, SCANNING_FILE};
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (data, plugins) = (tmp.path().join("data"), tmp.path().join("plugins"));
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(plugins.join("a.clap"), "one").unwrap();
+    std::fs::write(plugins.join("b.clap"), "two").unwrap();
+    // a scan that ends leaves no note
+    let mut read = Vec::new();
+    assert!(watched_reads(&mut Marker::open(&data), &plugins, &mut read).is_empty());
+    assert!(!data.join(SCANNING_FILE).exists());
+    // a crash while reading a.clap: the note stays, the process (and its lock) ends
+    let mut crashed = Marker::open(&data);
+    assert!(filmcraft_render::plugins::ScanWatch::reading(&mut crashed, &plugins.join("a.clap")).is_none());
+    drop(crashed);
+    assert!(data.join(SCANNING_FILE).exists());
+    for scan in ["the next", "and the one after"] {
+        let mut read = Vec::new();
+        let left = watched_reads(&mut Marker::open(&data), &plugins, &mut read);
+        assert_eq!(read, ["b.clap"], "{scan} scan");
+        assert!(left.len() == 1 && left[0].contains("crashed during the last scan"), "{left:?}");
+    }
+    // an updated plug-in is read again
+    std::fs::write(plugins.join("a.clap"), "a newer one").unwrap();
+    let mut read = Vec::new();
+    assert!(watched_reads(&mut Marker::open(&data), &plugins, &mut read).is_empty());
+    assert_eq!(read, ["a.clap", "b.clap"]);
+    assert_eq!(std::fs::read_to_string(data.join(CRASHED_FILE)).unwrap(), "[]");
+    // a note whose scan still runs (its lock is held) is no crash
+    let mut running = Marker::open(&data);
+    assert!(filmcraft_render::plugins::ScanWatch::reading(&mut running, &plugins.join("a.clap")).is_none());
+    assert!(data.join(LOCK_FILE).exists());
+    let mut read = Vec::new();
+    assert!(watched_reads(&mut Marker::open(&data), &plugins, &mut read).is_empty());
+    assert!(data.join(SCANNING_FILE).exists(), "the other scan's note is not touched");
+}
+
+#[test]
+fn each_format_is_saved_as_it_ends_and_a_cancelled_scan_puts_the_old_list_back() {
+    let _turn = turn();
+    filmcraft_render::plugins::install(Arc::new(StandIn));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
+    let mut old = gain("/plugins/old/gain.vst3");
+    old.uid = "old".into();
+    let list = crate::audio_plugins::SavedScan { plugins: vec![old], ..Default::default() };
+    crate::audio_plugins::write_cache(&dir, &list).unwrap();
+    let cache = dir.join(crate::audio_plugins::CACHE_FILE);
+    let previous = std::fs::read_to_string(&cache).unwrap();
+    // two formats, read in their sorted order: VST3 (where the stand-in finds a plug-in), then CLAP
+    let folders = vec![(PluginFormat::Vst3, PathBuf::from("/plugins/with-gain")), (PluginFormat::Clap, PathBuf::from("/plugins/empty"))];
+    assert!(PluginFormat::Vst3 < PluginFormat::Clap);
+    let midway = std::sync::Mutex::new(String::new());
+    let found = crate::audio_plugins::scan_with(&folders, Some(&dir), &|i, _, _| {
+        if i == 1 {
+            *midway.lock().unwrap() = std::fs::read_to_string(&cache).unwrap();
+        }
+        i == 0
+    });
+    assert!(found.is_none(), "cancelled after the first format");
+    let midway = midway.into_inner().unwrap();
+    assert_ne!(midway, previous, "VST3 was saved as it ended");
+    let midway: crate::audio_plugins::SavedScan = serde_json::from_str(&midway).unwrap();
+    let uids: Vec<&str> = midway.plugins.iter().map(|p| p.uid.as_str()).collect();
+    // what was found, and the old entries of the format still to read
+    assert_eq!(uids, ["test.engine-gain", "old"]);
+    assert_eq!(std::fs::read_to_string(&cache).unwrap(), previous, "cancel keeps the previous list");
+    // and a scan that goes on ends with the whole result
+    let found = crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).unwrap();
+    assert!(found.saved, "{:?}", found.save_error);
+}
+
+#[test]
+fn a_scan_leaves_alone_the_file_the_last_one_stopped_in() {
+    use crate::audio_plugins::marker::SCANNING_FILE;
+    let _turn = turn();
+    filmcraft_render::plugins::install(Arc::new(StandIn));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
+    // what a scan that crashed while reading the file leaves behind
+    let note = serde_json::json!({"path": "/plugins/with-gain/gain.clap", "size": 0, "modified": 0});
+    std::fs::write(dir.join(SCANNING_FILE), note.to_string()).unwrap();
+    let folders = vec![(PluginFormat::Clap, PathBuf::from("/plugins/with-gain"))];
+    for scan in ["the next", "the one after"] {
+        let found = crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).unwrap();
+        assert!(found.plugins.is_empty(), "{scan} scan read it: {:?}", found.plugins);
+        assert!(found.failures.iter().any(|(p, why)| p.ends_with("gain.clap") && why.contains("crashed")), "{scan}: {:?}", found.failures);
+    }
 }

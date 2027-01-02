@@ -920,8 +920,11 @@ pub fn info_json(name: &str, path: Option<&str>, info: &filmcraft_media::MediaIn
             v["video"]["dolbyVisionLabel"] = json!(dv.label(String::from));
         }
     }
+    let stream = |a: &filmcraft_media::AudioStreamInfo| json!({"codec": a.codec, "sampleRate": a.sample_rate, "channels": a.channels, "bitsPerSample": a.bits_per_sample});
     if let Some(a) = info.audio() {
-        v["audio"] = json!({"codec": a.codec, "sampleRate": a.sample_rate, "channels": a.channels, "bitsPerSample": a.bits_per_sample});
+        // `audio` is the first stream; `audioStreams` lists them all (an MXF has one per sound track)
+        v["audio"] = stream(a);
+        v["audioStreams"] = info.audio_streams.iter().map(stream).collect();
     }
     v
 }

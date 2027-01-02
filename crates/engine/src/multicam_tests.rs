@@ -797,6 +797,34 @@ fn recorded_video_only_cut_keeps_audio_for_a_later_camera_edit() {
 }
 
 #[test]
+fn cut_to_camera_in_the_first_half_of_a_dissolve_does_not_change_the_picture_before_the_playhead() {
+    let (mut s, _, _, _) = mc_session("switch");
+    s.execute("multicam.cutToCamera", json!({"frame": 48, "camera": 2})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (48, 1)]);
+    let first = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("sequence.applyVideoTransition", json!({"clip": first, "edge": "out", "frames": 24})).unwrap();
+    let transitions = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.len();
+    assert_eq!(transitions(&s), 1);
+    s.execute("multicam.cutToCamera", json!({"frame": 42, "camera": 3})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (42, 2), (48, 1)]);
+    assert_eq!(transitions(&s), 0, "the outgoing side of the dissolve would play the new angle before the playhead");
+}
+
+#[test]
+fn cut_to_camera_in_the_second_half_of_a_dissolve_does_not_move_it() {
+    let (mut s, _, _, _) = mc_session("switch");
+    s.execute("multicam.cutToCamera", json!({"frame": 48, "camera": 2})).unwrap();
+    let first = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("sequence.applyVideoTransition", json!({"clip": first, "edge": "out", "frames": 24})).unwrap();
+    let spans = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().map(|t| (t.start, t.duration)).collect::<Vec<_>>();
+    let before = spans(&s);
+    assert_eq!(before.len(), 1);
+    s.execute("multicam.cutToCamera", json!({"frame": 54, "camera": 3})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (48, 1), (54, 2)]);
+    assert_eq!(spans(&s), before);
+}
+
+#[test]
 fn recorded_audio_change_keeps_its_matching_picture_edit() {
     let (mut s, _, _, _) = mc_session("switch");
     s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();

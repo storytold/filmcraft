@@ -24,7 +24,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
 use filmcraft_project::plugin::{PluginDescriptor, PluginFormat, PluginParam, PluginParamKind};
-use filmcraft_render::plugins::PluginInstance;
+use filmcraft_render::plugins::{PluginInstance, ScanWatch};
 
 type OSStatus = i32;
 type AudioComponent = *mut c_void;
@@ -58,7 +58,11 @@ const PROP_STREAM_FORMAT: u32 = 8;
 const PROP_LATENCY: u32 = 12;
 const PROP_MAX_FRAMES: u32 = 14;
 const PROP_PARAMETER_VALUE_STRINGS: u32 = 16;
+/// `kAudioUnitProperty_TailTime`.
+const PROP_TAIL_TIME: u32 = 20;
 const PROP_SET_RENDER_CALLBACK: u32 = 23;
+/// `kAudioUnitProperty_OfflineRender`.
+const PROP_OFFLINE_RENDER: u32 = 37;
 
 const SCOPE_GLOBAL: u32 = 0;
 const SCOPE_INPUT: u32 = 1;
@@ -672,6 +676,16 @@ impl Unit {
         (v.clamp(0.0, 3600.0) * self.sample_rate).round() as usize
     }
 
+    /// `kAudioUnitProperty_TailTime` in samples; `None` without the property.
+    fn tail(&self) -> Option<usize> {
+        let mut v = 0f64;
+        let mut size = std::mem::size_of::<f64>() as u32;
+        // SAFETY: the unit is live; the property is a `Float64`; `v` and `size` are locals of the
+        // right types.
+        let st = unsafe { AudioUnitGetProperty(self.unit, PROP_TAIL_TIME, SCOPE_GLOBAL, 0, (&mut v as *mut f64).cast(), &mut size) };
+        (st == 0 && v.is_finite() && v >= 0.0).then(|| (v.min(3600.0) * self.sample_rate).round() as usize)
+    }
+
     fn set_param(&self, id: u32, value: f32) {
         // SAFETY: the unit is live; the call only takes plain values.
         unsafe { AudioUnitSetParameter(self.unit, id, SCOPE_GLOBAL, 0, value, 0) };
@@ -825,7 +839,7 @@ fn split_name(full: &str) -> (String, String) {
 }
 
 /// Every registered effect unit that opens, with its parameters.
-pub(crate) fn scan() -> (Vec<PluginDescriptor>, Vec<(String, String)>) {
+pub(crate) fn scan(watch: &mut dyn ScanWatch) -> (Vec<PluginDescriptor>, Vec<(String, String)>) {
     let mut found = Vec::new();
     let mut failures = Vec::new();
     for ty in [TYPE_EFFECT, TYPE_MUSIC_EFFECT] {
@@ -834,7 +848,13 @@ pub(crate) fn scan() -> (Vec<PluginDescriptor>, Vec<(String, String)>) {
             let desc =
                 AudioComponentDescription { component_type: c.ty, component_sub_type: c.subtype, component_manufacturer: c.manufacturer, ..Default::default() };
             let (vendor, name) = split_name(&c.name);
+            // by version too: an updated unit is read again
+            if let Some(why) = watch.reading(std::path::Path::new(&format!("Audio Unit {uid} version {}", c.version))) {
+                failures.push((uid, why));
+                continue;
+            }
             let opened = std::panic::catch_unwind(|| Unit::new(desc).map(|u| u.params()));
+            watch.read();
             match opened {
                 Ok(Ok(raw)) => found.push(PluginDescriptor {
                     format: PluginFormat::AudioUnit,
@@ -883,13 +903,13 @@ impl PluginInstance for AuInstance {
         if n == 0 || channels.is_empty() {
             return;
         }
-        let last = channels.len() - 1;
         {
             // SAFETY: no render is running while we hold `&mut self` (see `Unit::configure`).
             let input = unsafe { &mut *self.unit.input };
+            let width = input.bufs.len();
             for (i, buf) in input.bufs.iter_mut().enumerate() {
-                if let (Some(dst), Some(src)) = (buf.get_mut(..n), channels.get(i.min(last)).and_then(|c| c.get(..n))) {
-                    dst.copy_from_slice(src);
+                if let Some(dst) = buf.get_mut(..n) {
+                    crate::feed(dst, channels, i, width);
                 }
             }
         }
@@ -933,12 +953,20 @@ impl PluginInstance for AuInstance {
     fn latency(&self) -> usize {
         self.latency
     }
+
+    fn tail(&self) -> Option<usize> {
+        self.unit.tail()
+    }
 }
 
 /// Opens and starts the unit for `d`.
-pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let desc = parse_uid(&d.uid).ok_or("bad Audio Unit id")?;
     let mut unit = Unit::new(desc)?;
+    if offline {
+        // set before the unit is initialised; a unit without the property refuses it, which is fine
+        let _ = unit.set_property(PROP_OFFLINE_RENDER, SCOPE_GLOBAL, 0, &1u32);
+    }
     unit.configure(f64::from(sample_rate), max_block, channels)?;
     let latency = unit.latency();
     let ids = d.params.iter().map(|p| p.id.parse::<u32>().ok()).collect();

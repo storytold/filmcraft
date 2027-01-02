@@ -25,7 +25,17 @@ mod native {
     use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
     #[cfg(target_os = "linux")]
     use filmcraft_render::plugins::{EditorEvents, EditorWindow};
-    use filmcraft_render::plugins::{PluginHost, PluginInstance, ScanReport};
+    use filmcraft_render::plugins::{PluginHost, PluginInstance, ScanReport, ScanWatch};
+
+    /// A scan nobody watches.
+    struct Unwatched;
+
+    impl ScanWatch for Unwatched {
+        fn reading(&mut self, _: &Path) -> Option<String> {
+            None
+        }
+        fn read(&mut self) {}
+    }
 
     /// The host [`register`] installs.
     pub struct Host;
@@ -79,6 +89,10 @@ mod native {
         }
 
         fn scan(&self, folders: &[(PluginFormat, PathBuf)]) -> ScanReport {
+            self.scan_watched(folders, &mut Unwatched)
+        }
+
+        fn scan_watched(&self, folders: &[(PluginFormat, PathBuf)], watch: &mut dyn ScanWatch) -> ScanReport {
             let mut report = ScanReport { folders: folders.to_vec(), ..ScanReport::default() };
             // by format too: one library may be both a `.clap` and a `.vst3` (links to one file)
             let mut seen: Vec<(PluginFormat, PathBuf)> = Vec::new();
@@ -96,7 +110,14 @@ mod native {
                         continue;
                     }
                     seen.push((*format, bundle.clone()));
-                    match scan_one(*format, &bundle) {
+                    if let Some(why) = watch.reading(&bundle) {
+                        log::warn!("audio plug-in scan: {}: {why}", bundle.display());
+                        report.failures.push((bundle, why));
+                        continue;
+                    }
+                    let read = scan_one(*format, &bundle);
+                    watch.read();
+                    match read {
                         Ok((found, refused)) => {
                             report.plugins.extend(found);
                             for why in refused {
@@ -114,7 +135,7 @@ mod native {
             #[cfg(target_os = "macos")]
             if folders.iter().any(|(f, _)| *f == PluginFormat::AudioUnit) {
                 // the system knows every registered unit, wherever its bundle is
-                match std::panic::catch_unwind(crate::au::scan) {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::au::scan(watch))) {
                     Ok((found, failed)) => {
                         report.plugins.extend(found);
                         for (uid, why) in failed {
@@ -128,18 +149,25 @@ mod native {
             report
         }
 
-        fn instantiate(&self, plugin: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+        fn instantiate(
+            &self,
+            plugin: &PluginDescriptor,
+            sample_rate: f32,
+            channels: usize,
+            max_block: usize,
+            offline: bool,
+        ) -> Result<Box<dyn PluginInstance>, String> {
             if !(sample_rate.is_finite() && sample_rate > 0.0) || channels == 0 || max_block == 0 {
                 return Err("bad processing set-up".into());
             }
             let local = trusted(plugin)?;
             let plugin = &local;
             let run = || match plugin.format {
-                PluginFormat::Vst3 => crate::vst3::instantiate(plugin, sample_rate, channels, max_block),
-                PluginFormat::Clap => crate::clap::instantiate(plugin, sample_rate, channels, max_block),
-                PluginFormat::Lv2 => crate::lv2::instantiate(plugin, sample_rate, channels, max_block),
+                PluginFormat::Vst3 => crate::vst3::instantiate(plugin, sample_rate, channels, max_block, offline),
+                PluginFormat::Clap => crate::clap::instantiate(plugin, sample_rate, channels, max_block, offline),
+                PluginFormat::Lv2 => crate::lv2::instantiate(plugin, sample_rate, channels, max_block, offline),
                 #[cfg(target_os = "macos")]
-                PluginFormat::AudioUnit => crate::au::instantiate(plugin, sample_rate, channels, max_block),
+                PluginFormat::AudioUnit => crate::au::instantiate(plugin, sample_rate, channels, max_block, offline),
                 #[cfg(not(target_os = "macos"))]
                 PluginFormat::AudioUnit => Err("Audio Units are hosted on macOS only".into()),
             };
@@ -220,9 +248,30 @@ pub use native::{Host, register};
 #[cfg(target_arch = "wasm32")]
 pub fn register() {}
 
+/// Fills channel `i` of a plug-in's `width`-channel main input from the clip's `channels`. A mono
+/// plug-in hears the average of a stereo pair, so neither side is lost.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn feed(dst: &mut [f32], channels: &[&mut [f32]], i: usize, width: usize) {
+    match channels {
+        [] => dst.fill(0.0),
+        [l, r, ..] if width == 1 => {
+            for ((d, l), r) in dst.iter_mut().zip(l.iter()).zip(r.iter()) {
+                *d = 0.5 * (l + r);
+            }
+        }
+        all => {
+            for (d, s) in dst.iter_mut().zip(all[i.min(all.len() - 1)].iter()) {
+                *d = *s;
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod au;
+#[cfg(not(target_arch = "wasm32"))]
+mod bundle;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unsafe_code)]
 mod clap;

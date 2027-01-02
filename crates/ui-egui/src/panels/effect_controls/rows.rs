@@ -78,7 +78,11 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         let content = RowContent::Group { effect: idx };
         let missing =
             filmcraft_project::plugin::is_plugin_id(&e.effect).then(|| filmcraft_project::plugin::missing_reason(&e.effect, e.plugin.as_deref())).flatten();
-        let title = if missing.is_some() { tlf!("{name} (missing)", name = def.name) } else { effect_text(&e.effect, def.name) };
+        let title = if missing.is_some() {
+            tlf!("{name} (missing)", name = def.name)
+        } else {
+            effect_name(&e.effect, def.name, app.session.prefs.general.show_english_labels)
+        };
         b.infos.push(
             PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), title)
                 .selected(selected)
@@ -180,6 +184,12 @@ fn plugin_params_row(app: &FilmcraftApp, b: &mut RowsBuild, clip: ClipId, idx: u
 /// a plug-in's "Shape" never turns into a catalog entry's translation.
 pub(crate) fn effect_text(effect: &str, text: &str) -> String {
     if filmcraft_project::plugin::is_plugin_id(effect) { text.to_owned() } else { crate::i18n::t(text).to_owned() }
+}
+
+/// An effect's heading: a built-in effect's name follows the "show English labels" preference, a
+/// third-party plug-in's stays the vendor's.
+fn effect_name(effect: &str, name: &str, show_english: bool) -> String {
+    if filmcraft_project::plugin::is_plugin_id(effect) { name.to_owned() } else { crate::i18n::display_name(name, show_english).into_owned() }
 }
 
 /// Keep the visible property name first, including when the group heading has scrolled away.
@@ -306,7 +316,8 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
     let (up, down) = if def.intrinsic { (None, None) } else { crate::panels::effect_order::neighbours(it, *idx) };
     let mut move_to = None;
-    Menu::context(effect_text(&effect.effect, def.name), &out.items.response).show(ui, |ui, _| {
+    let title = effect_name(&effect.effect, def.name, app.session.prefs.general.show_english_labels);
+    Menu::context(title, &out.items.response).show(ui, |ui, _| {
         if let Some(up) = up
             && MenuItem::new(tl!("Move Up")).automation_key(format!("effectControls.effect.{}.moveUp", effect.effect)).show(ui).ran
         {
@@ -371,6 +382,8 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
         if matches!(event, RowEvent::Pressed) {
             app.ui.focused = crate::dock::PanelKind::EffectControls;
         }
+        // Set when the press picks a new effect or mask target: only an effect heading or an unselected mask row does.
+        let mut supersedes = false;
         let command = match content {
             RowContent::Group { effect: idx } => match event {
                 RowEvent::Open(open) => {
@@ -383,7 +396,10 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 }
                 RowEvent::Gate(_) => Some(("effects.toggleEnabled", json!({"clip": clip.0, "index": idx}))),
                 RowEvent::Reset => Some(("effects.reset", json!({"clip": clip.0, "index": idx}))),
-                RowEvent::Pressed => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
+                RowEvent::Pressed => {
+                    supersedes = true;
+                    Some(("effects.select", json!({"clip": clip.0, "effect": idx})))
+                }
                 _ => None,
             },
             RowContent::PluginParams { effect } => {
@@ -419,6 +435,7 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 }
                 RowEvent::Pressed => {
                     let selected = app.session.state.selected_mask == Some(filmcraft_engine::masks::MaskSel { clip, effect: *effect, mask: *mask });
+                    supersedes = !selected;
                     Some(("masks.select", if selected { json!({"none": true}) } else { json!({"clip": clip.0, "effect": effect, "mask": mask}) }))
                 }
                 _ => None,
@@ -456,10 +473,16 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
             }
             _ => None,
         };
-        if let Some((name, args)) = command
-            && let Err(err) = app.session.execute(name, args)
-        {
-            app.ui.status = err.to_string();
+        if let Some((name, args)) = command {
+            if let Err(err) = app.session.execute(name, args) {
+                app.ui.status = err.to_string();
+            } else if supersedes {
+                // A pressed effect heading or newly selected mask row is a newer target choice than any
+                // keys left selected in the lane. Clear those old keys only after the row selection
+                // succeeds; Select All after the press still creates a fresh keyframe selection for the
+                // panel's Delete path. Property-name presses and the mask deselect toggle keep the keys.
+                app.ui.keyframe_selection.clear();
+            }
         }
     }
 }

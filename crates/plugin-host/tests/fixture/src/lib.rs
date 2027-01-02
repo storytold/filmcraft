@@ -20,9 +20,9 @@ pub fn load_log() -> std::path::PathBuf {
 #[link_section = ".init_array"]
 static RECORD_LOAD: extern "C" fn() = record_load;
 
-/// Runs when the library is loaded: appends the path it was loaded from to [`load_log`].
+/// The path this library was loaded from.
 #[cfg(target_os = "linux")]
-extern "C" fn record_load() {
+fn own_path() -> Option<String> {
     #[repr(C)]
     struct DlInfo {
         fname: *const std::ffi::c_char,
@@ -36,13 +36,45 @@ extern "C" fn record_load() {
     let mut info = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
     // SAFETY: an address inside this library and an out-structure of the right layout.
     if unsafe { dladdr(record_load as *const c_void, &mut info) } == 0 || info.fname.is_null() {
-        return;
+        return None;
     }
     // SAFETY: dladdr gives a NUL-terminated path that lives as long as the mapping.
-    let path = unsafe { std::ffi::CStr::from_ptr(info.fname) }.to_string_lossy().into_owned();
+    Some(unsafe { std::ffi::CStr::from_ptr(info.fname) }.to_string_lossy().into_owned())
+}
+
+/// Runs when the library is loaded: appends the path it was loaded from to [`load_log`].
+#[cfg(target_os = "linux")]
+extern "C" fn record_load() {
     use std::io::Write;
+    let Some(path) = own_path() else { return };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(load_log()) {
         let _ = writeln!(f, "{path}");
+    }
+}
+
+/// The tail the VST3 and CLAP sides report, in samples: what a file `<library>.tail` says, else 0.
+pub(crate) fn tail_setting() -> u32 {
+    #[cfg(target_os = "linux")]
+    if let Some(text) = own_path().and_then(|p| std::fs::read_to_string(format!("{p}.tail")).ok()) {
+        return text.trim().parse().unwrap_or(0);
+    }
+    0
+}
+
+/// A slow module start, for the host's tests: while a file `<library>.hold` exists, the VST3 and
+/// CLAP entries
+/// wait (20 s at most), after saying so with a file `<library>.held`.
+#[cfg(target_os = "linux")]
+pub(crate) fn hold_entry() {
+    let Some(path) = own_path() else { return };
+    let hold = format!("{path}.hold");
+    if !std::path::Path::new(&hold).exists() {
+        return;
+    }
+    let _ = std::fs::write(format!("{path}.held"), "");
+    let start = std::time::Instant::now();
+    while std::path::Path::new(&hold).exists() && start.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -78,6 +110,7 @@ extern "system" fn BundleExit() -> bool {
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
 extern "system" fn ModuleEntry(_library_handle: *mut c_void) -> bool {
+    hold_entry();
     true
 }
 

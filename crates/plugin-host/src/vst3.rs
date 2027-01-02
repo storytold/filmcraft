@@ -238,8 +238,8 @@ fn modules() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)
 }
 
 /// The identity each loaded module's binary had when it was loaded, by path: what
-/// [`executable_identity`] reads, under a lock of its own (the module list's lock is held while a
-/// library loads and runs its entry code, which a playback thread must not wait for).
+/// [`executable_identity`] reads, under a lock of its own, so that a playback thread never waits
+/// for the module list.
 fn loaded_identities() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>> {
     static L: OnceLock<Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>>> = OnceLock::new();
     L.get_or_init(Default::default)
@@ -268,11 +268,12 @@ pub(crate) fn binary_of(bundle: &Path) -> PathBuf {
     if !bundle.is_dir() {
         return bundle.to_path_buf();
     }
+    if cfg!(target_os = "macos") {
+        return crate::bundle::macos_executable(bundle);
+    }
     let stem = bundle.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let contents = bundle.join("Contents");
-    if cfg!(target_os = "macos") {
-        contents.join("MacOS").join(stem)
-    } else if cfg!(windows) {
+    if cfg!(windows) {
         contents.join(if cfg!(target_arch = "aarch64") { "arm64-win" } else { "x86_64-win" }).join(format!("{stem}.vst3"))
     } else {
         contents.join(format!("{}-linux", std::env::consts::ARCH)).join(format!("{stem}.so"))
@@ -402,8 +403,11 @@ pub(crate) fn executable_identity(bundle: &Path) -> Option<(String, u64, u128)> 
     crate::folders::identity_for_key(&exe, loaded.unwrap_or_else(|| crate::folders::identity(&exe)))
 }
 
+/// The module of `bundle`, loaded on first use. Call on the bundle's [`ui_of`] thread: that makes
+/// loads of one bundle take turns, so the module list is not locked while a library loads and runs
+/// its entry code (which may be slow, and another plug-in must not wait for).
 fn load(bundle: &Path) -> Result<Arc<Module>, String> {
-    let mut list = modules().lock().unwrap_or_else(|e| e.into_inner());
+    let list = modules().lock().unwrap_or_else(|e| e.into_inner());
     let exe = binary_of(bundle);
     if let Some((_, loaded, m)) = list.iter().find(|(p, _, _)| p == bundle) {
         // the module loaded is the one on disk now: never an old binary read as the new version
@@ -412,6 +416,7 @@ fn load(bundle: &Path) -> Result<Arc<Module>, String> {
         }
         return Ok(Arc::clone(m));
     }
+    drop(list);
     let loaded = crate::folders::identity(&exe);
     if !exe.exists() {
         return Err(format!("no module binary at {}", exe.display()));
@@ -426,7 +431,7 @@ fn load(bundle: &Path) -> Result<Arc<Module>, String> {
         }
     };
     let module = Arc::new(Module { factory, _lib: lib });
-    list.push((bundle.to_path_buf(), loaded, Arc::clone(&module)));
+    modules().lock().unwrap_or_else(|e| e.into_inner()).push((bundle.to_path_buf(), loaded, Arc::clone(&module)));
     loaded_identities().lock().unwrap_or_else(|e| e.into_inner()).push((bundle.to_path_buf(), loaded));
     Ok(module)
 }
@@ -929,15 +934,28 @@ fn main_buses(component: &ComPtr<IComponent>) -> (u32, u32) {
     (count(int(BusDirections_::kInput)), count(int(BusDirections_::kOutput)))
 }
 
-/// The thread VST3's UI-thread calls are made on: loading modules, creating, initialising,
-/// configuring, activating and terminating components (the SDK's "UI-thread" calls). Processing,
-/// and `setProcessing`, stay on the renderer's threads.
-static UI: crate::ui_thread::UiThread = crate::ui_thread::UiThread::new("vst3-main");
+/// The thread a module's VST3 UI-thread calls are made on: loading it, creating, initialising,
+/// configuring, activating and terminating its components (the SDK's "UI-thread" calls).
+/// Processing, and `setProcessing`, stay on the renderer's threads.
+///
+/// One per module, and always the same one for a module: a scan that waits in one plug-in's entry
+/// code holds up that plug-in only, never the latency read or the start of another. (Modules stay
+/// loaded for the life of the process, so their threads do too.)
+fn ui_of(bundle: &Path) -> &'static crate::ui_thread::UiThread {
+    static UI: OnceLock<Mutex<Vec<(PathBuf, &'static crate::ui_thread::UiThread)>>> = OnceLock::new();
+    let mut list = UI.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, ui)) = list.iter().find(|(p, _)| p == bundle) {
+        return ui;
+    }
+    let ui: &'static crate::ui_thread::UiThread = Box::leak(Box::new(crate::ui_thread::UiThread::new("vst3-main")));
+    list.push((bundle.to_path_buf(), ui));
+    ui
+}
 
 /// The audio effects in one `.vst3` bundle or file.
 pub(crate) fn scan(bundle: &Path) -> Result<Vec<PluginDescriptor>, String> {
     let bundle = bundle.to_path_buf();
-    UI.run(move || scan_here(&bundle)).unwrap_or_else(|| Err("the scan failed".into()))
+    ui_of(&bundle.clone()).run(move || scan_here(&bundle)).unwrap_or_else(|| Err("the scan failed".into()))
 }
 
 fn scan_here(bundle: &Path) -> Result<Vec<PluginDescriptor>, String> {
@@ -1004,10 +1022,14 @@ unsafe impl Send for Parts {}
 
 /// A running component.
 struct Vst3Instance {
+    /// `kRealtime` or `kOffline`, as set up.
+    process_mode: i32,
     /// `None` only while dropping.
     parts: Option<Parts>,
     /// `setProcessing(true)` was sent (by the thread that processes).
     processing: bool,
+    /// Its module's [`ui_of`] thread.
+    ui: &'static crate::ui_thread::UiThread,
     changes: ComWrapper<Changes>,
     out_changes: ComWrapper<Changes>,
     /// Parameter ids by descriptor index.
@@ -1027,6 +1049,8 @@ struct Vst3Instance {
     sample_rate: f64,
     position: i64,
     latency: usize,
+    /// Its tail in samples, read with the latency (`None`: it never ends).
+    tail: Option<usize>,
     /// Parameter changes reached the plug-in since its latency was read: read it again.
     latency_stale: bool,
     /// Blocks in a row that delivered parameter changes since the latency was last read.
@@ -1043,13 +1067,15 @@ struct Vst3Instance {
 // the instance's own vectors.
 unsafe impl Send for Vst3Instance {}
 
-pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let d = d.clone();
-    UI.run(move || instantiate_here(&d, sample_rate, channels, max_block)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
+    ui_of(Path::new(&d.path))
+        .run(move || instantiate_here(&d, sample_rate, channels, max_block, offline))
+        .unwrap_or_else(|| Err("starting the plug-in failed".into()))
 }
 
 /// Creates, configures and activates the component (on the UI thread).
-fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let cid = parse_hex(&d.uid).ok_or("bad class id")?;
     let module = load(Path::new(&d.path))?;
     let host = ComWrapper::new(HostContext);
@@ -1107,8 +1133,10 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
             aux_ptrs[k][b as usize] = vec![std::ptr::null_mut(); width as usize];
         }
     }
+    // the same in the set-up and in every block, as the SDK requires
+    let mode = int(if offline { ProcessModes_::kOffline } else { ProcessModes_::kRealtime });
     let mut setup = ProcessSetup {
-        processMode: int(ProcessModes_::kRealtime),
+        processMode: mode,
         symbolicSampleSize: int(SymbolicSampleSizes_::kSample32),
         maxSamplesPerBlock: max_block as i32,
         sampleRate: f64::from(sample_rate),
@@ -1128,6 +1156,8 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
     // (`setProcessing` comes from the thread that processes, before its first block)
     // SAFETY: active processor.
     let latency = unsafe { processor.getLatencySamples() } as usize;
+    // SAFETY: as above.
+    let tail = tail_of(unsafe { processor.getTailSamples() });
     let n = d.params.len();
     let ids = d.params.iter().map(|p| p.id.parse::<u32>().unwrap_or(u32::MAX)).collect();
     let ins: Vec<Vec<f32>> = (0..c_in).map(|_| vec![0.0; max_block]).collect();
@@ -1141,6 +1171,7 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
     let mut inst = Vst3Instance {
         parts: Some(Parts { component, processor, _host: host }),
         processing: false,
+        ui: ui_of(Path::new(&d.path)),
         changes: ComWrapper::new(Changes::new(n)),
         out_changes: ComWrapper::new(Changes::new(n.max(64))),
         ids,
@@ -1153,8 +1184,10 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
         aux_ptrs,
         context,
         sample_rate: f64::from(sample_rate),
+        process_mode: mode,
         position: 0,
         latency,
+        tail,
         latency_stale: false,
         changed_blocks: 0,
         broken: None,
@@ -1163,6 +1196,12 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
     inst.in_ptrs = inst.ins.iter_mut().map(|c| c.as_mut_ptr()).collect();
     inst.out_ptrs = inst.outs.iter_mut().map(|c| c.as_mut_ptr()).collect();
     Ok(Box::new(inst))
+}
+
+/// `getTailSamples`' answer: `kInfiniteTail` is no length.
+fn tail_of(samples: u32) -> Option<usize> {
+    // (`kInfiniteTail`)
+    (samples != u32::MAX).then_some(samples as usize)
 }
 
 /// While every block delivers parameter changes, the latency is read again every this many blocks
@@ -1201,9 +1240,9 @@ impl Vst3Instance {
             unsafe { parts.processor.setProcessing(1) };
             self.processing = true;
         }
-        let last = channels.len() - 1;
+        let width = self.ins.len();
         for (i, buf) in self.ins.iter_mut().enumerate() {
-            buf[..n].copy_from_slice(&channels[i.min(last)][..n]);
+            crate::feed(&mut buf[..n], channels, i, width);
         }
         // (set again each block: a plug-in may write to these entries)
         for (k, b) in self.in_buses.iter_mut().enumerate() {
@@ -1235,7 +1274,7 @@ impl Vst3Instance {
         let changes = self.changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
         let out_changes = self.out_changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
         let mut data = ProcessData {
-            processMode: int(ProcessModes_::kRealtime),
+            processMode: self.process_mode,
             symbolicSampleSize: int(SymbolicSampleSizes_::kSample32),
             numSamples: n as i32,
             numInputs: self.in_buses.len() as i32,
@@ -1280,14 +1319,17 @@ impl Vst3Instance {
             return;
         }
         let Some(parts) = self.parts.take() else { return };
-        // `getLatencySamples` is a UI-thread call
-        let read = UI.run(move || {
+        // `getLatencySamples` and `getTailSamples` are UI-thread calls
+        let read = self.ui.run(move || {
             // SAFETY: an active processor.
             let latency = unsafe { parts.processor.getLatencySamples() } as usize;
-            (parts, latency)
+            // SAFETY: as above.
+            let tail = tail_of(unsafe { parts.processor.getTailSamples() });
+            (parts, latency, tail)
         });
         match read {
-            Some((parts, latency)) => {
+            Some((parts, latency, tail)) => {
+                self.tail = tail;
                 self.parts = Some(parts);
                 self.latency = latency;
             }
@@ -1334,7 +1376,7 @@ impl PluginInstance for Vst3Instance {
             self.processing = false;
         }
         // deactivating and activating again drops what it holds (on the UI thread)
-        let again = UI.run(move || {
+        let again = self.ui.run(move || {
             // SAFETY: an active, stopped component.
             let active = unsafe {
                 parts.component.setActive(0);
@@ -1364,6 +1406,10 @@ impl PluginInstance for Vst3Instance {
         self.latency
     }
 
+    fn tail(&self) -> Option<usize> {
+        self.tail
+    }
+
     fn reusable(&self) -> bool {
         self.broken.is_none() && self.parts.is_some()
     }
@@ -1383,7 +1429,7 @@ impl Drop for Vst3Instance {
         // deactivated (when active), terminated and released on the UI thread, in the order the
         // spec requires
         let active = self.active;
-        let _ = UI.run(move || {
+        let _ = self.ui.run(move || {
             // SAFETY: an initialised, stopped component, deactivated only when active, shut down once.
             unsafe {
                 if active {
@@ -1402,7 +1448,7 @@ mod tests {
 
     #[test]
     fn an_executable_identity_does_not_wait_for_a_module_loading() {
-        // a scan holds the module list while a library loads (its entry code may be slow)
+        // whoever holds the module list, a playback thread does not wait for it
         let held = modules().lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

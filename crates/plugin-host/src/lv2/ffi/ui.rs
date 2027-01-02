@@ -429,7 +429,7 @@ fn open_here(
     }
     // the instance shows the project's values before the UI reads it
     let instance = if ui.instance_access {
-        let mut instance = Box::new(start_instance(bundle, d, SAMPLE_RATE, 2, EDITOR_BLOCK)?);
+        let mut instance = Box::new(start_instance(bundle, d, SAMPLE_RATE, 2, EDITOR_BLOCK, false)?);
         for (index, value) in values.iter().enumerate() {
             instance.set_param(index, *value);
         }
@@ -498,7 +498,7 @@ fn open_here(
     for (index, value) in values.iter().enumerate() {
         editor.set_param(index, *value);
     }
-    Ok(Box::new(crate::editor::add(Box::new(editor), events, post)))
+    Ok(Box::new(crate::editor::add(Box::new(editor), events, Box::new(post))))
 }
 
 #[cfg(test)]

@@ -29,9 +29,10 @@ use vst3::Steinberg::{
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper};
 
-use super::{HostContext, IComponentTrait, Module, UI, host_unknown, load, ok, parse_hex, tuid_bytes};
+use super::{HostContext, IComponentTrait, Module, host_unknown, load, ok, parse_hex, tuid_bytes, ui_of};
 use crate::clap::x11;
-use crate::editor::{Hosted, Job};
+use crate::editor::Hosted;
+use crate::ui_thread::UiThread;
 
 /// The most event handlers or timers one view may register.
 const MAX_REGISTERED: usize = 64;
@@ -396,19 +397,16 @@ impl Drop for Editor {
 /// Whether `d`'s plug-in has an editor that embeds in an X11 window.
 pub(crate) fn probe(d: &PluginDescriptor) -> bool {
     let d = d.clone();
-    UI.run(move || Halves::new(&d).is_ok_and(|h| h.view().is_some())).unwrap_or(false)
-}
-
-fn post(job: Job) {
-    UI.post(job);
+    ui_of(Path::new(&d.path)).run(move || Halves::new(&d).is_ok_and(|h| h.view().is_some())).unwrap_or(false)
 }
 
 pub(crate) fn open(d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn EditorEvents>) -> Result<Box<dyn EditorWindow>, String> {
     let (d, title, values) = (d.clone(), title.to_string(), values.to_vec());
-    UI.run(move || open_here(&d, &title, &values, events)).unwrap_or_else(|| Err("opening the editor failed".into()))
+    let ui = ui_of(Path::new(&d.path));
+    ui.run(move || open_here(ui, &d, &title, &values, events)).unwrap_or_else(|| Err("opening the editor failed".into()))
 }
 
-fn open_here(d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn EditorEvents>) -> Result<Box<dyn EditorWindow>, String> {
+fn open_here(ui: &'static UiThread, d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn EditorEvents>) -> Result<Box<dyn EditorWindow>, String> {
     let halves = Halves::new(d)?;
     let frame = ComWrapper::new(Frame { asked: RefCell::default() });
     let handler = frame.to_com_ptr::<IComponentHandler>().ok_or("no component handler")?;
@@ -445,7 +443,7 @@ fn open_here(d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn 
         return Err("the editor did not embed in the window".into());
     }
     editor.attached = true;
-    Ok(Box::new(crate::editor::add(Box::new(editor), events, post)))
+    Ok(Box::new(crate::editor::add(Box::new(editor), events, Box::new(move |job| ui.post(job)))))
 }
 
 #[cfg(test)]

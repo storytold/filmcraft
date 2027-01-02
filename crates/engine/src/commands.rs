@@ -569,6 +569,8 @@ struct CompanionEdit<'a> {
     nth: usize,
     pid: &'a str,
     keyframe: bool,
+    /// Only an ordinary value edit needs to guard against creating an unintended edge key.
+    value_playhead: Option<Tick>,
     /// the value the edit wrote on the named clip
     new: &'a ParamValue,
     /// the named clip's value before the edit (before the drag, for a merged drag)
@@ -586,12 +588,15 @@ impl CompanionEdit<'_> {
         tail: Option<Tick>,
         baseline: Option<ParamValue>,
     ) -> std::result::Result<(), &'static str> {
+        let outside = self.value_playhead.is_some_and(|ph| !it.range().contains(ph));
         let oe = nth_effect_mut(it, self.effect_id, self.nth).ok_or("it has no such effect")?;
         let odef = oe.def().and_then(|d| d.param(self.pid)).cloned();
         if self.keyframe && odef.as_ref().is_some_and(|d| !d.animatable) {
             return Err("the parameter cannot be animated");
         }
         let now = match oe.params.get(self.pid) {
+            // Pinning to the nearest edge here would turn a flat animation into a ramp (#7352).
+            Some(prm) if outside && prm.is_animated() => return Err("the playhead is outside this animated clip"),
             Some(prm) => prm.value_at(omt),
             None => odef.as_ref().ok_or("it has no such parameter")?.default.clone(),
         };
@@ -1417,7 +1422,11 @@ fn import_paths(
             Ok(b) => {
                 if let Some(fmt) = crate::captions::detect(&path, &b) {
                     match crate::captions::import(s, &path, &b, fmt, None, None) {
-                        Ok(r) => reports.push(r),
+                        Ok(mut r) => {
+                            // which file the report is about, as a project's report says
+                            r["path"] = json!(path);
+                            reports.push(r);
+                        }
                         Err(e) => errors.push(format!("{path}: {e}")),
                     }
                 } else if let Some(fmt) = crate::interchange::detect(&path, &b) {
@@ -3955,7 +3964,8 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"speed": sp}))
         }),
         cmd!("timeline.razor", "Razor", [], None, r#"{"time":ticks,"track":"V1"|id?,"clip":id?}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
+            // a time between frames cuts on the nearest frame, as the Razor tool does
+            let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
             let tr = track_p(s, p, "track", "timeline.razor")?;
             let clip = clip_p(p, "clip");
             let n = if let Some(c) = clip {
@@ -4188,7 +4198,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"with":[id]? (other clips of the sequence that change by the same amount in the same undo step: a number or point moves by the difference, held inside the parameter's range, so a clip near the limit can move less; other values are copied; a Motion or Opacity that is switched off on such a clip is switched on; not with `mask`; a clip that is on a locked track, lacks the effect or the parameter, or whose value cannot take the change is left alone and listed under `skipped` in the result; a malformed list or an id of no clip in the sequence is an error),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"with":[id]? (other clips of the sequence that change by the same amount in the same undo step: a number or point moves by the difference, held inside the parameter's range, so a clip near the limit can move less; other values are copied; a Motion or Opacity that is switched off on such a clip is switched on; not with `mask`; a clip that is on a locked track, lacks the effect or the parameter, whose value cannot take the change, or, for an edit with neither an explicit time (`time`, `frame`, `seconds` or `timecode`) nor `keyframe: true`, whose parameter is animated and the playhead is outside the clip, is left alone and listed under `skipped` in the result; a malformed list or an id of no clip in the sequence is an error),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -4316,8 +4326,7 @@ fn build() -> Vec<CommandSpec> {
                         // Stabilize press analyses again
                         e.analysis = None;
                     }
-                    // the parameter's definition (a mask's own parameters have none)
-                    let def = if mask_arg.is_none() { e.def().and_then(|d| d.param(&pid)) } else { None };
+                    let def = crate::masks::target_def(e, &pq, &pid);
                     // a choice takes its option name as well as its index, as transition parameters do
                     let val = match (def.map(|d| &d.kind), &val) {
                         (Some(filmcraft_project::ParamKind::Choice(opts)), Value::String(name)) => {
@@ -4387,7 +4396,8 @@ fn build() -> Vec<CommandSpec> {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        let edit = CompanionEdit { effect_id: &eff_id, nth: eff_nth, pid: &pid, keyframe, new: &v, old: &p0 };
+                        let value_playhead = (at.is_none() && !keyframe).then_some(ph);
+                        let edit = CompanionEdit { effect_id: &eff_id, nth: eff_nth, pid: &pid, keyframe, value_playhead, new: &v, old: &p0 };
                         for t in q.all_tracks_mut() {
                             let locked = t.locked;
                             for oit in t.items.iter_mut().filter(|i| with_set.contains(&i.id)) {
@@ -5002,14 +5012,23 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => None,
         }
         .ok_or_else(|| bad("keyframe", "no such effect"))?;
-        // the parameter's hard range, as `effects.setParam` checks it (a mask's own parameters have no definition)
-        let range = if p.get("mask").is_none_or(Value::is_null) {
-            e.def().and_then(|d| d.param(&pid)).and_then(|d| match d.kind {
-                filmcraft_project::ParamKind::Float { min, max, .. } => Some((min, max)),
-                _ => None,
-            })
-        } else {
-            None
+        // the parameter's hard range, as `effects.setParam` checks it
+        let range = crate::masks::target_def(e, p, &pid).and_then(|d| match d.kind {
+            filmcraft_project::ParamKind::Float { min, max, .. } => Some((min, max)),
+            _ => None,
+        });
+        // `v` as a value of the kind of `like`, and refused outside the range
+        let typed = |like: &ParamValue, v: &Value| json_to_param(like, v).ok_or_else(|| bad("keyframe", "value has the wrong type"));
+        let in_range = |v: ParamValue| match (range, &v) {
+            (Some((min, max)), ParamValue::Float(x)) if !(min..=max).contains(x) => {
+                Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")))
+            }
+            _ => Ok(v),
+        };
+        // a stored keyframe can be outside the range and keeps the value it has; a new one has no stored value to keep
+        let allowed = |stored: &ParamValue, v: &Value| {
+            let v = typed(stored, v)?;
+            if v == *stored { Ok(v) } else { in_range(v) }
         };
         let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
@@ -5034,13 +5053,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                     {
                         let key = &mut prm.keyframes[i];
                         if let Some(v) = value {
-                            let v = json_to_param(&key.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
-                            if let (Some((min, max)), ParamValue::Float(x)) = (range, &v)
-                                && !(min..=max).contains(x)
-                            {
-                                return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
-                            }
-                            key.value = v;
+                            key.value = in_range(typed(&key.value, v)?)?;
                         }
                         if let Some(interp) = interp {
                             key.interp = interp;
@@ -5060,7 +5073,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                     let mut k = prm.keyframes.remove(i);
                     k.time = to;
                     if let Some(v) = p.get("value") {
-                        k.value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+                        k.value = allowed(&k.value, v)?;
                     }
                     prm.keyframes.retain(|x| x.time != to);
                     let at = prm.keyframes.partition_point(|x| x.time < to);
@@ -5071,7 +5084,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 let at = mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?;
                 let k = prm.keyframes.iter_mut().find(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
                 if let Some(v) = p.get("value") {
-                    k.value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+                    k.value = allowed(&k.value, v)?;
                 }
                 if let Some(x) = f64_p(p, "inInfluence") {
                     k.in_influence = x.clamp(0.01, 1.0);
@@ -5356,7 +5369,12 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
         return crate::captions::paste(s, insert);
     }
     let at = s.playhead();
-    let clip = s.state.clipboard.clone();
+    let mut clip = s.state.clipboard.clone();
+    for (kind, _, item) in &mut clip {
+        if *kind == TrackKind::Audio {
+            crate::clip_ops::fit_to_tracks(&s.project, item);
+        }
+    }
     let markers = if s.state.copy_paste_sequence_markers { s.state.clipboard_markers.clone() } else { Vec::new() };
     let transitions = s.state.clipboard_transitions.clone();
     let end = s.edit_sequence(if insert { "Paste Insert" } else { "Paste" }, |q, ctx, st| {

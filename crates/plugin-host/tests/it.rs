@@ -312,7 +312,7 @@ fn a_library_only_a_project_names_is_never_loaded() {
     };
     let host = filmcraft_plugin_host::Host;
     filmcraft_project::plugin::set_scanned(Vec::new());
-    let refused = host.instantiate(&saved, SR as f32, 2, 1024).err();
+    let refused = host.instantiate(&saved, SR as f32, 2, 1024, false).err();
     assert!(refused.as_deref().is_some_and(|r| r.contains("not in your scanned plug-ins")), "{refused:?}");
     assert!(!loaded(), "the library was not opened");
     // in a project the effect passes its audio through and says why
@@ -326,7 +326,7 @@ fn a_library_only_a_project_names_is_never_loaded() {
     assert!(reason.as_deref().is_some_and(|r| r.contains("not in your scanned plug-ins")), "{reason:?}");
     // once the scan knows the plug-in, the scanned library runs, never the project's
     filmcraft_project::plugin::set_scanned(report.plugins.clone());
-    assert!(host.instantiate(&saved, SR as f32, 2, 1024).is_err(), "a descriptor that is not the scan's entry is refused");
+    assert!(host.instantiate(&saved, SR as f32, 2, 1024, false).is_err(), "a descriptor that is not the scan's entry is refused");
     assert!(running(&e).is_running(), "the project's effect runs the scanned plug-in");
     assert!(!loaded(), "the scanned library ran, not the planted one");
 }
@@ -468,10 +468,10 @@ fn a_vst3_plugin_with_wider_main_buses_is_refused_not_truncated() {
     let set_channels = unsafe { lib.get::<extern "C" fn(i32)>(b"filmcraft_fixture_vst3_channels\0") }.unwrap();
     let host = filmcraft_plugin_host::Host;
     set_channels(6);
-    let refused = host.instantiate(&d, SR as f32, 2, 1024).err();
+    let refused = host.instantiate(&d, SR as f32, 2, 1024, false).err();
     set_channels(2);
     assert!(refused.as_deref().is_some_and(|r| r.contains("6 in and 6 out")), "{refused:?}");
-    assert!(host.instantiate(&d, SR as f32, 2, 1024).is_ok(), "stereo still runs");
+    assert!(host.instantiate(&d, SR as f32, 2, 1024, false).is_ok(), "stereo still runs");
 }
 
 #[test]
@@ -571,7 +571,7 @@ fn every_clap_port_gets_a_buffer_and_wider_main_ports_are_refused() {
     let lowered = level(&mut running(&e));
     // a 6-channel main port: refused
     set_ports(6, 1);
-    let refused = filmcraft_plugin_host::Host.instantiate(&d, SR as f32, 2, 1024).err();
+    let refused = filmcraft_plugin_host::Host.instantiate(&d, SR as f32, 2, 1024, false).err();
     set_ports(2, 1);
     assert!((lowered + 9.03 + 12.0).abs() < 0.5, "the side-chained plug-in ran: {lowered:.2} dB");
     assert!(refused.as_deref().is_some_and(|r| r.contains("6 channels")), "{refused:?}");
@@ -665,11 +665,11 @@ fn an_lv2_bundle_edited_after_the_scan_is_not_run_with_its_new_ports() {
     let (root, report) = scanned("lv2-edited");
     let d = find(&report, PluginFormat::Lv2).clone();
     let host = filmcraft_plugin_host::Host;
-    assert!(host.instantiate(&d, SR as f32, 2, 1024).is_ok());
+    assert!(host.instantiate(&d, SR as f32, 2, 1024, false).is_ok());
     // the gain port's range changes on disk: the scan's layout no longer describes it
     let dsp = root.join("lv2/Test Gain.lv2/dsp.ttl");
     std::fs::write(&dsp, DSP_TTL.replace("lv2:maximum 12.0", "lv2:maximum 24.0")).unwrap();
-    let refused = host.instantiate(&d, SR as f32, 2, 1024).err();
+    let refused = host.instantiate(&d, SR as f32, 2, 1024, false).err();
     assert!(refused.as_deref().is_some_and(|r| r.contains("rescan")), "{refused:?}");
     // the same parameters and channel counts, but an audio output and the latency port trade
     // indexes: the unchanged binary would write a block into a one-number buffer
@@ -678,7 +678,7 @@ fn an_lv2_bundle_edited_after_the_scan_is_not_run_with_its_new_ports() {
     let swapped = swapped.replace("lv2:index 9 ; lv2:symbol \"out_l\"", "lv2:index 6 ; lv2:symbol \"out_l\"");
     assert_ne!(swapped, DSP_TTL);
     std::fs::write(&dsp, swapped).unwrap();
-    let refused = host.instantiate(&d, SR as f32, 2, 1024).err();
+    let refused = host.instantiate(&d, SR as f32, 2, 1024, false).err();
     assert!(refused.as_deref().is_some_and(|r| r.contains("rescan")), "{refused:?}");
 }
 
@@ -735,7 +735,7 @@ fn the_host_refuses_a_descriptor_that_is_not_the_scans_entry() {
     // the caller resolved an older entry, with another parameter layout
     d.params.reverse();
     d.params.push(d.params[0].clone());
-    let refused = filmcraft_plugin_host::Host.instantiate(&d, SR as f32, 2, 1024).err();
+    let refused = filmcraft_plugin_host::Host.instantiate(&d, SR as f32, 2, 1024, false).err();
     assert_eq!(refused.as_deref(), Some(filmcraft_render::plugins::LIST_CHANGED));
 }
 
@@ -886,7 +886,7 @@ fn values_a_failed_clap_block_left_unread_are_pending() {
     let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
     // SAFETY: the fixture's export, of this type.
     let fail_blocks = unsafe { lib.get::<extern "C" fn(u32)>(b"filmcraft_fixture_clap_fail_blocks\0") }.unwrap();
-    let mut inst = filmcraft_plugin_host::Host.instantiate(&d, SR as f32, 2, 1024).unwrap();
+    let mut inst = filmcraft_plugin_host::Host.instantiate(&d, SR as f32, 2, 1024, false).unwrap();
     let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
     inst.set_param(0, -6.0);
     fail_blocks(1);
@@ -1113,6 +1113,19 @@ fn an_lv2_editor_takes_values_and_writes_them_back() {
     assert!(!window.is_open());
 }
 
+/// Ports nothing connects to, which only keep the indexes in sequence up to a later one.
+#[cfg(target_os = "linux")]
+fn unused_ports(indexes: std::ops::Range<u32>) -> String {
+    indexes
+        .map(|i| {
+            format!(
+                "[ a lv2:InputPort , <urn:filmcraft:test:Unused> ; lv2:portProperty lv2:connectionOptional ; \
+                 lv2:index {i} ; lv2:symbol \"unused_{i}\" ; lv2:name \"Unused {i}\" ] ,\n"
+            )
+        })
+        .collect()
+}
+
 /// The shape framework-built bundles have: the UI typed in the manifest, described in a file of
 /// its own, and requiring `instance-access`.
 #[cfg(target_os = "linux")]
@@ -1136,9 +1149,12 @@ fn an_lv2_editor_requiring_instance_access_edits_an_instance_of_its_own() {
     .unwrap();
     let dsp = DSP_TTL.replace("ui#ui> <urn:filmcraft:test-gain#ui>", "ui#ui> <urn:filmcraft:test-gain#instance-ui>").replace(
         "[ a lv2:OutputPort , lv2:ControlPort ; lv2:index 6",
-        "[ a lv2:OutputPort , atom:AtomPort ; atom:bufferType atom:Sequence ; atom:supports patch:Message ;\n\
-             lv2:index 8 ; lv2:symbol \"notify\" ; lv2:name \"Notify\" ] ,\n\
+        &format!(
+            "{}[ a lv2:OutputPort , atom:AtomPort ; atom:bufferType atom:Sequence ; atom:supports patch:Message ;\n\
+             lv2:index 12 ; lv2:symbol \"notify\" ; lv2:name \"Notify\" ] ,\n\
              [ a lv2:OutputPort , lv2:ControlPort ; lv2:index 6",
+            unused_ports(8..12)
+        ),
     );
     assert!(dsp.contains("instance-ui") && dsp.contains("lv2:index 8"));
     std::fs::write(bundle.join("dsp.ttl"), dsp).unwrap();
@@ -1175,4 +1191,299 @@ fn an_lv2_editor_outside_its_bundle_is_not_offered() {
     std::fs::write(bundle.join("dsp.ttl"), moved).unwrap();
     let host = filmcraft_plugin_host::Host;
     assert!(host.open_editor(lv2, "x", &[0.0, 0.0], Arc::new(Heard::default())).is_err());
+}
+
+/// One block through `fx`: the clip's channels are the constants of `levels`; what comes out, per
+/// channel (the fixtures' latency is only reported, not applied).
+fn constants_through(fx: &mut dyn AudioEffect, levels: &[f32]) -> Vec<f32> {
+    let mut chans: Vec<Vec<f32>> = levels.iter().map(|v| vec![*v; 256]).collect();
+    let mut refs: Vec<&mut [f32]> = chans.iter_mut().map(Vec::as_mut_slice).collect();
+    fx.process(&mut refs);
+    chans.iter().map(|c| c[200]).collect()
+}
+
+/// The LV2 bundle under `root` with its description edited by `edit`, scanned again.
+fn edited_lv2(root: &Path, edit: impl Fn(&str) -> String) -> PluginDescriptor {
+    let ttl = edit(DSP_TTL);
+    assert_ne!(ttl, DSP_TTL, "the edit applies");
+    std::fs::write(root.join("lv2/Test Gain.lv2/dsp.ttl"), ttl).unwrap();
+    let report = filmcraft_plugin_host::Host.scan(&install_folders(root));
+    filmcraft_project::plugin::set_scanned(report.plugins.clone());
+    find(&report, PluginFormat::Lv2).clone()
+}
+
+/// Further ports for the LV2 description (appended to the plug-in's).
+fn with_ports(ttl: &str, ports: &str) -> String {
+    ttl.replace("lv2:portProperty lv2:toggled ] .", &format!("lv2:portProperty lv2:toggled ] , {ports} ."))
+}
+
+/// `ttl` with the audio port at `index` turned into an optional one of a type no host knows (left
+/// unconnected; the indexes stay 0, 1, 2…).
+fn without_audio_port(ttl: &str, index: u32) -> String {
+    ttl.replace(
+        &format!("lv2:AudioPort ; lv2:index {index} ;"),
+        &format!("<urn:filmcraft:test:Unused> ; lv2:portProperty lv2:connectionOptional ; lv2:index {index} ;"),
+    )
+}
+
+/// A port at `index` that only keeps the indexes in sequence.
+const UNUSED_PORT_8: &str = "[ a lv2:InputPort , <urn:filmcraft:test:Unused> ; lv2:portProperty lv2:connectionOptional ; \
+     lv2:index 8 ; lv2:symbol \"unused\" ; lv2:name \"Unused\" ]";
+
+#[test]
+fn a_mono_plugin_hears_both_sides_of_a_stereo_clip() {
+    let _turn = turn();
+    let (root, _) = scanned("mono");
+    switches::set_main_width(&root, 1);
+    let mono = filmcraft_plugin_host::Host.scan(&install_folders(&root));
+    let lv2 = edited_lv2(&root, |t| without_audio_port(&without_audio_port(t, 1), 3));
+    filmcraft_project::plugin::set_scanned(mono.plugins.iter().filter(|d| d.format != PluginFormat::Lv2).cloned().chain([lv2]).collect());
+    let mut heard = Vec::new();
+    for format in [PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Lv2] {
+        let d = mono.plugins.iter().find(|d| d.format == format).unwrap_or_else(|| panic!("no mono {format:?}: {:?}", mono.failures));
+        let d = filmcraft_project::plugin::scanned_descriptor(&d.effect_id()).unwrap();
+        assert_eq!((d.inputs, d.outputs), (1, 1), "{format:?}");
+        // sound on the right only, as one microphone of a pair
+        let mut fx = running(&effect(&d, &[]));
+        let out = constants_through(&mut fx, &[0.0, 0.5]);
+        assert!(fx.is_running(), "{format:?}: {:?}", fx.passing_through());
+        heard.push((format, out));
+    }
+    switches::set_main_width(&root, 2);
+    for (format, out) in &heard {
+        // (every fixture's default gain is unity)
+        assert!(out.iter().all(|v| (v - 0.25).abs() < 1e-6), "{format:?}: both sides get the average of the two: {out:?}");
+    }
+}
+
+#[test]
+fn an_lv2_side_chain_is_silent_and_outputs_past_the_second_leave_the_surrounds() {
+    let _turn = turn();
+    let (root, _) = scanned("lv2-ports");
+    let d = edited_lv2(&root, |t| {
+        with_ports(
+            t,
+            &format!(
+                "{UNUSED_PORT_8} , [ a lv2:InputPort , lv2:AudioPort ; lv2:index 9 ; lv2:symbol \"sc\" ; lv2:name \"Side\" ] , \
+             [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 10 ; lv2:symbol \"out_3\" ; lv2:name \"Out 3\" ] , \
+             [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 11 ; lv2:symbol \"out_4\" ; lv2:name \"Out 4\" ]"
+            ),
+        )
+    });
+    assert_eq!((d.inputs, d.outputs), (3, 4));
+    let mut fx = filmcraft_render::plugins::instantiate(&effect(&d, &[]), SR, 6);
+    let clip = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6];
+    let out = constants_through(&mut fx, &clip);
+    assert_eq!(out, clip, "unity gain: L and R as they were (nothing from the third input), the surrounds untouched");
+}
+
+#[test]
+fn a_mono_lv2_plugin_with_a_declared_side_chain_averages_the_clip() {
+    let _turn = turn();
+    let (root, _) = scanned("lv2-side-chain");
+    let d = edited_lv2(&root, |t| {
+        with_ports(
+            &without_audio_port(&without_audio_port(t, 1), 3),
+            &format!(
+                "{UNUSED_PORT_8} , [ a lv2:InputPort , lv2:AudioPort ; lv2:index 9 ; lv2:symbol \"sc\" ; lv2:name \"Side\" ; lv2:portProperty lv2:isSideChain ]"
+            ),
+        )
+    });
+    let mut fx = running(&effect(&d, &[]));
+    assert_eq!(constants_through(&mut fx, &[0.0, 0.5]), [0.25, 0.25], "the average on the main input, silence on the side-chain");
+}
+
+#[test]
+fn an_offline_render_tells_every_format_and_a_realtime_one_does_not() {
+    let _turn = turn();
+    let (root, _) = scanned("offline");
+    let lv2 = edited_lv2(&root, |t| {
+        with_ports(
+            t,
+            "[ a lv2:InputPort , lv2:ControlPort ; lv2:index 8 ; lv2:symbol \"freewheel\" ; lv2:name \"Free wheel\" ; \
+             lv2:designation lv2:freeWheeling ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ]",
+        )
+    });
+    let report = filmcraft_plugin_host::Host.scan(&install_folders(&root));
+    let clap = find(&report, PluginFormat::Clap);
+    let vst3 = find(&report, PluginFormat::Vst3);
+    for offline in [true, false] {
+        switches::clap_render_mode(&root);
+        for d in [clap, vst3, &lv2] {
+            let mut inst = filmcraft_plugin_host::Host.instantiate(d, SR as f32, 2, 1024, offline).unwrap();
+            let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+            inst.process(&mut [&mut l, &mut r]);
+        }
+        // CLAP_RENDER_OFFLINE is 1 (a realtime render leaves the default); VST3's kRealtime is 0
+        // and kOffline 2
+        assert_eq!(switches::clap_render_mode(&root), if offline { 1 } else { -1 }, "clap.render");
+        let mode = if offline { 2 } else { 0 };
+        assert_eq!((switches::vst3_mode(&root, 0), switches::vst3_mode(&root, 1)), (mode, mode), "VST3 set-up and block");
+        assert_eq!(switches::lv2_free_wheeling(&root), i32::from(offline), "lv2:freeWheeling");
+    }
+}
+
+/// The fixture's switches and records, through its exports, in the copies the host loaded.
+#[allow(unsafe_code)]
+mod switches {
+    use std::path::Path;
+
+    /// The library the host loads from `path`: the same path, so the same loaded copy.
+    fn loaded(path: &Path) -> libloading::Library {
+        // SAFETY: the test fixture, whose initialisers are safe to run.
+        unsafe { libloading::Library::new(path) }.unwrap()
+    }
+
+    fn clap(root: &Path) -> libloading::Library {
+        loaded(&root.join("clap/FilmCraft/test-gain.clap"))
+    }
+
+    fn vst3(root: &Path) -> libloading::Library {
+        loaded(&root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH)))
+    }
+
+    /// The width of the CLAP and VST3 main ports.
+    pub fn set_main_width(root: &Path, channels: u32) {
+        let (clap, vst3) = (clap(root), vst3(root));
+        // SAFETY: the fixture's export, of this type.
+        let ports = unsafe { clap.get::<extern "C" fn(u32, u32)>(b"filmcraft_fixture_clap_ports\0") }.unwrap();
+        // SAFETY: as above.
+        let width = unsafe { vst3.get::<extern "C" fn(i32)>(b"filmcraft_fixture_vst3_channels\0") }.unwrap();
+        ports(channels, 1);
+        width(channels as i32);
+    }
+
+    /// The render mode set through `clap.render` since the last call (-1: none).
+    pub fn clap_render_mode(root: &Path) -> i32 {
+        let lib = clap(root);
+        // SAFETY: the fixture's export, of this type.
+        let f = unsafe { lib.get::<extern "C" fn() -> i32>(b"filmcraft_fixture_clap_render_mode\0") }.unwrap();
+        f()
+    }
+
+    /// The VST3 process mode of the last set-up (`which` 0) or block (1).
+    pub fn vst3_mode(root: &Path, which: u32) -> i32 {
+        let lib = vst3(root);
+        // SAFETY: the fixture's export, of this type.
+        let f = unsafe { lib.get::<extern "C" fn(u32) -> i32>(b"filmcraft_fixture_vst3_mode\0") }.unwrap();
+        f(which)
+    }
+
+    /// What the LV2 free-wheeling port held in the last block.
+    pub fn lv2_free_wheeling(root: &Path) -> i32 {
+        let lib = loaded(&root.join("lv2/Test Gain.lv2/test-gain.so"));
+        // SAFETY: the fixture's export, of this type.
+        let f = unsafe { lib.get::<extern "C" fn() -> i32>(b"filmcraft_fixture_lv2_free_wheeling\0") }.unwrap();
+        f()
+    }
+}
+
+/// A scan stuck in one module's entry must not hold up another module of the format: a changed
+/// setting, a block, and another instance starting.
+fn a_scan_waiting_in_one_module(format: PluginFormat, name: &str, latency: usize) {
+    let _turn = turn();
+    let (root, report) = scanned(name);
+    let d = find(&report, format);
+    let gain = d.params.iter().find(|p| p.name == "Gain").unwrap().id.clone();
+    let lowered = if format == PluginFormat::Vst3 { 0.1 } else { -12.0 };
+    let e = effect(d, &[]);
+    let mut fx = running(&e);
+    assert!(fx.is_running());
+    // a second module whose entry waits until the test lets it go
+    let slow = root.join("slow");
+    let binary =
+        if format == PluginFormat::Vst3 { slow.join(format!("Slow.vst3/Contents/{}-linux/Slow.so", std::env::consts::ARCH)) } else { slow.join("slow.clap") };
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::copy(library(), &binary).unwrap();
+    let binary = binary.canonicalize().unwrap().display().to_string();
+    let (hold, held) = (PathBuf::from(format!("{binary}.hold")), PathBuf::from(format!("{binary}.held")));
+    std::fs::write(&hold, "").unwrap();
+    let scan = std::thread::spawn(move || filmcraft_plugin_host::Host.scan(&[(format, slow)]));
+    let start = std::time::Instant::now();
+    while !held.exists() && start.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(held.exists(), "the scan is inside the slow module's entry");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        fx.set_param(&gain, lowered);
+        let (mut l, mut r) = (vec![0.25f32; 256], vec![0.25f32; 256]);
+        fx.process(&mut [&mut l, &mut r]);
+        fx.settle();
+        let latency = fx.latency();
+        // and another instance starts
+        let second = running(&e);
+        let _ = tx.send((latency, second.is_running()));
+    });
+    let live = rx.recv_timeout(std::time::Duration::from_secs(10));
+    let scan_still_waiting = !scan.is_finished();
+    std::fs::remove_file(&hold).unwrap();
+    let scanned_slow = scan.join().unwrap();
+    assert_eq!(live, Ok((latency, true)), "the live plug-in waited for the scan of another module");
+    assert!(scan_still_waiting);
+    assert_eq!(scanned_slow.plugins.len(), 1, "{:?}", scanned_slow.failures);
+}
+
+#[test]
+fn a_scan_waiting_in_one_vst3_module_does_not_hold_up_another() {
+    a_scan_waiting_in_one_module(PluginFormat::Vst3, "slow-vst3", 16);
+}
+
+#[test]
+fn a_scan_waiting_in_one_clap_module_does_not_hold_up_another() {
+    a_scan_waiting_in_one_module(PluginFormat::Clap, "slow-clap", 32);
+}
+
+#[test]
+fn the_run_up_after_a_jump_follows_the_tail_each_format_reports() {
+    let _turn = turn();
+    let (root, report) = scanned("tails");
+    let binaries = [format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH), "clap/FilmCraft/test-gain.clap".into()];
+    // what the fixture's VST3 and CLAP copies report, read from a file beside each
+    let set = |samples: u32| {
+        for b in &binaries {
+            let path = root.join(b).canonicalize().unwrap();
+            std::fs::write(format!("{}.tail", path.display()), samples.to_string()).unwrap();
+        }
+    };
+    let second = SR as usize;
+    for (reported, run_up) in [(3 * SR, 3 * second), (60 * SR, 10 * second), (u32::MAX, second / 2), (0, second / 2)] {
+        set(reported);
+        for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+            let mut fx = running(&effect(find(&report, format), &[]));
+            fx.settle();
+            assert_eq!(fx.tail(), run_up, "{format:?} reporting {reported}");
+        }
+    }
+    // LV2 has no way to say
+    assert_eq!(running(&effect(find(&report, PluginFormat::Lv2), &[])).tail(), second / 2);
+}
+
+#[test]
+fn a_file_the_scan_watch_refuses_is_never_loaded() {
+    use filmcraft_render::plugins::ScanWatch;
+
+    /// Refuses the CLAP file, and counts the others it hears begin and end.
+    struct Refuses(Vec<PathBuf>, usize);
+    impl ScanWatch for Refuses {
+        fn reading(&mut self, file: &Path) -> Option<String> {
+            self.0.push(file.to_path_buf());
+            file.extension().is_some_and(|e| e == "clap").then(|| "crashed during the last scan".into())
+        }
+        fn read(&mut self) {
+            self.1 += 1;
+        }
+    }
+
+    let _turn = turn();
+    let root = temp("watched");
+    let folders = install(&root);
+    let mut watch = Refuses(Vec::new(), 0);
+    let report = filmcraft_plugin_host::Host.scan_watched(&folders, &mut watch);
+    assert_eq!((watch.0.len(), watch.1), (3, 2), "every file is announced, the ones read also when done: {:?}", watch.0);
+    assert!(report.plugins.iter().all(|d| d.format != PluginFormat::Clap), "{:?}", report.plugins);
+    assert!(report.failures.iter().any(|(p, why)| p.ends_with("test-gain.clap") && why.contains("crashed")), "{:?}", report.failures);
+    let loads = std::fs::read_to_string(std::env::temp_dir().join(format!("filmcraft-fixture-loads-{}", std::process::id()))).unwrap_or_default();
+    assert!(loads.lines().any(|l| l.contains("plugins-watched") && l.ends_with("Test Gain.so")), "the load log records this test's loads: {loads}");
+    assert!(!loads.lines().any(|l| l.contains("plugins-watched") && l.ends_with("test-gain.clap")), "{loads}");
 }

@@ -35,7 +35,11 @@ and FilmCraft lists the effect units (`aufx`, `aumf`) the system knows.
   time, as a job (it shows with the other background jobs): the window keeps working, the status
   line says it is scanning, and when it ends the lists update and the status line says how many
   plug-ins it found. Below the button, the number of plug-ins found per format, and how many files
-  could not be read (the log says why). One scan runs at a time.
+  could not be read (the log says why). One scan runs at a time. The list is saved as each format
+  ends, so a crash later in the scan keeps what was found; a cancelled scan puts the previous list
+  back.
+  Each VST3 and CLAP module has its own "main thread" for loading and starting it, so one that is
+  slow to load does not hold up the plug-ins of other modules.
 
 The Effects panel's **Audio Plug-ins** folder has the same **Rescan Plug-in Folders** row.
 
@@ -103,6 +107,20 @@ runs through its instance.
 
 An editor is opened only for a plug-in the scan of this computer found, like processing; an LV2
 editor's binary must also lie inside the plug-in's bundle.
+
+## Export and Render Audio
+
+What is written out (a media export, the audio an AAF or OMF export renders, and Render Audio) is not heard as it renders, and FilmCraft
+tells each plug-in so, so that it may take as long as it needs: VST3 gets the `kOffline` process
+mode, CLAP `CLAP_RENDER_OFFLINE` through its `render` extension (unless it says it can only run in
+real time), LV2 1 on its `lv2:freeWheeling` port, and an Audio Unit the `OfflineRender` property.
+Playback runs them in real-time mode; the two never share a running instance.
+
+## macOS bundles
+
+The executable of a VST3 or CLAP bundle is the one its `Info.plist` names
+(`CFBundleExecutable`, read from an XML property list), else the one named like the bundle, else
+the only file in `Contents/MacOS`.
 
 ## Projects
 
@@ -174,14 +192,27 @@ The setting is `plugins.scanAtStartup`. A scan at startup loads whatever plug-in
 then, so only the person turns it on, in Settings ▸ Audio Plug-ins: `prefs.set` refuses to turn it
 on (it may turn it off).
 
+## Starting playback in the middle
+
+A plug-in that is started afresh (playback or a render from a point) first hears the audio before
+that point, so its echoes and reverb are already there. How much follows the tail it reports (VST3
+`getTailSamples`, CLAP `clap.tail`, Audio Unit tail time), on top of its latency: at least 0.5 s,
+at most 10 s. 0.5 s for a tail that never ends, and for LV2, which has no way to report one.
+Plug-ins in series are run up for the longest of their tails, not the sum.
+
 ## Limits
 
 - Plug-ins run inside FilmCraft: a plug-in that crashes takes FilmCraft with it, scans included.
+  A scan notes the file it is reading, so the next scan leaves that file alone and lists it as
+  failed ("crashed during the last scan"). It is read again once it changes (an update), or after
+  `audio-plugins-crashed.json` is deleted from the data folder. Closing FilmCraft while a scan
+  reads a file counts the same way.
 - Only effects with audio in and out are listed; instruments are not.
 - Plug-in editor windows open only on Linux with X11; plug-in presets and saved plug-in state
   (beyond the parameter values) are not kept yet.
-- A plug-in gets at most two channels: a mono plug-in fills both channels of a stereo pair, and the
-  channels past a plug-in's own (the surrounds of a 5.1 clip) pass through unchanged. A plug-in
+- A plug-in gets at most two channels: a mono plug-in hears the average of a stereo pair and fills
+  both channels of it, and the channels past a plug-in's own (the surrounds of a 5.1 clip) pass
+  through unchanged. A plug-in
   with latency on audio wider than it writes would leave those channels out of sync: its audio
   passes through instead, with the reason. A plug-in
   whose main input or output is wider than stereo (after FilmCraft asks for mono or stereo) is
@@ -190,6 +221,9 @@ on (it may turn it off).
   deactivated and handed over with their declared channel count and a channel-pointer array of
   null pointers (FilmCraft feeds and reads only the main bus); a bus of more than 64 channels
   refuses the plug-in.
+- LV2 audio inputs after the first two, and any marked `lv2:isSideChain`, get silence; outputs
+  after the second are not used. The main signal is the first two other inputs, so a side-chain a
+  plug-in does not mark, as the second input of a mono one, is fed as the right channel.
 - An LV2 bundle whose description names a binary outside the bundle folder (after links) is
   refused, at the scan and when started.
 - LV2 parameters listed as `patch:writable` are offered only when the plug-in has an input atom
@@ -198,9 +232,9 @@ on (it may turn it off).
   on). An atom port whose `rsz:minimumSize` is over 64 MiB refuses the plug-in.
 - CLAP: the calls CLAP reserves for the main thread (creating, activating, deactivating and
   destroying a plug-in, its port and parameter queries, and the `on_main_thread` callbacks it asks
-  for) run on one dedicated thread FilmCraft treats as the plug-ins' main thread; processing runs on
-  the renderer's threads. Editor windows are run by these dedicated threads (CLAP, VST3, LV2),
-  not by the app's UI thread.
+  for) run on a dedicated thread per module, which FilmCraft treats as its main thread; processing
+  runs on the renderer's threads. Editor windows are run by these dedicated threads (CLAP, VST3,
+  LV2), not by the app's UI thread.
 - Audio Units: version 2 units that open synchronously; version 3 units that only open
   asynchronously are skipped. They are compile-checked for macOS (x86_64 and arm64) but have not
   been run yet.

@@ -47,7 +47,7 @@ use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackIt
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 pub use blend::Blend;
-pub use exact::ExactSources;
+pub use exact::{ExactSources, OfflineSources};
 pub use image::Image;
 
 /// Resolves project items to media sources (the engine owns the media pool).
@@ -57,6 +57,11 @@ pub trait SourceProvider: Sync {
     /// unprocessed (missing, or not started), with why: what this render did, whichever chain
     /// (cached by another render or not) it ran. Called from render workers: keep it cheap.
     fn plugin_passed_through(&self, _effect: &str, _why: &str) {}
+    /// Whether this render is written out rather than heard while it runs (an export, Render
+    /// Audio): plug-ins are then started in their offline mode ([`OfflineSources`]).
+    fn renders_offline(&self) -> bool {
+        false
+    }
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {

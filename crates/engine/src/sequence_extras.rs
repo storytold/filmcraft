@@ -243,7 +243,7 @@ pub fn mix_peak_db(s: &Session) -> Result<f64> {
     let mut pos = 0i64;
     while pos < total {
         let n = (total - pos).min(sr as i64) as usize;
-        let b = filmcraft_render::audio::mix_sequence(&s.project, q, pos, n, &provider);
+        let b = filmcraft_render::audio::mix_sequence(&s.project, q, pos, n, &filmcraft_render::OfflineSources(&provider));
         peak = b.peaks().into_iter().fold(peak, f32::max);
         pos += n as i64;
     }

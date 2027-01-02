@@ -12,6 +12,8 @@ use clap_sys::ext::gui::{CLAP_EXT_GUI, CLAP_WINDOW_API_X11, clap_host_gui, clap_
 use clap_sys::ext::timer_support::{CLAP_EXT_TIMER_SUPPORT, clap_host_timer_support, clap_plugin_timer_support};
 use clap_sys::ext::audio_ports::{CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO, clap_audio_port_info, clap_plugin_audio_ports};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
+use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
+use clap_sys::ext::render::{CLAP_EXT_RENDER, clap_plugin_render, clap_plugin_render_mode};
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_RESCAN_VALUES, clap_host_params, clap_param_info, clap_plugin_params};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::host::clap_host;
@@ -222,7 +224,7 @@ unsafe extern "C" fn process(p: *const clap_plugin, data: *const clap_process) -
         let k = crate::db(f32::from_bits(g.gain_db.load(Ordering::Relaxed)));
         let input = &*data.audio_inputs;
         let output = &*data.audio_outputs;
-        for ch in 0..2 {
+        for ch in 0..main as usize {
             let src = std::slice::from_raw_parts(*input.data32.add(ch), frames);
             let dst = std::slice::from_raw_parts_mut(*output.data32.add(ch), frames);
             for (d, s) in dst.iter_mut().zip(src) {
@@ -433,6 +435,29 @@ unsafe extern "C" fn latency(_p: *const clap_plugin) -> u32 {
 }
 static LATENCY_EXT: clap_plugin_latency = clap_plugin_latency { get: Some(latency) };
 
+/// The render mode the host last set on an instance (-1: none).
+static RENDER_MODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// For the host's tests: the render mode set since the last call (-1: none).
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_clap_render_mode() -> i32 {
+    RENDER_MODE.swap(-1, Ordering::SeqCst)
+}
+
+unsafe extern "C" fn real_time_only(_p: *const clap_plugin) -> bool {
+    false
+}
+unsafe extern "C" fn set_render_mode(_p: *const clap_plugin, mode: clap_plugin_render_mode) -> bool {
+    RENDER_MODE.store(mode, Ordering::SeqCst);
+    true
+}
+unsafe extern "C" fn tail(_p: *const clap_plugin) -> u32 {
+    crate::tail_setting()
+}
+static TAIL_EXT: clap_plugin_tail = clap_plugin_tail { get: Some(tail) };
+
+static RENDER_EXT: clap_plugin_render = clap_plugin_render { has_hard_realtime_requirement: Some(real_time_only), set: Some(set_render_mode) };
+
 unsafe extern "C" fn extension(_p: *const clap_plugin, id: *const c_char) -> *const c_void {
     let id = unsafe { CStr::from_ptr(id) };
     if id == CLAP_EXT_AUDIO_PORTS {
@@ -445,6 +470,10 @@ unsafe extern "C" fn extension(_p: *const clap_plugin, id: *const c_char) -> *co
         &GUI as *const _ as *const c_void
     } else if id == CLAP_EXT_TIMER_SUPPORT {
         &TIMERS as *const _ as *const c_void
+    } else if id == CLAP_EXT_TAIL {
+        &TAIL_EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_RENDER {
+        &RENDER_EXT as *const _ as *const c_void
     } else {
         std::ptr::null()
     }
@@ -488,6 +517,8 @@ unsafe extern "C" fn create(_f: *const clap_plugin_factory, host: *const clap_ho
 static FACTORY: clap_plugin_factory = clap_plugin_factory { get_plugin_count: Some(count), get_plugin_descriptor: Some(get_descriptor), create_plugin: Some(create) };
 
 unsafe extern "C" fn entry_init(_path: *const c_char) -> bool {
+    #[cfg(target_os = "linux")]
+    crate::hold_entry();
     true
 }
 unsafe extern "C" fn entry_deinit() {}

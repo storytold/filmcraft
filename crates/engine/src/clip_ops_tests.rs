@@ -2,7 +2,7 @@
 //! result, undoes / redoes where it edits, and checks its disabled state.
 
 use filmcraft_project::{AudioChannels, ClipId, FieldProcessing, ItemId, ItemKind, Label, TimeInterpolation, TrackItem};
-use filmcraft_time::{TICKS_PER_SECOND, Tick};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use serde_json::json;
 
 use crate::Session;
@@ -351,11 +351,50 @@ fn a_drag_baseline_reads_the_default_of_a_parameter_the_primary_lacks() {
     assert_eq!(f64_param(&clip(&s, b), "motion", "scale"), 120.0, "B moved by the whole drag's change");
 }
 
-/// #4817: with the playhead past an animated companion's out point, the companion is keyed on the
+#[test]
+fn a_value_edit_skips_animated_companions_outside_the_playhead() {
+    let mut s = demo();
+    let clips = v1(&s);
+    let (a, b, c) = (&clips[0], &clips[1], &clips[2]);
+    let frame = s.sequence_rate().frame_duration();
+    let scale = |s: &Session| clip(s, b.id.0).effect("motion").unwrap().param("scale").unwrap().clone();
+    for n in [3, 7] {
+        let t = b.start + Tick(frame.0 * n);
+        s.execute("effects.setParam", json!({"clip": b.id.0, "effect": "motion", "param": "scale", "value": 100.0, "keyframe": true, "time": t.0})).unwrap();
+    }
+    let original = scale(&s);
+    assert_eq!(original.keyframes.len(), 2);
+    let mut edit = json!({"clip": a.id.0, "effect": "motion", "param": "scale", "value": 150.0, "with": [b.id.0, c.id.0]});
+    for ph in [a.start, b.end()] {
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        let result = s.execute("effects.setParam", edit.clone()).unwrap();
+        assert_eq!(scale(&s), original, "no extra ramp at the nearest edge");
+        assert_eq!(result["skipped"], json!([{"clip": b.id.0, "reason": "the playhead is outside this animated clip"}]));
+        assert_eq!(f64_param(&clip(&s, a.id.0), "motion", "scale"), 150.0);
+        assert_eq!(f64_param(&clip(&s, c.id.0), "motion", "scale"), 150.0);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(f64_param(&clip(&s, c.id.0), "motion", "scale"), 100.0);
+    }
+    // An explicit time still works from outside the clip, as does a playhead on its first frame.
+    edit["time"] = json!(b.start.0);
+    for explicit in [true, false] {
+        if !explicit {
+            edit.as_object_mut().unwrap().remove("time");
+            s.execute("playhead.set", json!({"time": b.start.0})).unwrap();
+        }
+        assert_eq!(s.execute("effects.setParam", edit.clone()).unwrap()["skipped"], json!([]));
+        assert_eq!(scale(&s).keyframes.len(), 3);
+        assert_eq!(scale(&s).keyframes[0].value.as_f64(), Some(150.0));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(scale(&s), original);
+    }
+}
+
+/// #4817: with an explicit keyframe request past an animated companion's out point, the companion is keyed on the
 /// start of its last sequence frame, where the keyframe navigator can stop, not on the tick before
 /// its out point (#4840); the drag baseline reads the same time, and one undo removes the key.
 #[test]
-fn a_companion_past_the_playhead_is_keyed_on_its_last_frame() {
+fn an_explicit_key_on_a_companion_before_the_playhead_lands_on_its_last_frame() {
     let mut s = demo();
     let (a, b) = (v1(&s)[0].clone(), v1(&s)[1].clone());
     let rate = s.active_sequence().unwrap().settings.frame_rate;
@@ -367,7 +406,7 @@ fn a_companion_past_the_playhead_is_keyed_on_its_last_frame() {
     let undo = s.history.undo.len();
     // one drag on B: Scale 100 % to 110 % to 120 %
     for (i, v) in [110.0, 120.0].into_iter().enumerate() {
-        let mut p = json!({"clip": b.id.0, "effect": "motion", "param": "scale", "value": v, "with": [a.id.0], "merge": true});
+        let mut p = json!({"clip": b.id.0, "effect": "motion", "param": "scale", "value": v, "with": [a.id.0], "merge": true, "keyframe": true});
         if i == 0 {
             p["begin"] = json!(true);
         }
@@ -1906,9 +1945,58 @@ fn speed_duration_refuses_a_speed_that_is_not_a_number() {
     assert_ne!(clip(&s, c), before, "a number speed no longer applies");
 }
 
+#[test]
+fn add_frame_hold_in_the_first_half_of_a_dissolve_does_not_freeze_the_picture_before_the_playhead() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Hold dissolve", "video": 1, "audio": 0})).unwrap();
+    let rate = s.sequence_rate();
+    let dur = rate.tick_of(60);
+    let mut place = |color: &str, time: Tick| {
+        let matte = s.execute("file.newColorMatte", json!({"color": color, "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": time.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
+            .as_u64()
+            .unwrap()
+    };
+    let a = place("#00aa00", Tick::ZERO);
+    place("#aa0000", dur);
+    s.execute("sequence.applyVideoTransition", json!({"clip": a, "edge": "out", "frames": 24})).unwrap();
+    s.execute("playhead.set", json!({"time": rate.tick_of(54).0})).unwrap();
+    select(&mut s, &[a]);
+    s.execute("clip.frameHold", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[0].items.len(), 3);
+    assert!(q.video_tracks[0].transitions.is_empty(), "the outgoing side of the dissolve would play the held frame before the playhead");
+}
+
+#[test]
+fn add_frame_hold_in_the_second_half_of_a_dissolve_does_not_move_it() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Hold dissolve", "video": 1, "audio": 0})).unwrap();
+    let rate = s.sequence_rate();
+    let dur = rate.tick_of(60);
+    let mut place = |color: &str, time: Tick| {
+        let matte = s.execute("file.newColorMatte", json!({"color": color, "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": time.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
+            .as_u64()
+            .unwrap()
+    };
+    let a = place("#00aa00", Tick::ZERO);
+    let b = place("#aa0000", dur);
+    s.execute("sequence.applyVideoTransition", json!({"clip": a, "edge": "out", "frames": 24})).unwrap();
+    let spans = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().map(|t| (t.start, t.duration)).collect::<Vec<_>>();
+    let before = spans(&s);
+    assert_eq!(before.len(), 1);
+    s.execute("playhead.set", json!({"time": rate.tick_of(66).0})).unwrap();
+    select(&mut s, &[b]);
+    s.execute("clip.frameHold", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.len(), 3);
+    assert_eq!(spans(&s), before);
+}
+
 /// An edit that moves a crossfade's clips apart drops the crossfade, whatever the command: a
-/// regular trim opening a gap, a razor through the outgoing clip, an insert on the cut. Ripple
-/// trims keep the cut, so the crossfade stays on it. `Session::edit` does this for every command.
+/// regular trim opening a gap, an insert on the cut. Ripple trims keep the cut, so the crossfade
+/// stays on it, and so does a razor through the outgoing clip: it opens no gap and the right piece
+/// takes over. `Session::edit` does this for every command.
 #[test]
 fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let mut s = Session::default();
@@ -1919,7 +2007,8 @@ fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let a = s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": Tick::ZERO.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
         .as_u64()
         .unwrap();
-    let b = s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": dur.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
+    let second = s.execute("file.newColorMatte", json!({"color": "#aa0000", "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+    let b = s.execute("timeline.place", json!({"item": second, "track": "V1", "time": dur.0, "insert": true, "duration": dur.0})).unwrap()["clips"][0]
         .as_u64()
         .unwrap();
     s.execute("sequence.applyVideoTransition", json!({"clip": a, "edge": "out", "frames": 24})).unwrap();
@@ -1941,13 +2030,32 @@ fn a_regular_trim_that_opens_a_gap_drops_the_crossfade() {
     let tr = &q.video_tracks[0].transitions[0];
     let cut = q.video_tracks[0].items.iter().find(|i| i.id.0 == b).unwrap().start;
     assert_eq!(tr.start + rate.tick_of(12), cut, "still centred on the surviving cut");
-    // a razor through the crossfade's outgoing half splits a away from b
+    // A razor opens no gap. Either half of the dissolve must look the same after the split.
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(transitions(&s), 1);
-    s.execute("timeline.razor", json!({"frame": 54})).unwrap();
-    assert_eq!(transitions(&s), 0, "a cut through the outgoing clip drops the crossfade");
+    let frames = |s: &Session| [51, 57, 63, 69].map(|f| s.render_program_at(0.0625, rate.tick_of(f)).unwrap());
+    let before = frames(&s);
+    assert!(mean_abs_diff(&before[0], &before[3]) > 0.01);
+    for frame in [54, 66] {
+        let split = s.execute("timeline.razor", json!({"frame": frame})).unwrap();
+        assert_eq!(split["cuts"], 1);
+        assert_eq!(v1(&s).len(), 3);
+        assert_eq!(transitions(&s), 1);
+        for (old, new) in before.iter().zip(frames(&s)) {
+            assert_eq!(mean_abs_diff(old, &new), 0.0);
+        }
+        let id = s.active_sequence().unwrap().video_tracks[0].transitions[0].id.0;
+        s.execute("sequence.setTransition", json!({"transition": id, "frames": 20})).unwrap();
+        let resized = &s.active_sequence().unwrap().video_tracks[0].transitions[0];
+        assert_eq!((resized.start, resized.end()), (rate.tick_of(50), rate.tick_of(70)));
+        s.execute("sequence.setTransition", json!({"transition": id, "frames": 24})).unwrap();
+        let restored = &s.active_sequence().unwrap().video_tracks[0].transitions[0];
+        assert_eq!((restored.start, restored.end()), (rate.tick_of(48), rate.tick_of(72)));
+        s.execute("edit.undo", json!({})).unwrap(); // regrow
+        s.execute("edit.undo", json!({})).unwrap(); // resize
+        s.execute("edit.undo", json!({})).unwrap(); // razor
+        assert_eq!(v1(&s).len(), 2);
+    }
     // a clip inserted on the cut pushes b away from a
-    s.execute("edit.undo", json!({})).unwrap();
     s.execute("timeline.place", json!({"item": matte, "track": "V1", "time": dur.0, "insert": true, "duration": rate.tick_of(5).0})).unwrap();
     assert_eq!(transitions(&s), 0, "an insert on the cut drops the crossfade");
 }
@@ -2091,6 +2199,30 @@ fn add_edit_cuts_only_the_selected_clips() {
     s.state.selection.clear();
     let r = s.execute("sequence.addEdit", json!({"time": t.0})).unwrap();
     assert!(r["cuts"].as_u64().unwrap() > 1, "{r}");
+}
+
+/// The Razor tool cuts on the nearest frame. `timeline.razor` asked for a time between frames cuts
+/// there too: at 23.976 fps 3.5 s is frame 83.916, so the cut lands on frame 84 instead of leaving a
+/// clip that ends partway through frame 83.
+#[test]
+fn razor_between_frames_cuts_on_the_nearest_frame() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Razor", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": true, "audio": false, "width": 640, "height": 360, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1", "frame": 0})).unwrap();
+    assert_eq!(s.sequence_rate(), FrameRate::new(24000, 1001), "3.5 s is frame 83.916");
+    let frame_84 = s.sequence_rate().tick_of(84);
+    let bounds = |s: &Session| v1(s).iter().map(|c| (c.start, c.end(), c.source_in, c.source_out())).collect::<Vec<_>>();
+    let before = bounds(&s);
+    for params in [json!({"seconds": 3.5}), json!({"time": Tick::from_seconds_f64(3.5).0, "track": "V1"})] {
+        let r = s.execute("timeline.razor", params.clone()).unwrap();
+        assert_eq!(r["cuts"], json!(1), "{params}");
+        let parts = v1(&s);
+        assert_eq!((parts[0].end(), parts[1].start, parts[1].source_in), (frame_84, frame_84, frame_84), "{params}: the cut is on a frame");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(bounds(&s), before, "{params}: Undo puts the clip back whole");
+    }
 }
 
 #[test]

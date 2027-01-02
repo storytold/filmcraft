@@ -71,7 +71,7 @@ impl PluginHost for StandIn {
     fn scan(&self, _: &[(PluginFormat, std::path::PathBuf)]) -> ScanReport {
         ScanReport::default()
     }
-    fn instantiate(&self, _: &PluginDescriptor, _: f32, _: usize, _: usize) -> Result<Box<dyn PluginInstance>, String> {
+    fn instantiate(&self, _: &PluginDescriptor, _: f32, _: usize, _: usize, _: bool) -> Result<Box<dyn PluginInstance>, String> {
         Ok(Box::new(Silent))
     }
     fn has_editor(&self, _: &PluginDescriptor) -> bool {

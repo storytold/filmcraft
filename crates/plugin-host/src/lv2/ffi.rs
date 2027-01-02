@@ -269,6 +269,10 @@ pub(crate) struct Lv2Instance {
     descriptor: *const Descriptor,
     handle: Handle,
     audio_in: Vec<Vec<f32>>,
+    /// Per audio input, the channel of the main signal it takes (`None`: silence).
+    feeds: Vec<Option<usize>>,
+    /// The main signal's width (1: a mono plug-in).
+    width: usize,
     audio_out: Vec<Vec<f32>>,
     /// Every control port's value (input and output); sized once, so addresses stay put.
     controls: Box<[f32]>,
@@ -351,11 +355,18 @@ fn atom_buffers(ports: &[super::Port]) -> Vec<(Vec<u64>, bool)> {
     atoms.map(|p| (vec![0u64; p.min_size.max(ATOM_BUFFER).div_ceil(8)], p.input)).collect()
 }
 
-pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
-    start_instance(b, d, sample_rate, channels, max_block).map(|i| Box::new(i) as Box<dyn PluginInstance>)
+pub(crate) fn start(
+    b: &Bundle,
+    d: &PluginDescriptor,
+    sample_rate: f32,
+    channels: usize,
+    max_block: usize,
+    offline: bool,
+) -> Result<Box<dyn PluginInstance>, String> {
+    start_instance(b, d, sample_rate, channels, max_block, offline).map(|i| Box::new(i) as Box<dyn PluginInstance>)
 }
 
-fn start_instance(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Lv2Instance, String> {
+fn start_instance(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Lv2Instance, String> {
     let lib = open(&b.binary)?;
     let descriptor = find_descriptor(&lib, &b.uri).ok_or_else(|| format!("{} does not provide {}", b.binary.display(), b.uri))?;
     let atom_size = b.ports.iter().filter(|p| p.kind == PortKind::Atom).map(|p| p.min_size).max().unwrap_or(0).max(ATOM_BUFFER);
@@ -375,6 +386,20 @@ fn start_instance(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: 
     }
     let audio_in: Vec<Vec<f32>> = b.ports.iter().filter(|p| p.kind == PortKind::Audio && p.input).map(|_| vec![0.0; max_block]).collect();
     let audio_out: Vec<Vec<f32>> = b.ports.iter().filter(|p| p.kind == PortKind::Audio && !p.input).map(|_| vec![0.0; max_block]).collect();
+    // the main signal is the first two audio inputs that are no side-chain; any other is silent,
+    // as in the other formats
+    let mut mains = 0;
+    let feeds = b
+        .ports
+        .iter()
+        .filter(|p| p.kind == PortKind::Audio && p.input)
+        .map(|p| {
+            (!p.side_chain && mains < 2).then(|| {
+                mains += 1;
+                mains - 1
+            })
+        })
+        .collect();
     let _ = channels;
     let mut inst = Lv2Instance {
         _lib: lib,
@@ -382,6 +407,8 @@ fn start_instance(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: 
         descriptor,
         handle,
         audio_in,
+        feeds,
+        width: mains,
         audio_out,
         controls: vec![0.0; b.ports.iter().filter(|p| p.kind == PortKind::Control).count()].into_boxed_slice(),
         latency_port: None,
@@ -412,7 +439,13 @@ fn start_instance(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: 
             PortKind::Control => {
                 let v = match p.designation {
                     Designation::Enabled => 1.0,
-                    Designation::FreeWheeling => 0.0,
+                    Designation::FreeWheeling => {
+                        if offline {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
                     // a fraction of the sample rate
                     _ if p.sample_rate => p.default * sample_rate,
                     _ => p.default,
@@ -621,9 +654,11 @@ impl PluginInstance for Lv2Instance {
         if n == 0 || channels.is_empty() {
             return;
         }
-        let last = channels.len() - 1;
-        for (i, buf) in self.audio_in.iter_mut().enumerate() {
-            buf[..n].copy_from_slice(&channels[i.min(last)][..n]);
+        for (buf, feed) in self.audio_in.iter_mut().zip(&self.feeds) {
+            match feed {
+                Some(i) => crate::feed(&mut buf[..n], channels, *i, self.width),
+                None => buf[..n].fill(0.0),
+            }
         }
         self.prepare_atoms();
         // SAFETY: a valid descriptor of a loaded library.
@@ -636,9 +671,9 @@ impl PluginInstance for Lv2Instance {
             self.latency = self.controls[i].clamp(0.0, MAX_LATENCY) as usize;
         }
         let outs = self.audio_out.len();
-        // a mono plug-in fills a stereo pair; channels past the plug-in's (5.1 surrounds) pass through
-        let fill = if outs == 1 { 2 } else { outs };
-        for (i, ch) in channels.iter_mut().enumerate().take(fill) {
+        // the first two outputs are the signal (a mono plug-in's one fills the pair); the other
+        // channels (5.1 surrounds) pass through
+        for (i, ch) in channels.iter_mut().enumerate().take(2) {
             if let Some(src) = self.audio_out.get(i.min(outs.saturating_sub(1))) {
                 ch[..n].copy_from_slice(&src[..n]);
             }
@@ -651,11 +686,8 @@ impl PluginInstance for Lv2Instance {
     }
 
     fn output_channels(&self) -> usize {
-        // a mono plug-in fills a stereo pair
-        match self.audio_out.len() {
-            1 => 2,
-            n => n,
-        }
+        // a mono plug-in fills a stereo pair; outputs past the second are not used
+        2
     }
 
     fn latency(&self) -> usize {
@@ -692,6 +724,7 @@ mod tests {
             max: 1.0,
             designation: super::super::Designation::None,
             min_size: 0,
+            side_chain: false,
             patch,
             as_large_as: Vec::new(),
             toggled: false,
@@ -741,6 +774,7 @@ mod tests {
             unit: String::new(),
             optional: false,
             sample_rate,
+            side_chain: false,
         };
         assert!((cv_start(&port(true, true), 48_000.0) - 480.0).abs() < 1e-3);
         assert!((cv_start(&port(true, false), 48_000.0) - 0.01).abs() < 1e-6);
@@ -760,6 +794,7 @@ mod tests {
             max: 1.0,
             designation: Designation::None,
             min_size,
+            side_chain: false,
             toggled: false,
             integer: false,
             enumeration: Vec::new(),

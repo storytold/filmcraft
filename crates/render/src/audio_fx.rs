@@ -49,9 +49,9 @@ pub(crate) fn create(e: &EffectInstance, m: &Mapping, sample_rate: u32, channels
 
 /// [`create`] with the project's values at `t` already in effect, so its latency (read for
 /// compensation right after) is the one of those values, not of the defaults.
-pub(crate) fn create_at(e: &EffectInstance, m: &Mapping, sample_rate: u32, channels: usize, t: Tick) -> Option<Box<dyn AudioEffect>> {
+pub(crate) fn create_at(e: &EffectInstance, m: &Mapping, sample_rate: u32, channels: usize, t: Tick, offline: bool) -> Option<Box<dyn AudioEffect>> {
     if m.dsp == PLUGIN_DSP {
-        let mut fx = crate::plugins::instantiate(e, sample_rate, channels);
+        let mut fx = crate::plugins::instantiate_for(e, sample_rate, channels, offline);
         (m.apply)(&mut fx, e, t);
         fx.settle();
         return Some(Box::new(fx));
@@ -414,7 +414,7 @@ fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     C.get_or_init(Default::default)
 }
 
-fn structure_hash(item: &TrackItem) -> u64 {
+fn structure_hash(item: &TrackItem, offline: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for (e, m) in active(item) {
@@ -425,6 +425,8 @@ fn structure_hash(item: &TrackItem) -> u64 {
             // another saved copy of it (other units for its values)
             filmcraft_project::plugin::generation().hash(&mut h);
             crate::plugins::conversion_hash(e).hash(&mut h);
+            // an offline render's instances are started so: never continued by a realtime one
+            offline.hash(&mut h);
         }
         if e.effect == "convolution_reverb" {
             e.uses_convolution_room_decay().hash(&mut h);
@@ -536,10 +538,10 @@ fn refused_chains() -> &'static Mutex<std::collections::HashSet<u64>> {
 
 /// The key a refused chain is remembered under: its structure and its values at `t` (`None` when
 /// keyframed: the refusal may not hold at another time).
-fn refusal_key(item: &TrackItem, sr: u32, width: usize, t: Tick) -> Option<u64> {
+fn refusal_key(item: &TrackItem, sr: u32, width: usize, t: Tick, offline: bool) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (item.id.0, structure_hash(item), sr, width, values_key(item, t)?).hash(&mut h);
+    (item.id.0, structure_hash(item, offline), sr, width, values_key(item, t)?).hash(&mut h);
     Some(h.finish())
 }
 
@@ -558,7 +560,8 @@ fn process_once(
     continue_cached: bool,
 ) -> Option<Vec<Vec<f32>>> {
     let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
+    let offline = sources.renders_offline();
+    let key = (item.id.0, structure_hash(item, offline), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = if !continue_cached {
         None
     } else {
@@ -578,7 +581,7 @@ fn process_once(
             let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
             // built-in effects past the limit by themselves: refused, as the mixer refuses such a
             // graph (silence), before any read-ahead is sized for them
-            let refusal = refusal_key(item, sr, width, mt);
+            let refusal = refusal_key(item, sr, width, mt, offline);
             let refused = || vec![vec![0.0f32; n]; width];
             if refusal.is_some_and(|k| refused_chains().lock().unwrap_or_else(|e| e.into_inner()).contains(&k)) {
                 crate::plugins::report_refused(act.iter().map(|(e, _)| e.effect.as_str()), sources);
@@ -587,7 +590,7 @@ fn process_once(
             let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
             for (e, m) in &act {
-                if let Some(d) = create_at(e, m, sr, width, mt) {
+                if let Some(d) = create_at(e, m, sr, width, mt, offline) {
                     fx.push(d);
                 }
             }
@@ -626,8 +629,10 @@ fn process_once(
             }
             // at least the chain's latency: the samples it holds back at the start are from
             // before `a0`, not the opening of the request (a plug-in may report more than the
-            // effects' pre-roll)
-            let pre = ((pre_s * sr as f64).ceil() as usize).max(latency);
+            // effects' pre-roll). A plug-in's tail comes on top of the latency, which the read-ahead
+            // takes out of the history the chain hears
+            let tail = fx.iter().map(|d| d.tail()).max().filter(|&t| t > 0).map_or(0, |t| t.saturating_add(latency));
+            let pre = ((pre_s * sr as f64).ceil() as usize).max(latency).max(tail);
             let each = fx.iter().map(|d| d.latency()).collect();
             let chain = Chain { fx, latency, each, next_out: a0 - pre as i64, bypassed_for };
             let x0 = a0 - pre as i64;

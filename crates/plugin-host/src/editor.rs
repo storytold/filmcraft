@@ -33,7 +33,7 @@ thread_local! {
 
 pub(crate) type Job = Box<dyn FnOnce() + Send>;
 /// Queues a job on a format's UI thread.
-pub(crate) type Post = fn(Job);
+pub(crate) type Post = Box<dyn Fn(Job) + Send>;
 
 /// The app's end of an editor window. Dropping it closes the window.
 pub(crate) struct Handle {
