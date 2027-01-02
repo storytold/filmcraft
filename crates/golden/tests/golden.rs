@@ -562,8 +562,15 @@ fn vfx_glows() -> Scene {
     let mut b = Builder::new(1);
     let city = b.demo(DemoScene::CityNight);
     let c = b.place(0, city, 0, 48);
-    b.effect(c, "wonder_glow", &[("threshold", fl(55.0)), ("radius", fl(20.0))]);
-    b.effect(c, "glint", &[("threshold", fl(80.0)), ("length", fl(40.0))]);
+    // Keep the original golden as a saved-project check. A pre-reference clip
+    // stores the earlier defaults and has neither reference_glow nor Cross Scale.
+    b.effect(c, "wonder_glow", &[("threshold", fl(55.0)), ("radius", fl(20.0)), ("intensity", fl(100.0))]);
+    b.effect(c, "glint", &[("threshold", fl(80.0)), ("length", fl(40.0)), ("rays", ParamValue::Choice(1)), ("rotation", fl(45.0)), ("intensity", fl(100.0))]);
+    for name in ["wonder_glow", "glint"] {
+        let saved = b.clip(c).effect_mut(name).unwrap();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_GLOW);
+        saved.params.remove("cross");
+    }
     b.at(12)
 }
 

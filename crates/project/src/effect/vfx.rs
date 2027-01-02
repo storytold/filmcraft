@@ -523,13 +523,16 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Echo Glow",
             LIGHTS,
             vec![
+                // tuned privately (#6370): Radius is the outline's softness, Spread the scale between echoes
+                // and Speed how fast they slide (a new Echo Glow only)
                 pct("threshold", "Threshold", 60.0),
-                fs("echoes", "Echoes", 4.0, (1.0, 12.0), (1.0, 12.0), "", 0),
-                px("radius", "Radius", 12.0, 500.0, 100.0),
-                fs("spread", "Spread", 1.8, (1.0, 4.0), (1.0, 4.0), "", 2),
-                fs("intensity", "Intensity", 100.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
-                pct("decay", "Decay", 50.0),
-                col("color", "Glow Color", [1.0, 0.85, 0.6, 1.0]),
+                fs("echoes", "Echoes", 8.0, (1.0, 12.0), (1.0, 12.0), "", 0),
+                px("radius", "Radius", 5.5, 500.0, 100.0),
+                fs("spread", "Spread", 0.73, (0.1, 4.0), (0.1, 2.0), "", 2),
+                fs("intensity", "Intensity", 80.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
+                pct("decay", "Decay", 0.0),
+                col("color", "Glow Color", [1.0, 1.0, 1.0, 1.0]),
+                fs("speed", "Speed", 5.0, (0.0, 100.0), (0.0, 20.0), "%", 0),
             ],
         ),
         video(
@@ -539,9 +542,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 pct("threshold", "Edge Threshold", 20.0),
                 px("width", "Edge Width", 2.0, 50.0, 10.0),
-                px("radius", "Glow Radius", 10.0, 500.0, 100.0),
-                fs("intensity", "Intensity", 150.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
-                col("color", "Glow Color", [0.3, 0.8, 1.0, 1.0]),
+                // the reference's defaults (Size 15, Intensity 80 %, untinted), #6370
+                px("radius", "Glow Radius", 15.0, 500.0, 100.0),
+                fs("intensity", "Intensity", 80.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
+                col("color", "Glow Color", [1.0, 1.0, 1.0, 1.0]),
                 b("only", "Glow Only", false),
             ],
         ),
@@ -550,13 +554,16 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Glint",
             LIGHTS,
             vec![
-                pct("threshold", "Threshold", 75.0),
-                ch("rays", "Rays", &["2", "4", "6", "8"], 1),
-                px("length", "Length", 60.0, 2000.0, 400.0),
-                ang("rotation", "Rotation", 45.0),
-                fs("intensity", "Intensity", 100.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
+                // tuned privately (#6370): Length and Cross Scale are the lengths of the two kinds of arm, in
+                // steps of about 5 px; Cross Scale does nothing on a Glint saved before
+                pct("threshold", "Threshold", 40.0),
+                ch("rays", "Rays", &["2", "4", "6", "8"], 3),
+                px("length", "Length", 25.0, 2000.0, 400.0),
+                ang("rotation", "Rotation", 22.5),
+                fs("intensity", "Intensity", 80.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
                 col("color", "Color", [1.0, 1.0, 1.0, 1.0]),
                 pct("colorize", "Colorize", 0.0),
+                fs("cross", "Cross Scale", 50.0, (0.0, 400.0), (0.0, 200.0), "", 0),
             ],
         ),
         video(
@@ -593,9 +600,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 pt("center", "Source Point", f64::NAN, f64::NAN),
                 pct("threshold", "Threshold", 60.0),
-                fs("length", "Ray Length", 50.0, (0.0, 100.0), (0.0, 100.0), "%", 0),
-                fs("intensity", "Intensity", 100.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
-                col("color", "Ray Color", [1.0, 0.95, 0.8, 1.0]),
+                // the reference's defaults (Ray Length 75, Intensity 60 %, untinted), #6370
+                fs("length", "Ray Length", 75.0, (0.0, 100.0), (0.0, 100.0), "%", 0),
+                fs("intensity", "Intensity", 60.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
+                col("color", "Ray Color", [1.0, 1.0, 1.0, 1.0]),
                 b("only", "Rays Only", false),
             ],
         ),
@@ -604,9 +612,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Wonder Glow",
             LIGHTS,
             vec![
-                pct("threshold", "Threshold", 60.0),
-                px("radius", "Radius", 25.0, 1000.0, 200.0),
-                fs("intensity", "Intensity", 100.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
+                // the reference's defaults (Highlights Only 40, Size 50, Intensity 60 %), #6370
+                pct("threshold", "Threshold", 40.0),
+                px("radius", "Radius", 50.0, 1000.0, 200.0),
+                fs("intensity", "Intensity", 60.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
                 fs("saturation", "Saturation", 100.0, (0.0, 400.0), (0.0, 200.0), "%", 0),
                 b("use_color", "Use Glow Color", false),
                 col("color", "Glow Color", [1.0, 0.8, 0.5, 1.0]),

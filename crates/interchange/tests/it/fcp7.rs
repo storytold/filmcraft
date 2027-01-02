@@ -1079,6 +1079,88 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert!(rep.has_warnings(), "{rep}");
 }
 
+/// #6370: FCP7 XML and FCPXML cannot convert the values of a glow saved before the reference's
+/// glow (no `reference_glow` flag), so it looks different once written. Say so, once, for a
+/// glow in the exported sequence and for one in a sequence nested in it; a new glow and a sequence
+/// nothing uses add nothing.
+#[test]
+fn a_saved_glow_in_a_written_sequence_is_warned_about_once() {
+    let r = FrameRate::FPS_24;
+    let glow = |flag: Option<bool>| {
+        let mut e = filmcraft_project::find_effect("wonder_glow").unwrap().instance();
+        if let Some(flag) = flag {
+            e.params.get_mut("reference_glow").unwrap().value = filmcraft_project::ParamValue::Bool(flag);
+        } else {
+            e.params.remove("reference_glow");
+        }
+        e
+    };
+    let build = |outer, inner, unused| {
+        let mut p = Project::new("P");
+        let a = media(&mut p, "/m/a.mov", true, true, r);
+        let nest = sequence(&mut p, "Inner", r, false);
+        let c = clip(&mut p, nest, TrackKind::Video, 0, a, 0..48, 0);
+        let s = sequence(&mut p, "Outer", r, false);
+        let n = clip(&mut p, s, TrackKind::Video, 0, nest, 0..48, 0);
+        let lone = sequence(&mut p, "Lone", r, false);
+        let c2 = clip(&mut p, lone, TrackKind::Video, 0, a, 0..48, 0);
+        for (seq, id, saved) in [(nest, c, inner), (s, n, outer), (lone, c2, unused)] {
+            if let Some(flag) = saved {
+                let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+                it.effects.push(glow(flag));
+            }
+        }
+        (p, s)
+    };
+    let warnings = |p: &Project, s| {
+        let mut n = 0;
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let (_, rep) = export(p, s, format, &ExportOptions::default()).unwrap();
+            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("A glow or glint saved in an earlier version")).collect();
+            assert!(hits.len() <= 1 && hits.iter().all(|w| w.count == 1), "{format:?}: {rep}");
+            n += hits.len();
+        }
+        n
+    };
+    let (saved, disabled, new) = (Some(None), Some(Some(false)), Some(Some(true)));
+    let (p, s) = build(saved, None, None);
+    assert_eq!(warnings(&p, s), 2, "saved glow in the exported sequence");
+    let (p, s) = build(None, saved, None);
+    assert_eq!(warnings(&p, s), 2, "saved glow in a nested sequence");
+    let (p, s) = build(saved, saved, None);
+    assert_eq!(warnings(&p, s), 2, "saved glows in both: still one warning per export");
+    let (p, s) = build(new, new, saved);
+    assert_eq!(warnings(&p, s), 0, "a new glow, and a saved one in an unused sequence");
+    let (p, s) = build(disabled, None, None);
+    assert_eq!(warnings(&p, s), 2, "a disabled reference flag keeps the saved glow");
+}
+
+/// #6370: the XML writers export a nested child at any depth, so the glow note follows them: a saved
+/// glow `links` sequences below the exported one is named once, whether that is 16 or 17 levels down.
+#[test]
+fn a_saved_glow_deep_in_a_nested_chain_is_warned_about() {
+    for links in [16usize, 17, 20] {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = Project::new("P");
+            let a = media(&mut p, "/m/a.mov", true, true, r);
+            let mut below = sequence(&mut p, "Leaf", r, false);
+            let c = clip(&mut p, below, TrackKind::Video, 0, a, 0..48, 0);
+            let mut e = filmcraft_project::find_effect("wonder_glow").unwrap().instance();
+            e.params.remove("reference_glow");
+            p.sequence_mut(below).unwrap().find_item_mut(c).unwrap().1.effects.push(e);
+            for level in (0..links).rev() {
+                let parent = sequence(&mut p, &format!("L{level}"), r, false);
+                clip(&mut p, parent, TrackKind::Video, 0, below, 0..48, 0);
+                below = parent;
+            }
+            let (_, rep) = export(&p, below, format, &ExportOptions::default()).unwrap();
+            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("A glow or glint saved in an earlier version")).collect();
+            assert_eq!(hits.len(), 1, "{format:?} links {links}: {rep}");
+        }
+    }
+}
+
 /// #6503: FCP7 XML comes from a reference that keeps a Convolution Reverb's channels apart, so a
 /// reverb read from it carries the `reference_stereo` flag, whether or not the one written had it.
 /// Exporting one without the flag (it sums to mono) says the file cannot keep that; one with it

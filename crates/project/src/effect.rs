@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if takes_reference_glow(self.id) {
+            params.insert(REFERENCE_GLOW.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
             params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
@@ -153,6 +156,22 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "lens_distortion" => &["curvature"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its effect's glow was changed to
+/// follow the reference (#6370): a soft highlight knee (Edge Glow's runs up to 1.86, the others' to full white), one blur and
+/// gains tuned privately (#6370). [`EffectDef::instance`] writes it on every new
+/// instance of the effects [`takes_reference_glow`] names. An instance saved without it keeps the
+/// glow it was made with, so opening a saved project never changes its picture. Like
+/// [`REFERENCE_SIGN`] it is not a declared parameter: Effect Controls and `effects.list` don't show
+/// it, and `effects.setParam` and the keyframe commands refuse it. Resetting a whole effect adds it
+/// (the reset brings the new defaults); resetting one parameter leaves it as it is.
+pub const REFERENCE_GLOW: &str = "reference_glow";
+
+/// Whether new instances of `effect` carry [`REFERENCE_GLOW`]: Wonder Glow, Edge Glow, Volumetric
+/// Rays, Lens Flare, Echo Glow and Glint.
+pub fn takes_reference_glow(effect: &str) -> bool {
+    matches!(effect, "wonder_glow" | "edge_glow" | "volumetric_rays" | "lens_flare" | "echo_glow" | "glint")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -259,6 +278,14 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Whether `param` does nothing on this instance: Echo Glow's Speed and Glint's Cross Scale only
+    /// exist in the glow of an instance that carries [`REFERENCE_GLOW`], so on a saved one the UI
+    /// greys them out and `effects.setParam` refuses them (#6370).
+    pub fn param_inactive(&self, param: &str) -> bool {
+        matches!((self.effect.as_str(), param), ("echo_glow", "speed") | ("glint", "cross"))
+            && !matches!(self.params.get(REFERENCE_GLOW).map(|p| &p.value), Some(ParamValue::Bool(true)))
+    }
+
     /// Whether this convolution reverb keeps early reflection times when changing room size.
     pub fn uses_convolution_room_decay(&self) -> bool {
         self.param(CONVOLUTION_ROOM_DECAY).and_then(|p| p.value.as_bool()) == Some(true)
@@ -288,7 +315,29 @@ impl EffectInstance {
     /// Values for fields absent from a saved instance. Older Flicker transitions
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
+        // an instance without the flag was made before the glows' defaults moved (#6370)
+        let before_glow = !matches!(self.params.get(REFERENCE_GLOW).map(|p| &p.value), Some(ParamValue::Bool(true)));
         match (self.effect.as_str(), pd.id) {
+            ("wonder_glow", "threshold") if before_glow => &ParamValue::Float(60.0),
+            ("wonder_glow", "radius") if before_glow => &ParamValue::Float(25.0),
+            ("wonder_glow", "intensity") if before_glow => &ParamValue::Float(100.0),
+            ("edge_glow", "radius") if before_glow => &ParamValue::Float(10.0),
+            ("edge_glow", "intensity") if before_glow => &ParamValue::Float(150.0),
+            ("edge_glow", "color") if before_glow => &ParamValue::Color([0.3, 0.8, 1.0, 1.0]),
+            ("echo_glow", "echoes") if before_glow => &ParamValue::Float(4.0),
+            ("echo_glow", "radius") if before_glow => &ParamValue::Float(12.0),
+            ("echo_glow", "spread") if before_glow => &ParamValue::Float(1.8),
+            ("echo_glow", "intensity") if before_glow => &ParamValue::Float(100.0),
+            ("echo_glow", "decay") if before_glow => &ParamValue::Float(50.0),
+            ("echo_glow", "color") if before_glow => &ParamValue::Color([1.0, 0.85, 0.6, 1.0]),
+            ("glint", "threshold") if before_glow => &ParamValue::Float(75.0),
+            ("glint", "rays") if before_glow => &ParamValue::Choice(1),
+            ("glint", "length") if before_glow => &ParamValue::Float(60.0),
+            ("glint", "rotation") if before_glow => &ParamValue::Float(45.0),
+            ("glint", "intensity") if before_glow => &ParamValue::Float(100.0),
+            ("volumetric_rays", "length") if before_glow => &ParamValue::Float(50.0),
+            ("volumetric_rays", "intensity") if before_glow => &ParamValue::Float(100.0),
+            ("volumetric_rays", "color") if before_glow => &ParamValue::Color([1.0, 0.95, 0.8, 1.0]),
             ("light_leaks", _) if !self.uses_light_leak_washes() => match pd.id {
                 "c1" => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
                 "c2" => &ParamValue::Color([1.0, 0.15, 0.35, 1.0]),
@@ -1185,6 +1234,19 @@ pub fn intrinsic_audio() -> Vec<EffectInstance> {
 mod tests {
     use super::*;
 
+    /// #6370: Echo Glow's Speed and Glint's Cross Scale only act in the new glow, so they are
+    /// inactive on a saved instance and active on a new one.
+    #[test]
+    fn controls_of_the_new_glow_are_inactive_on_saved_instances() {
+        for (effect, param) in [("echo_glow", "speed"), ("glint", "cross")] {
+            let new = find_effect(effect).unwrap().instance();
+            let mut saved = new.clone();
+            saved.params.remove(REFERENCE_GLOW);
+            assert!(!new.param_inactive(param) && saved.param_inactive(param), "{effect}.{param}");
+            assert!(!saved.param_inactive("threshold"), "{effect}: other controls stay active");
+        }
+    }
+
     /// #6370: new Lighting Effects lights start at the reference's size, angle and intensity, but an
     /// instance that lacks those fields (a hand-written project or preset) keeps the earlier values.
     #[test]
@@ -1226,7 +1288,10 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra
+                    .iter()
+                    .all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ, REFERENCE_GLOW]
+                        .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
