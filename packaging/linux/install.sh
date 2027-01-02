@@ -3,17 +3,20 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: ./install.sh [--prefix /absolute/path]'
+  echo 'Usage: ./install.sh [--prefix /absolute/path] [--replace-cli]'
   echo 'Installs FilmCraft and its desktop integration into ~/.local by default.'
+  echo 'Use --replace-cli to update an existing CLI with a different build.'
   echo 'For all users: sudo ./install.sh --prefix /usr/local'
 }
 fail() { echo "error: $*" >&2; exit 1; }
 prefix="${HOME:?HOME is not set}/.local"
+replace_cli=0
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --prefix)
       [[ "$#" -ge 2 ]] || fail '--prefix needs an absolute path'
       prefix="$2"; shift 2 ;;
+    --replace-cli) replace_cli=1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; fail "unknown argument: $1" ;;
   esac
@@ -49,9 +52,18 @@ else
   desktop_id="$app_id"
 fi
 
+# A separate CLI may already use this name. Check before updating the desktop app too.
+cli_path="$prefix/bin/$cli"
+if [[ -L "$cli_path" || ( -e "$cli_path" && ! -f "$cli_path" ) ]]; then
+  fail "$cli_path is a link or special file. Move it aside or choose another --prefix."
+fi
+if [[ -f "$cli_path" && "$replace_cli" = 0 ]] && ! cmp -s -- "$source_dir/bin/filmcraft-cli" "$cli_path"; then
+  fail "$cli_path already exists. Use --replace-cli to update it or choose another --prefix to keep it."
+fi
+
 mkdir -p -- "$prefix/bin" "$prefix/share"
 install -m755 -- "$source_dir/bin/filmcraft" "$prefix/bin/$launcher"
-install -m755 -- "$source_dir/bin/filmcraft-cli" "$prefix/bin/$cli"
+install -m755 -- "$source_dir/bin/filmcraft-cli" "$cli_path"
 if [[ "$nightly" = 1 ]]; then
   # Only the Nightly's own files here: Stable's desktop entry, icons and MIME database stay as they
   # are, and the Nightly's entry gets its own icon name instead of replacing Stable's.
@@ -102,6 +114,7 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1 && [[ -d "$prefix/share/icon
   gtk-update-icon-cache -q -t -f "$prefix/share/icons/hicolor" || echo 'warning: icon cache refresh failed' >&2
 fi
 printf 'Installed %s in %s\nLaunch it from the application menu or run "%s/bin/%s".\n' "$product" "$prefix" "$prefix" "$launcher"
+printf 'Check the command-line tool with %q --version\n' "$cli_path"
 case ":${PATH:-}:" in
   *":$prefix/bin:"*) ;;
   *) printf 'For terminal commands, add %s/bin to your PATH.\n' "$prefix" ;;

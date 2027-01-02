@@ -67,6 +67,32 @@ class InstallTests(unittest.TestCase):
         if shutil.which("desktop-file-validate"):
             subprocess.run(["desktop-file-validate", str(desktop)], check=True)
 
+    def test_cli_conflict_is_reported_before_installing_either_program(self):
+        prefix = self.root / "user programs"
+        cli = prefix / "bin/filmcraft-cli"
+        cli.parent.mkdir(parents=True)
+        cli.write_text("separate installation")
+        result = self.install("--prefix", prefix)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(cli), result.stderr)
+        self.assertEqual(cli.read_text(), "separate installation")
+        self.assertFalse((prefix / "bin/filmcraft").exists())
+
+        result = self.install("--prefix", prefix, "--replace-cli")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        subprocess.run([cli, "commands", "sequence.inspect"], check=True, timeout=10)
+        self.assertEqual((prefix / "bin/launched").read_text().splitlines(), [str(cli), "commands", "sequence.inspect"])
+
+    def test_cli_link_is_preserved_even_if_its_target_is_missing(self):
+        prefix = self.root / "user programs"
+        cli = prefix / "bin/filmcraft-cli"
+        cli.parent.mkdir(parents=True)
+        cli.symlink_to(self.root / "another install")
+        result = self.install("--prefix", prefix)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(cli.is_symlink())
+        self.assertFalse(cli.exists())
+
     @unittest.skipUnless(shutil.which("gio"), "gio is needed to exercise the desktop launcher")
     def test_desktop_launch_escapes_paths_and_preserves_file_arguments(self):
         prefix = self.root / 'programs with "quotes" $dollar `tick` \\slash & more'
