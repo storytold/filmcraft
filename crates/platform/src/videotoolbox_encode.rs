@@ -57,6 +57,8 @@ use objc2_video_toolbox::{
 const NV12_VIDEO: u32 = u32::from_be_bytes(*b"420v");
 /// The pixel format of the RGB input path: 8-bit B, G, R, A bytes (`kCVPixelFormatType_32BGRA`).
 const BGRA_8: u32 = u32::from_be_bytes(*b"BGRA");
+/// Biplanar 10-bit 4:2:2 video range (`kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange`): ProRes input.
+const X422_VIDEO: u32 = u32::from_be_bytes(*b"x422");
 /// Largest compressed frame accepted from the callback (a sanity cap on a size we do not control).
 const MAX_FRAME_BYTES: usize = 256 << 20;
 /// Largest picture the hardware encoder is asked for.
@@ -67,9 +69,12 @@ const MAX_SIDE: u32 = 8192;
 pub enum VtCodec {
     H264,
     Hevc,
+    /// Apple ProRes: every frame is a keyframe, the profile picks the quality and the stream has
+    /// no parameter sets.
+    ProRes,
 }
 
-/// H.264 and HEVC profiles VideoToolbox offers (the profile also picks the codec).
+/// H.264, HEVC and ProRes profiles VideoToolbox offers (the profile also picks the codec).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VtProfile {
     Baseline,
@@ -77,6 +82,8 @@ pub enum VtProfile {
     High,
     /// HEVC Main: 8-bit 4:2:0.
     HevcMain,
+    /// ProRes 422 Proxy / LT / 422 / HQ, by sample entry fourcc (`apco`, `apcs`, `apcn`, `apch`).
+    ProRes([u8; 4]),
 }
 
 impl VtProfile {
@@ -84,6 +91,7 @@ impl VtProfile {
         match self {
             VtProfile::Baseline | VtProfile::Main | VtProfile::High => VtCodec::H264,
             VtProfile::HevcMain => VtCodec::Hevc,
+            VtProfile::ProRes(_) => VtCodec::ProRes,
         }
     }
 }
@@ -105,6 +113,9 @@ pub enum VtInput {
     /// 8-bit BGRA, filled from the export's straight RGBA8 picture by [`VtEncoder::encode_rgba`];
     /// VideoToolbox converts it to 4:2:0.
     Bgra,
+    /// Biplanar 10-bit 4:2:2, filled from the export's encoded R'G'B' floats (or RGBA8) by
+    /// [`VtEncoder::encode_rgb422`]: ProRes, which codes 10-bit 4:2:2.
+    X422,
 }
 
 /// What to encode and how. Times are in a timescale of `timescale` units per second, one frame
@@ -212,6 +223,10 @@ fn ticks(t: CMTime, timescale: i64) -> Option<i64> {
 /// Whether length-prefixed NAL units hold a random access point: an IDR slice (nal_unit_type 5) in
 /// H.264; a BLA, IDR or CRA slice (types 16 to 21) in HEVC.
 fn is_sync(data: &[u8], codec: VtCodec) -> Result<bool, String> {
+    if codec == VtCodec::ProRes {
+        // an intra-only codec: every frame is a sync sample
+        return Ok(true);
+    }
     let mut pos = 0usize;
     let mut key = false;
     while pos < data.len() {
@@ -223,6 +238,7 @@ fn is_sync(data: &[u8], codec: VtCodec) -> Result<bool, String> {
         key |= match codec {
             VtCodec::H264 => header & 0x1f == 5,
             VtCodec::Hevc => (16..=21).contains(&((header >> 1) & 0x3f)),
+            VtCodec::ProRes => true,
         };
         pos = end;
     }
@@ -247,6 +263,10 @@ fn hvcc_record(format: &CMFormatDescription) -> Option<Vec<u8>> {
 /// The parameter sets of the first compressed frame's format description: SPS / PPS for H.264,
 /// VPS / SPS / PPS and the `hvcC` record for HEVC.
 fn read_param_sets(sample: &CMSampleBuffer, codec: VtCodec) -> Result<ParamSets, String> {
+    if codec == VtCodec::ProRes {
+        // ProRes frames carry their own headers: nothing to read
+        return Ok(ParamSets { vps: Vec::new(), sps: Vec::new(), pps: Vec::new(), hvcc: None });
+    }
     // SAFETY: `sample` is a valid sample buffer for the duration of the callback.
     let format = unsafe { sample.format_description() }.ok_or("compressed frame without a format description")?;
     let (mut vps, mut sps, mut pps) = (Vec::new(), Vec::new(), Vec::new());
@@ -259,6 +279,7 @@ fn read_param_sets(sample: &CMSampleBuffer, codec: VtCodec) -> Result<ParamSets,
             match codec {
                 VtCodec::H264 => CMVideoFormatDescriptionGetH264ParameterSetAtIndex(&format, index, &mut ptr, &mut size, &mut total, &mut nal_len),
                 VtCodec::Hevc => CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(&format, index, &mut ptr, &mut size, &mut total, &mut nal_len),
+                VtCodec::ProRes => return Err("ProRes has no parameter sets".into()),
             }
         };
         if status != 0 {
@@ -449,6 +470,77 @@ fn fill_bgra(pb: &CVImageBuffer, w: usize, h: usize, rgba: &[u8]) -> Result<(), 
     Ok(())
 }
 
+/// Convert a BT.709 picture to limited-range 10-bit 4:2:2 Y'CbCr in an `x422` buffer (each
+/// sample in the top 10 bits of a little-endian u16; chroma sited with the left luma sample of
+/// each pair, averaged over the pair), one row per task on the thread pool. `rgb` is encoded
+/// R'G'B' floats, 3 per pixel; without it `rgba` is straight RGBA8.
+fn fill_x422(pb: &CVImageBuffer, w: usize, h: usize, rgb: Option<&[f32]>, rgba: &[u8]) -> Result<(), String> {
+    use rayon::prelude::*;
+    let pixels = w.checked_mul(h).ok_or("picture size overflows")?;
+    match rgb {
+        Some(rgb) if rgb.len() < pixels.checked_mul(3).ok_or("picture size overflows")? => return Err("the float picture is smaller than its size".into()),
+        None if rgba.len() < pixels.checked_mul(4).ok_or("picture size overflows")? => return Err("the RGBA picture is smaller than its size".into()),
+        _ => {}
+    }
+    let cw = w.div_ceil(2);
+    // SAFETY: `pb` is a valid pixel buffer (the caller holds it retained).
+    if unsafe { CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags(0)) } != 0 {
+        return Err("cannot lock the input buffer".into());
+    }
+    let lock = Locked(pb);
+    let plane = |i: usize| {
+        (
+            CVPixelBufferGetBaseAddressOfPlane(pb, i) as *mut u8,
+            CVPixelBufferGetBytesPerRowOfPlane(pb, i),
+            CVPixelBufferGetWidthOfPlane(pb, i),
+            CVPixelBufferGetHeightOfPlane(pb, i),
+        )
+    };
+    let ((lbase, ls, lw, lh), (cbase, cs, cpw, cph)) = (plane(0), plane(1));
+    if lbase.is_null() || cbase.is_null() || lw < w || lh < h || ls < w * 2 || cpw < cw || cph < h || cs < cw * 4 {
+        return Err("the input buffer's planes are smaller than the picture".into());
+    }
+    // SAFETY: the buffer's base address is locked for writing while `lock` lives and both slices
+    // are dropped before it; CoreVideo maps `bytes_per_row * height` bytes from each plane's base,
+    // and the two planes are separate regions, so the slices do not overlap.
+    let (luma, chroma) = unsafe { (std::slice::from_raw_parts_mut(lbase, ls * h), std::slice::from_raw_parts_mut(cbase, cs * h)) };
+    // BT.709 luma weights and the Cb / Cr scale factors
+    const KR: f32 = 0.2126;
+    const KB: f32 = 0.0722;
+    const KG: f32 = 1.0 - KR - KB;
+    const SB: f32 = 2.0 * (1.0 - KB);
+    const SR: f32 = 2.0 * (1.0 - KR);
+    let code = |v: f32| (v.round().clamp(4.0, 1019.0) as u16) << 6;
+    let pixel = |i: usize| -> (f32, f32, f32) {
+        match rgb {
+            Some(rgb) => (rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]),
+            None => (f32::from(rgba[i * 4]) / 255.0, f32::from(rgba[i * 4 + 1]) / 255.0, f32::from(rgba[i * 4 + 2]) / 255.0),
+        }
+    };
+    luma.par_chunks_mut(ls).zip(chroma.par_chunks_mut(cs)).take(h).enumerate().for_each(|(row, (yr, cr))| {
+        let ys = yr[..w * 2].as_chunks_mut::<2>().0;
+        let pairs = cr[..cw * 4].as_chunks_mut::<4>().0;
+        for (cx, pair) in pairs.iter_mut().enumerate() {
+            let (mut cb, mut crv, mut n) = (0f32, 0f32, 0f32);
+            for x in [cx * 2, cx * 2 + 1] {
+                if x >= w {
+                    continue;
+                }
+                let (r, g, b) = pixel(row * w + x);
+                let y = KR * r + KG * g + KB * b;
+                ys[x] = code(64.0 + 876.0 * y).to_le_bytes();
+                cb += (b - y) / SB;
+                crv += (r - y) / SR;
+                n += 1.0;
+            }
+            pair[..2].copy_from_slice(&code(512.0 + 896.0 * cb / n).to_le_bytes());
+            pair[2..].copy_from_slice(&code(512.0 + 896.0 * crv / n).to_le_bytes());
+        }
+    });
+    drop(lock);
+    Ok(())
+}
+
 /// A hardware H.264 or HEVC encoder: feed pictures, collect compressed frames (in presentation
 /// order, which is decoding order since nothing is reordered).
 pub struct VtEncoder {
@@ -518,6 +610,12 @@ impl VtEncoder {
         Self::with_input(config, VtInput::Bgra)
     }
 
+    /// Create a session that takes 10-bit 4:2:2 pictures ([`VtEncoder::encode_rgb422`]), the
+    /// precision ProRes codes: the export renders ProRes from floats, not 8-bit RGBA.
+    pub fn with_x422_input(config: VtConfig) -> Result<VtEncoder, String> {
+        Self::with_input(config, VtInput::X422)
+    }
+
     fn with_input(config: VtConfig, input: VtInput) -> Result<VtEncoder, String> {
         let (w, h) = (config.width, config.height);
         if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
@@ -540,6 +638,7 @@ impl VtEncoder {
         let pixel_format = match input {
             VtInput::Nv12 => NV12_VIDEO,
             VtInput::Bgra => BGRA_8,
+            VtInput::X422 => X422_VIDEO,
         };
         let (pf, cw, ch) = (CFNumber::new_i32(pixel_format as i32), CFNumber::new_i32(w as i32), CFNumber::new_i32(h as i32));
         let io = CFDictionary::<CFString, CFType>::from_slices(&[], &[]);
@@ -557,9 +656,10 @@ impl VtEncoder {
                 None,
                 w as i32,
                 h as i32,
-                match codec {
-                    VtCodec::H264 => kCMVideoCodecType_H264,
-                    VtCodec::Hevc => kCMVideoCodecType_HEVC,
+                match config.profile {
+                    VtProfile::ProRes(fourcc) => u32::from_be_bytes(fourcc),
+                    _ if codec == VtCodec::Hevc => kCMVideoCodecType_HEVC,
+                    _ => kCMVideoCodecType_H264,
                 },
                 Some(spec.as_ref()),
                 Some(attrs.as_ref()),
@@ -582,6 +682,18 @@ impl VtEncoder {
     }
 
     fn configure(session: &VTCompressionSession, c: &VtConfig) -> Result<(), String> {
+        if c.profile.codec() == VtCodec::ProRes {
+            // ProRes has no profile level, GOP or bitrate: the fourcc picks the data rate
+            // SAFETY: reading an immutable framework constant.
+            let realtime = unsafe { kVTCompressionPropertyKey_RealTime };
+            require(set_bool(session, realtime, false), "offline encoding")?;
+            // SAFETY: reading an immutable framework constant.
+            let fps_key = unsafe { kVTCompressionPropertyKey_ExpectedFrameRate };
+            let fps = f64::from(c.timescale) / f64::from(c.frame_duration);
+            let _ = set_value(session, fps_key, CFNumber::new_f64(fps).as_ref());
+            Self::configure_color(session);
+            return Ok(());
+        }
         // SAFETY: reading immutable framework constants.
         let (profile_key, profile) = unsafe {
             (
@@ -591,6 +703,7 @@ impl VtEncoder {
                     VtProfile::Main => kVTProfileLevel_H264_Main_AutoLevel,
                     VtProfile::High => kVTProfileLevel_H264_High_AutoLevel,
                     VtProfile::HevcMain => kVTProfileLevel_HEVC_Main_AutoLevel,
+                    VtProfile::ProRes(_) => return Err("ProRes has no profile level".into()),
                 },
             )
         };
@@ -637,7 +750,13 @@ impl VtEncoder {
             }
         }
 
-        // BT.709, like the pictures we convert: written to the stream's VUI
+        Self::configure_color(session);
+        Ok(())
+    }
+
+    /// BT.709, like the pictures we convert: written to the stream's VUI (H.264 / HEVC) or the
+    /// frame headers (ProRes).
+    fn configure_color(session: &VTCompressionSession) {
         // SAFETY: reading immutable framework constants.
         let (pk, tk, mk, pv, tv, mv): (&CFString, &CFString, &CFString, &CFString, &CFString, &CFString) = unsafe {
             (
@@ -652,7 +771,6 @@ impl VtEncoder {
         let _ = set_value(session, pk, pv.as_ref());
         let _ = set_value(session, tk, tv.as_ref());
         let _ = set_value(session, mk, mv.as_ref());
-        Ok(())
     }
 
     /// Whether VideoToolbox says this session runs on a hardware encoder. The session is created
@@ -696,6 +814,7 @@ impl VtEncoder {
                     match self.input {
                         VtInput::Nv12 => NV12_VIDEO,
                         VtInput::Bgra => BGRA_8,
+                        VtInput::X422 => X422_VIDEO,
                     },
                     Some(self.attrs.as_ref()),
                     NonNull::from(&mut raw),
@@ -749,6 +868,20 @@ impl VtEncoder {
         }
         let copied = t.elapsed();
         Ok((self.encode_picture(index, &buffer)?, copied))
+    }
+
+    /// Encode the export's BT.709 picture as picture number `index` on a 10-bit 4:2:2 session:
+    /// `rgb` holds encoded R'G'B' floats (3 per pixel) when the export renders floats, otherwise
+    /// `rgba` holds straight RGBA8. Returns the compressed frames and the time spent converting.
+    pub fn encode_rgb422(&mut self, index: u64, rgb: Option<&[f32]>, rgba: &[u8]) -> Result<(Vec<VtPacket>, std::time::Duration), String> {
+        if self.input != VtInput::X422 {
+            return Err("this session does not take 10-bit 4:2:2 pictures".into());
+        }
+        let t = std::time::Instant::now();
+        let buffer = self.new_buffer()?;
+        fill_x422(&buffer, self.config.width as usize, self.config.height as usize, rgb, rgba)?;
+        let converted = t.elapsed();
+        Ok((self.encode_picture(index, &buffer)?, converted))
     }
 
     /// The format pictures go in as.

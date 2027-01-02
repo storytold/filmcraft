@@ -208,10 +208,14 @@ fn declines_what_the_hardware_path_does_not_take() {
 #[test]
 fn factory_only_acts_when_asked() {
     let s = hardware_settings();
-    for format in [Format::ProRes, Format::DnxHr, Format::Mjpeg, Format::PngSequence] {
+    for format in [Format::DnxHr, Format::Mjpeg, Format::PngSequence] {
         assert!(videotoolbox_encoder_factory(format, W, H, FPS, &s).is_none(), "{format:?}");
     }
-    assert!(videotoolbox_encoder_factory(Format::H264, W, H, FPS, &ExportSettings { hardware_encoding: HardwareEncoding::Off, ..s }).is_none());
+    assert!(videotoolbox_encoder_factory(Format::H264, W, H, FPS, &ExportSettings { hardware_encoding: HardwareEncoding::Off, ..s.clone() }).is_none());
+    assert!(
+        videotoolbox_encoder_factory(Format::ProRes, W, H, FPS, &ExportSettings { format: Format::ProRes, hardware_encoding: HardwareEncoding::Off, ..s })
+            .is_none()
+    );
 }
 
 /// `perf.stats` reads these counters: a declined request, a session and every encoded picture must show.
@@ -313,7 +317,7 @@ fn inspect(path: &str) -> (usize, usize, usize) {
     let vt = file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap();
     let track = &file.tracks[vt];
     let entry = track.entries.first().expect("a sample entry");
-    assert!(matches!(&entry.codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_)), "neither AVC nor HEVC: {}", entry.codec.name());
+    assert!(matches!(&entry.codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_) | CodecConfig::ProRes { .. }), "not AVC, HEVC or ProRes: {}", entry.codec.name());
     let mut dec = filmcraft_codecs::software_video_decoder(entry).expect("software decoder");
     let mut pictures = 0;
     for (i, s) in track.samples.iter().enumerate() {
@@ -340,6 +344,24 @@ fn export_through_the_pipeline_with_hardware_encoding() {
     let (samples, pictures, syncs) = inspect(&path);
     assert_eq!((samples, pictures), (frames as usize, frames as usize));
     assert!(syncs >= 3, "keyframes every 30 frames: {syncs} sync samples");
+}
+
+/// A ProRes export renders floats, not RGBA8: the hardware session takes those, and every frame
+/// is a sync sample in the MOV.
+#[test]
+fn prores_export_through_the_pipeline_uses_the_hardware_encoder() {
+    filmcraft_platform::register();
+    let path = tmp("hw-prores.mov");
+    let s = ExportSettings { path: path.clone(), include_audio: false, ..prores_settings("standard") };
+    if hardware(&s, W, H).is_none() {
+        return;
+    }
+    let frames = 40;
+    let (p, seq, m) = project(frames);
+    let report = export(&p, seq, &s, &m, &Progress::default()).expect("export");
+    assert_eq!((report.frames, report.encoder_id.as_str()), (frames as u64, "videotoolbox"));
+    let (samples, pictures, syncs) = inspect(&path);
+    assert_eq!((samples, pictures, syncs), (frames as usize, frames as usize, frames as usize));
 }
 
 #[test]
@@ -812,4 +834,71 @@ fn the_sessions_run_on_the_hardware_encoder() {
             Err(why) => eprintln!("SKIPPED {name}: no hardware encoder ({why})"),
         }
     }
+}
+
+/// ProRes 422 asks for hardware the same way H.264 does, and leaves to the built-in encoder what
+/// a VideoToolbox 4:2:2 session cannot keep.
+#[test]
+fn prores_hardware_is_opt_in_and_declines_what_it_cannot_keep() {
+    let s = prores_settings("standard");
+    let c = config_for(W, H, FPS, &s).expect("a ProRes configuration");
+    assert_eq!((c.profile, c.keyframe_interval), (VtProfile::ProRes(*b"apcn"), 1));
+    for (name, fourcc) in [("proxy", b"apco"), ("lt", b"apcs"), ("hq", b"apch")] {
+        assert_eq!(config_for(W, H, FPS, &prores_settings(name)).expect(name).profile, VtProfile::ProRes(*fourcc));
+    }
+    let declined = [
+        ExportSettings { hardware_encoding: HardwareEncoding::Off, ..s.clone() },
+        prores_settings("4444"),
+        prores_settings("4444xq"),
+        ExportSettings { signal: filmcraft_export::ColorSignal::PQ, ..s.clone() },
+        ExportSettings { pixel_aspect: Some((10, 11)), ..s.clone() },
+    ];
+    for d in &declined {
+        assert!(config_for(W, H, FPS, d).is_err(), "{d:?}");
+    }
+    assert!(config_for(W + 1, H, FPS, &s).is_err());
+}
+
+/// A hardware ProRes stream: one sync sample per frame with the ProRes sample entry, and pictures
+/// our own ProRes decoder reads back at the quality of the source.
+#[test]
+fn prores_frames_round_trip_through_the_software_decoder() {
+    let s = prores_settings("standard");
+    let Some(mut enc) = hardware(&s, W, H) else { return };
+    // a ProRes export renders encoded R'G'B' floats; the odd frames come as RGBA8 instead
+    let mut packets = Vec::new();
+    for i in 0..6u64 {
+        let rgba = picture(i);
+        let rgb: Vec<f32> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]].map(|c| f32::from(c) / 255.0)).collect();
+        let frame = if i % 2 == 0 {
+            EncoderFrame { width: W, height: H, rgba: &[], hdr: Some(&rgb), index: i }
+        } else {
+            EncoderFrame { width: W, height: H, rgba: &rgba, hdr: None, index: i }
+        };
+        packets.extend(enc.encode(&frame).expect("encode"));
+    }
+    packets.extend(enc.flush().expect("flush"));
+    assert_eq!(packets.len(), 6);
+    assert!(packets.iter().all(|p| p.key && p.composition_offset == 0 && p.duration == 1));
+    let entry = enc.sample_entry();
+    assert!(matches!(&entry.codec, CodecConfig::ProRes { fourcc } if fourcc.0 == *b"apcn"), "got {}", entry.codec.name());
+    let mut dec = filmcraft_codecs::software_video_decoder(&entry).expect("software ProRes decoder");
+    let (w, h) = (W as usize, H as usize);
+    let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, p) in packets.iter().enumerate() {
+        let frames = dec.decode(&p.data, i as i64).expect("decode");
+        assert_eq!(frames.len(), 1, "frame {i}");
+        let luma: Vec<u8> = match &frames[0].frame.data {
+            PixelData::Yuv16 { planes, bits, .. } => planes[0].iter().map(|s| (s >> (bits - 8)) as u8).collect(),
+            PixelData::Yuv8 { planes, .. } => planes[0].to_vec(),
+            _ => panic!("expected planar Y'CbCr"),
+        };
+        rgba_to_yuv420_8(&picture(i as u64), w, h, &mut y, &mut u, &mut v);
+        let q = psnr(&luma[..w * h], &y[..w * h]);
+        assert!(q > 38.0, "frame {i}: luma PSNR {q:.1} dB");
+    }
+}
+
+fn prores_settings(profile: &str) -> ExportSettings {
+    ExportSettings { format: Format::ProRes, hardware_encoding: HardwareEncoding::Auto, prores_profile: profile.into(), ..Default::default() }
 }
