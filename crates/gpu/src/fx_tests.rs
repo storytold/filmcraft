@@ -179,11 +179,11 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("extract", vec![], true),
         ("extract", vec![("invert", ParamValue::Bool(true))], true),
         ("extract", vec![("black", fl(40.0)), ("white", fl(200.0)), ("softness", fl(30.0))], true),
-        ("extract", vec![("black", fl(90.0)), ("white", fl(160.0)), ("invert", ParamValue::Bool(true))], true),
+        ("extract", vec![("black", fl(90.0)), ("white", fl(160.0)), ("softness", fl(0.0)), ("invert", ParamValue::Bool(true))], true),
         ("extract", vec![("black", fl(90.0)), ("white", fl(160.0)), ("softness", fl(1.0))], true),
         ("extract", vec![("black", fl(40.0)), ("white", fl(200.0)), ("softness", fl(100.0))], true),
-        ("extract", vec![("black", fl(160.0)), ("white", fl(90.0))], true),
-        ("extract", vec![("black", fl(90.0)), ("white", fl(90.0))], true),
+        ("extract", vec![("black", fl(160.0)), ("white", fl(90.0)), ("softness", fl(0.0))], true),
+        ("extract", vec![("black", fl(90.0)), ("white", fl(90.0)), ("softness", fl(0.0))], true),
         ("invert", vec![("blend", fl(30.0))], false),
         ("invert", vec![("channel", ParamValue::Choice(1))], false),
         ("invert", vec![("channel", ParamValue::Choice(2)), ("blend", fl(70.0))], false),
@@ -519,7 +519,7 @@ fn gpu_extract_zero_softness_has_no_fractional_edge() {
     let frame = VideoFrame::rgba_f32(w, h, px.clone());
     let mut masks = Vec::new();
     for invert in [false, true] {
-        let e = effect("extract", &[("black", fl(90.0)), ("white", fl(160.0)), ("invert", ParamValue::Bool(invert))]);
+        let e = effect("extract", &[("black", fl(90.0)), ("white", fl(160.0)), ("softness", fl(0.0)), ("invert", ParamValue::Bool(invert))]);
         let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w as usize, h as usize).unwrap();
         let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).unwrap();
         for (src, out) in px.as_chunks::<4>().0.iter().zip(gpu.as_chunks::<4>().0.iter()) {
