@@ -427,7 +427,11 @@ pub fn simplify_sequence(proj: &filmcraft_project::Project, q: &mut Sequence, o:
                 if q.video_tracks[ti].transitions.iter().any(|x| x.from == Some(id) || x.to == Some(id)) {
                     continue;
                 }
-                let Some(dest) = (0..ti).find(|&d| !q.video_tracks[d].locked && edit::track_range_empty(&q.video_tracks[d], it.range())) else { continue };
+                // not past a clip it covers, where it would be hidden, nor between tracks that are shown and hidden ones
+                let free = (0..ti).rev().take_while(|&d| edit::track_range_empty(&q.video_tracks[d], it.range()));
+                let Some(dest) = free.filter(|&d| !q.video_tracks[d].locked && q.video_tracks[d].enabled == q.video_tracks[ti].enabled).last() else {
+                    continue;
+                };
                 q.video_tracks[ti].items.remove(pos);
                 q.video_tracks[dest].items.push(it);
                 q.video_tracks[dest].sort();
