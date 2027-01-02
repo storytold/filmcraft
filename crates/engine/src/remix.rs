@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use crate::commands::{CommandSpec, bad, f64_p, has_seq, u64_p};
 use crate::{EngineError, Result, Session};
 
-type Key = (u64, i64, i64, u32);
+type Key = (u64, usize, i64, i64, u32);
 
 fn cache() -> &'static Mutex<Vec<(Key, Arc<Analysis>)>> {
     static C: OnceLock<Mutex<Vec<(Key, Arc<Analysis>)>>> = OnceLock::new();
@@ -97,8 +97,9 @@ fn duration_p(s: &Session, p: &Value) -> Option<Tick> {
     None
 }
 
-/// Analysis of `[source_in, source_in + dur)` of the clip's media at the sequence rate (cached).
-fn analysis(s: &Session, item: ItemId, source_in: Tick, dur: Tick) -> Result<Arc<Analysis>> {
+/// Analysis of `[source_in, source_in + dur)` of audio stream `stream` of the clip's media at the
+/// sequence rate (cached).
+fn analysis(s: &Session, item: ItemId, stream: usize, source_in: Tick, dur: Tick) -> Result<Arc<Analysis>> {
     let sr = s.active_sequence().map(|q| q.settings.sample_rate).unwrap_or(48_000).max(1);
     let m0 = source_in.to_units_floor(sr as i64);
     let len = (source_in + dur).to_units_floor(sr as i64) - m0;
@@ -106,13 +107,13 @@ fn analysis(s: &Session, item: ItemId, source_in: Tick, dur: Tick) -> Result<Arc
     if !(0..=max).contains(&len) {
         return Err(EngineError::Other(format!("cannot remix: audio is longer than {} minutes", dsp::MAX_ANALYSIS_SECONDS / 60)));
     }
-    let key = (item.0, m0, len, sr);
+    let key = (item.0, stream, m0, len, sr);
     if let Some((_, a)) = cache().lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
         return Ok(a.clone());
     }
     let provider = s.media.provider(s.project.clone(), s.services.clone());
     let src = filmcraft_render::SourceProvider::source(&provider, item).ok_or_else(|| EngineError::Other("the clip's media is offline".into()))?;
-    let buf = src.audio(m0, len as usize, sr).map_err(|e| EngineError::Other(format!("reading the clip's audio: {e}")))?;
+    let buf = src.audio_stream(stream, m0, len as usize, sr).map_err(|e| EngineError::Other(format!("reading the clip's audio: {e}")))?;
     let refs: Vec<&[f32]> = buf.channels.iter().map(Vec::as_slice).collect();
     let a = Arc::new(dsp::analyze(&refs, sr).map_err(|e| EngineError::Other(format!("cannot remix: {e}")))?);
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -130,7 +131,7 @@ fn make_plan(s: &Session, c: ClipId, target: Tick, segments: f64, variations: f6
     let (_, it) = seq.find_item(c).ok_or_else(|| EngineError::Other("no such clip".into()))?;
     let old = filmcraft_render::remix::Remix::of(it);
     let original = old.as_ref().map(|r| r.original).unwrap_or(it.duration);
-    let a = analysis(s, it.item, it.source_in, original)?;
+    let a = analysis(s, it.item, it.audio_stream, it.source_in, original)?;
     let params = Params { segments: segments.clamp(0.0, 100.0), variations: variations.clamp(0.0, 100.0) };
     let plan = dsp::plan(&a, target.to_units_floor(sr), params).map_err(|e| EngineError::Other(format!("cannot remix: {e}")))?;
     let pieces = plan.pieces.iter().map(|p| TickPiece { src: it.source_in + Tick::from_units(p.src, sr), len: Tick::from_units(p.len, sr) }).collect();

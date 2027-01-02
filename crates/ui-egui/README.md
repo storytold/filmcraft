@@ -84,6 +84,11 @@ ranges do not show this warning. `export_ui::single_frame_in_out_warning_updates
 checks the warning and duration as marks and range selections change; the same test can render
 `export-single-frame-warning.png` with `FILMCRAFT_UI_SNAPSHOT_DIR`.
 
+A Custom range whose End is not after its Start has no length: `export.range.duration` reads "End
+must be after Start", a polite live region, and Export and Send to Queue are disabled until End is
+after Start. Cancel of a running export stays enabled.
+`export_ui::a_custom_range_ending_before_it_starts_cannot_be_exported` checks it.
+
 ## Export caption warning
 
 Before a video export, Export mode shows `export.captions.warning` when enabled caption tracks have

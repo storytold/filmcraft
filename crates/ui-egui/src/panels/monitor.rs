@@ -293,7 +293,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     if which == Which::Program && !reference && app.eyedropper.focus {
         canvas = canvas.request_focus(FocusRequest::Take);
     }
-    let armed = which == Which::Program && !reference && !cinema && app.ui.eyedropper.is_some();
+    let armed = which == Which::Program && !reference && !cinema && crate::panels::eyedropper::is_armed(app);
     if armed {
         crate::panels::eyedropper::prepare(app);
     }

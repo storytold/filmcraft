@@ -756,6 +756,12 @@ fn more_can_be_queued_while_the_queue_encodes() {
     let jobs = d.app().session.jobs.len();
     d.click("export.button");
     assert_eq!(d.app().session.jobs.len(), jobs, "Export does not start next to the queue");
+    // a backwards range is not why Export waits, so the button does not give it as its reason
+    d.ok("ui.set", json!({"export": {"customEnd": 0.5}}));
+    d.frames(3);
+    let waiting = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Exporting");
+    let why = waiting.accesskit_node().description();
+    assert!(!why.as_ref().is_some_and(|why| why.contains("after Start")), "Export waits for the queue, not the range: {why:?}");
     // an Export locks Send to Queue
     d.app().session.jobs.push(Job::new(902, "Export third.wav".into(), JobKind::Export));
     d.frames(2);
@@ -836,4 +842,54 @@ fn the_export_range_follows_the_sequence_marks() {
     d.exec("markers.markOut", json!({"seconds": 3.0}));
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
+}
+
+/// A custom range that ends before it starts is refused by the export: the page says so where the length goes, and
+/// Export and Send to Queue are greyed out until End is after Start again.
+#[test]
+fn a_custom_range_ending_before_it_starts_cannot_be_exported() {
+    let mut d = Driver::new("range-backwards");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "backwards", "range": "custom", "customStart": 5.0, "customEnd": 6.0}}),
+    );
+    d.frames(3);
+    let length_at = d.expect_rect("export.range.duration");
+    let summary_at = d.expect_rect("export.summary");
+    d.ok("ui.set", json!({"export": {"customEnd": 2.0}}));
+    d.frames(3);
+    // at this window width the reason stands where the length did, and nothing below the row moves
+    let reason_at = d.expect_rect("export.range.duration");
+    assert!((reason_at[0] - length_at[0]).abs() < 1.0, "the reason starts where the length did: {reason_at:?}, {length_at:?}");
+    let moved = d.expect_rect("export.summary");
+    assert!((moved[1] - summary_at[1]).abs() < 1.0, "Summary stays put: {moved:?}, {summary_at:?}");
+    let greyed = |d: &mut Driver, id: &str| d.find_element(id).unwrap_or_else(|| panic!("no element {id}"))["enabled"] == json!(false);
+    let length = |d: &mut Driver| d.find_element("export.range.duration").expect("the range's length")["label"].as_str().unwrap_or_default().to_string();
+    assert!(greyed(&mut d, "export.button"), "Export is greyed out");
+    assert!(greyed(&mut d, "export.sendToQueue"), "Send to Queue is greyed out");
+    let said = length(&mut d);
+    assert!(!said.contains("frame"), "no length for a range that ends before it starts: {said}");
+    let reason = d.harness.get_by_label(&said).accesskit_node().live();
+    assert_eq!(reason, egui::accesskit::Live::Polite, "the reason is announced");
+    assert!(d.queue().is_empty(), "nothing is queued");
+    // an export already running (a Quick Export) can still be cancelled from this page
+    let job = filmcraft_engine::Job::new(903, "Export running.wav".into(), filmcraft_engine::JobKind::QuickExport);
+    let progress = std::sync::Arc::clone(&job.progress);
+    d.app().session.jobs.push(job);
+    d.frames(3);
+    assert!(!greyed(&mut d, "export.button"), "Cancel is usable with a backwards range");
+    d.click("export.button");
+    assert!(progress.cancel.load(std::sync::atomic::Ordering::Relaxed), "the running export is cancelled");
+    d.app().session.jobs.retain(|job| job.id != 903);
+    d.frames(3);
+    // End after Start again: both buttons work and the length is back
+    d.ok("ui.set", json!({"export": {"customEnd": 6.0}}));
+    d.frames(3);
+    assert!(!greyed(&mut d, "export.button"), "Export is usable again");
+    assert!(!greyed(&mut d, "export.sendToQueue"), "Send to Queue is usable again");
+    let said = length(&mut d);
+    assert!(said.contains("frames"), "the range's length: {said}");
 }

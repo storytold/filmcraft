@@ -149,3 +149,50 @@ fn transition_replacement_respects_track_kind_and_lock() {
     assert_eq!(new.effect.effect, "constant_gain");
     assert_eq!(new.range(), old.range());
 }
+
+#[test]
+fn exponential_fade_on_an_isolated_audio_out_point_matches_the_plan_and_undoes() {
+    for (start, frames, at_edge) in [(0, 180, true), (180, 30, false)] {
+        let mut s = demo_session();
+        s.execute("file.newSequence", json!({"name":"Isolated fade","fps":30})).unwrap();
+        s.execute("sequence.snap", json!({"on":true})).unwrap();
+        let rate = s.sequence_rate();
+        s.execute("timeline.place", json!({"item":5,"track":"A1","time":rate.tick_of(start).0,"duration":rate.tick_of(frames).0})).unwrap();
+        let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+        let params = json!({"effect":"exponential_fade","clip":clip.0,"edge":"out"});
+        let before = s.project.to_json();
+        let (_, plan) = preview_transition(&s, &params, TrackKind::Audio).unwrap();
+        assert_eq!((plan.from, plan.to, plan.end()), (Some(clip), None, rate.tick_of(start + frames)));
+        assert_eq!(s.project.to_json(), before);
+        s.execute("effects.apply", params).unwrap();
+        let applied = &s.active_sequence().unwrap().audio_tracks[0].transitions[0];
+        assert_eq!((applied.range(), &applied.effect), (plan.range(), &plan.effect));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.to_json(), before);
+
+        let mut d = zoomed(s);
+        d.app().set_workspace("Effects");
+        d.app().ui.effects_search = "Exponential Fade".to_string();
+        d.frames(2);
+        let rect = d.rect(&format!("timeline.clip.{}", clip.0));
+        let from = d.rect("effects.item.exponential_fade").center();
+        let edge = rect.right_center();
+        let inside = edge - vec2(rect.width() / frames as f32, 0.0);
+        d.pointer(from, Some(true));
+        d.pointer(from + vec2(0.0, 10.0), None);
+        let release = if at_edge { edge } else { inside };
+        for to in [edge, inside, release] {
+            d.pointer(to, None);
+            let preview = d.find_element("timeline.transitionDropPreview").expect("fade preview");
+            assert_eq!(preview["label"], "End at Cut");
+            assert_eq!(d.app().session.project.to_json(), before);
+        }
+        d.pointer(release, Some(false));
+        d.frames(1);
+        let q = d.sequence();
+        let [fade] = q.audio_tracks[0].transitions.as_slice() else { panic!("expected one fade") };
+        assert_eq!((fade.from, fade.to, fade.range(), &fade.effect), (plan.from, plan.to, plan.range(), &plan.effect));
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.app().session.project.to_json(), before);
+    }
+}

@@ -27,8 +27,10 @@ pub mod transitions;
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_project::{
+    ClipId, EffectInstance, ItemId, ParamValue, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId,
+};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EditError {
@@ -97,14 +99,27 @@ pub enum TrimMode {
 /// `links` maps old link groups to the new group for right-hand pieces (so linked partners split
 /// in the same operation stay linked to each other).
 pub fn split_track_at(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<ClipId> {
+    split_with_transitions(track, t, ctx, links, false)
+}
+
+/// Split as [`split_track_at`] does. With `razor`, a two-sided transition that starts before the
+/// cut stays on its cut (#6933): the right piece becomes its outgoing clip, provided the two pieces
+/// are [`continuous`], so the right piece plays what the left one showed before the razor.
+fn split_with_transitions(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>, razor: bool) -> Option<ClipId> {
     let (old_id, new_id) = split_track_item(track, t, ctx, links)?;
-    // transitions: those after the cut that referenced the left piece now reference the right one;
-    // a transition spanning the cut on this clip's interior is removed.
+    // A one-sided fade spanning the split is removed.
     track
         .transitions
         .retain(|tr| !(tr.start < t && t < tr.end() && (tr.from == Some(old_id) || tr.to == Some(old_id)) && !(tr.from.is_some() && tr.to.is_some())));
+    // A razor leaves the right piece touching the next clip. Range edits can open a gap or
+    // replace part of the transition, so they keep the split rule that drops it.
+    let follows = razor
+        && match (track.item(old_id), track.item(new_id)) {
+            (Some(left), Some(right)) => continuous(left, right),
+            _ => false,
+        };
     for tr in &mut track.transitions {
-        if tr.start >= t && tr.from == Some(old_id) {
+        if tr.from == Some(old_id) && (tr.start >= t || (follows && tr.to.is_some())) {
             tr.from = Some(new_id);
         }
     }
@@ -161,19 +176,27 @@ pub fn clear_track_range(track: &mut Track, range: TimeRange, ctx: &mut EditCtx,
         }
         !inside
     });
-    remove_orphan_transitions(track);
+    // an overwrite places its clip after this: nothing is fitted to the gap it leaves for now
+    drop_orphans(track);
     removed
 }
 
 /// Shift every item starting at or after `at` by `delta`.
 pub fn shift_track_from(track: &mut Track, at: Tick, delta: Tick) {
+    // A transition follows its incoming clip. Decide before the items move: it may start before
+    // `at` (a razor keeps a dissolve on its cut) while its cut moves.
+    let moves: Vec<bool> = track
+        .transitions
+        .iter()
+        .map(|tr| tr.start >= at || (tr.end() > at && tr.from.is_none()) || tr.to.and_then(|c| track.item(c)).is_some_and(|to| to.start >= at))
+        .collect();
     for i in &mut track.items {
         if i.start >= at {
             i.start += delta;
         }
     }
-    for tr in &mut track.transitions {
-        if tr.start >= at || (tr.end() > at && tr.from.is_none()) {
+    for (tr, moves) in track.transitions.iter_mut().zip(moves) {
+        if moves {
             tr.start += delta;
         }
     }
@@ -193,14 +216,41 @@ pub fn track_range_empty(track: &Track, range: TimeRange) -> bool {
 
 /// Drop transitions whose clips no longer exist or are no longer adjacent to them (a transition
 /// between two clips must sit on their cut: the outgoing clip's end = the incoming clip's start).
-/// A one-sided fade needs only its clip. `Session::edit` runs this on every sequence an edit
-/// changed, so commands need not call it themselves.
-pub fn remove_orphan_transitions(track: &mut Track) {
+/// A one-sided fade needs only its clip. Moves nothing.
+fn drop_orphans(track: &mut Track) {
     let ids: HashMap<ClipId, (Tick, Tick)> = track.items.iter().map(|i| (i.id, (i.start, i.end()))).collect();
     track.transitions.retain(|tr| match (tr.from, tr.to) {
         (Some(f), Some(t)) => matches!((ids.get(&f), ids.get(&t)), (Some(&(_, end)), Some(&(start, _))) if end == start),
         (Some(c), None) | (None, Some(c)) => ids.contains_key(&c),
         (None, None) => false,
+    });
+}
+
+/// Drop orphaned transitions ([`drop_orphans`]). A transition that stays is also fitted into the extent
+/// around its cut ([`clips_span`], [`keep_within_clips`]): an edit that moved or removed the clips
+/// there (a ripple delete, say) may leave it reaching past them. The outgoing side reaches across
+/// the pieces that carry its media on ([`same_media`]), the incoming side across every clip that
+/// [`touches`] the one before, so a change to how a piece looks never moves a transition.
+///
+/// This is for a finished layout: a move fitted between two steps of an edit (an overwrite that
+/// has cleared its range but not placed its clip) would stay. `Session::edit` runs this on every
+/// sequence an edit changed, so commands need not call it themselves; the steps in this crate
+/// only [`drop_orphans`].
+pub fn remove_orphan_transitions(track: &mut Track) {
+    drop_orphans(track);
+    let mut spans: Vec<Option<(Tick, Tick, Tick)>> = track.transitions.iter().map(|tr| clips_span(track, tr, same_media, touches)).collect();
+    spans.reverse();
+    track.transitions.retain_mut(|tr| {
+        let span = spans.pop().flatten();
+        match (tr.from, tr.to, span) {
+            // a stored alignment depends only on whether it sits at either end of the cut, so no frame is needed
+            (Some(_), Some(_), Some(span)) => {
+                keep_within_clips(tr, span, Tick::ZERO);
+                true
+            }
+            (Some(_), Some(_), None) => false,
+            _ => true,
+        }
     });
 }
 
@@ -215,11 +265,17 @@ fn transition_anchor(track: &Track, tr: &Transition) -> Option<Tick> {
 
 /// Keep transitions on their edit points after an edit moved cuts (ripple trim, roll, slide, ripple
 /// speed change). Fades on resized clips are placed on the new edge. Other transitions shift
-/// with their anchor, and a transition between two clips also stays within them ([`keep_within_clips`]).
+/// with their anchor, and a transition between two clips also stays within the room around its cut
+/// ([`clips_span`], [`keep_within_clips`]): before it, the pieces that carry the outgoing media on
+/// ([`same_media`]); after it, every clip that [`touches`] the one before, except past a piece this
+/// edit shortened, where only its own media counts (a ripple trim of the incoming clip pulls the
+/// next shot up to it).
 fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
     let frame = after.settings.frame_rate.frame_duration();
     for track in after.all_tracks_mut() {
         let Some(old) = before.track(track.id) else { continue };
+        let prior_durations: HashMap<ClipId, Tick> = old.items.iter().map(|i| (i.id, i.duration)).collect();
+        let reaches = |a: &TrackItem, b: &TrackItem| touches(a, b) && (same_media(a, b) || prior_durations.get(&a.id).is_none_or(|d| *d <= a.duration));
         let shifts: Vec<_> = track
             .transitions
             .iter()
@@ -234,7 +290,7 @@ fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
                     (Some(a), Some(b)) => b - a,
                     _ => Tick::ZERO,
                 };
-                (d, clips_span(track, tr), None)
+                (d, clips_span(track, tr, same_media, reaches), None)
             })
             .collect();
         for (tr, (d, within, fade_edge)) in track.transitions.iter_mut().zip(shifts) {
@@ -251,13 +307,98 @@ fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
     }
 }
 
-/// The two clips of a transition between clips as (first clip's start, cut, second clip's end),
-/// while they still overlap the cut's span.
-fn clips_span(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
-    match (tr.from.and_then(|c| track.item(c)), tr.to.and_then(|c| track.item(c))) {
-        (Some(f), Some(t)) if f.start < t.end() => Some((f.start, t.start, t.end())),
-        _ => None,
+/// Effect id of the hidden remix state (`filmcraft_render::remix::EFFECT`; this crate cannot depend
+/// on the renderer).
+const REMIX_EFFECT: &str = "remix";
+
+/// Whether the renderer times `e` from the start of its clip, or over the clip's length
+/// (`FxCtx::seconds` and `FxEnv::clip_seconds` in `filmcraft_render`; this crate cannot depend on
+/// the renderer). Every piece of a cut starts that time again.
+fn uses_clip_time(e: &EffectInstance) -> bool {
+    match e.effect.as_str() {
+        "auto_reframe" | "camera_shake" | "grow" | "light_leaks" | "lightning" | "move" | "posterize_time" | "shrink" | "spin" | "strobe"
+        | "vr_digital_glitch" | "warp_stabilizer" | "wave_warp" | "wiggle" | "write_on" => true,
+        // of the burn-in's sources only Frame Count counts from the clip's start
+        "metadata_burnin" => e.param("source").is_some_and(|p| matches!(p.value, ParamValue::Choice(4))),
+        _ => false,
     }
+}
+
+/// Whether the adjacent pieces `a` (left) and `b` (right) can stand in for each other across their
+/// cut: either one can be extended over the other's time and show or sound the same as the
+/// neighbour did. A transition may then reach across the cut, and a razor may hand it to the
+/// right piece.
+fn continuous(a: &TrackItem, b: &TrackItem) -> bool {
+    // The mixer extends the endpoint's audio over the whole crossfade. Its mute
+    // must agree with every piece it plays over, even with identical media timing.
+    let muted = |it: &TrackItem| it.essential.as_ref().is_some_and(|sound| sound.mute);
+    // A remixed clip has no linear media to extend: it plays only inside its own range.
+    let remixed = |it: &TrackItem| it.effects.iter().any(|e| e.effect == REMIX_EFFECT && e.enabled);
+    // Rolls, crawls and protected intros/outros restart on each piece. Even
+    // matching settings cannot extend one piece's local clock over its neighbour.
+    let local_time = |it: &TrackItem| it.graphic.as_deref().is_some_and(|m| m.roll.mode != filmcraft_project::RollMode::Off || m.has_responsive_time());
+    // So do some effects: Strobe Light on the right piece starts over at the cut.
+    let clip_timed = |it: &TrackItem| it.effects.iter().any(|e| e.enabled && uses_clip_time(e));
+    // Matching holds are through edits even after a slip. Without Hold Filters
+    // the endpoint's animation must still meet its neighbour at the split.
+    muted(a) == muted(b)
+        && !remixed(a)
+        && !remixed(b)
+        && !local_time(a)
+        && !local_time(b)
+        && !clip_timed(a)
+        && !clip_timed(b)
+        && through::is_through_edit(a, b)
+        && (a.frame_hold.is_none() || a.effect_time_at(b.start).0.abs_diff(b.effect_time_at(b.start).0) <= through::MEDIA_SLACK)
+}
+
+/// Whether `b` starts where `a` ends.
+fn touches(a: &TrackItem, b: &TrackItem) -> bool {
+    a.end() == b.start
+}
+
+/// Whether `b` starts where `a` ends and carries its media on: same source, speed and direction,
+/// with source times that continue, or the same held frame. How each piece looks (effects, gain,
+/// enabled state, camera angle, a frame hold) does not count.
+fn same_media(a: &TrackItem, b: &TrackItem) -> bool {
+    // splitting a still (a hold with Hold Filters on) gives both pieces the same In point
+    let still = |it: &TrackItem| it.hold_filters && it.frame_hold.is_some();
+    let (end, start) = if a.reverse { (b.source_out(), a.source_in) } else { (a.source_out(), b.source_in) };
+    touches(a, b)
+        && a.item == b.item
+        && a.speed == b.speed
+        && a.reverse == b.reverse
+        && (end.0.abs_diff(start.0) <= through::MEDIA_SLACK
+            || (a.frame_hold.is_some() && a.frame_hold == b.frame_hold)
+            || ((still(a) || still(b)) && a.source_in == b.source_in))
+}
+
+/// Extent of both sides of a cut (#6933): the outgoing clip with the neighbours before it that
+/// `before` accepts, the incoming clip with those after it that `after` accepts.
+///
+/// Resizing a transition passes [`continuous`] for both. Fitting one after an edit must not move
+/// it because a piece merely looks different, so it passes [`same_media`] before the cut. After
+/// the cut it takes any clip that [`touches`] (but see [`transitions_follow_cuts`]): a transition
+/// over a razored incoming clip plays that clip's left piece past its end, whatever follows.
+/// Basing the limits on the current duration would lose room each time the user shortens it.
+fn clips_span(
+    track: &Track,
+    tr: &Transition,
+    before: impl Fn(&TrackItem, &TrackItem) -> bool,
+    after: impl Fn(&TrackItem, &TrackItem) -> bool,
+) -> Option<(Tick, Tick, Tick)> {
+    let (from, to) = (tr.from?, tr.to?);
+    let mut left = track.items.iter().position(|it| it.id == from)?;
+    let mut right = track.items.iter().position(|it| it.id == to)?;
+    let cut = track.items[right].start;
+    while left > 0 && before(&track.items[left - 1], &track.items[left]) {
+        left -= 1;
+    }
+    while right + 1 < track.items.len() && after(&track.items[right], &track.items[right + 1]) {
+        right += 1;
+    }
+    let (lo, hi) = (track.items[left].start, track.items[right].end());
+    (lo < hi).then_some((lo, cut, hi))
 }
 
 /// Move a transition that reaches past its two clips (`span`, from [`clips_span`]) back inside
@@ -315,11 +456,12 @@ fn fades_follow_edges(track: &mut Track, clip: ClipId) {
     }
 }
 
-/// Keep each transition between `clip` and its neighbor within the two clips after a regular trim
-/// or a non-ripple speed change made `clip` shorter ([`keep_within_clips`]).
-fn transitions_stay_within_clips(track: &mut Track, clip: ClipId, frame: Tick) {
-    let spans: Vec<Option<(Tick, Tick, Tick)>> =
-        track.transitions.iter().map(|tr| clips_span(track, tr).filter(|_| tr.from == Some(clip) || tr.to == Some(clip))).collect();
+/// Keep each transition between two clips within them ([`keep_within_clips`]) after a regular trim
+/// or a non-ripple speed change made a clip shorter. Every transition of the track is checked: a
+/// shorter clip can also end the run of media ([`same_media`]) before a cut, or of touching clips
+/// ([`touches`]) after it, that a transition beside it reached across.
+fn transitions_stay_within_clips(track: &mut Track, frame: Tick) {
+    let spans: Vec<Option<(Tick, Tick, Tick)>> = track.transitions.iter().map(|tr| clips_span(track, tr, same_media, touches)).collect();
     for (tr, span) in track.transitions.iter_mut().zip(spans) {
         if let Some(span) = span {
             keep_within_clips(tr, span, frame);
@@ -406,7 +548,7 @@ pub fn razor(seq: &mut Sequence, tracks: &[TrackId], t: Tick, ctx: &mut EditCtx)
         if tr.locked || (!tracks.is_empty() && !tracks.contains(&tr.id)) {
             continue;
         }
-        if let Some(id) = split_track_at(tr, t, ctx, &mut links) {
+        if let Some(id) = split_with_transitions(tr, t, ctx, &mut links, true) {
             out.push(id);
         }
     }
@@ -415,6 +557,18 @@ pub fn razor(seq: &mut Sequence, tracks: &[TrackId], t: Tick, ctx: &mut EditCtx)
 
 /// Razor only the given items (and their linked partners if listed) at `t`.
 pub fn razor_items(seq: &mut Sequence, items: &[ClipId], t: Tick, ctx: &mut EditCtx) -> Vec<ClipId> {
+    split_items_at(seq, items, t, ctx, true)
+}
+
+/// Split only the given items at `t` like [`razor_items`], but with the rule of any other range
+/// edit for transitions: one that starts before `t` keeps the left piece and is dropped. For
+/// callers that change the right piece afterwards (a frame hold, a new camera angle): the part of
+/// a dissolve before `t` must not play the changed piece.
+pub fn split_items(seq: &mut Sequence, items: &[ClipId], t: Tick, ctx: &mut EditCtx) -> Vec<ClipId> {
+    split_items_at(seq, items, t, ctx, false)
+}
+
+fn split_items_at(seq: &mut Sequence, items: &[ClipId], t: Tick, ctx: &mut EditCtx, razor: bool) -> Vec<ClipId> {
     let tracks: Vec<TrackId> = items.iter().filter_map(|c| seq.find_item(*c).map(|(tid, _)| tid)).collect();
     let mut links = HashMap::new();
     let mut out = Vec::new();
@@ -424,7 +578,7 @@ pub fn razor_items(seq: &mut Sequence, items: &[ClipId], t: Tick, ctx: &mut Edit
         }
         // only split if the item at t is one of ours
         if tr.item_at(t).is_some_and(|i| items.contains(&i.id))
-            && let Some(id) = split_track_at(tr, t, ctx, &mut links)
+            && let Some(id) = split_with_transitions(tr, t, ctx, &mut links, razor)
         {
             out.push(id);
         }
@@ -472,7 +626,8 @@ pub fn delete_items(seq: &mut Sequence, items: &[ClipId]) -> usize {
         let before = tr.items.len();
         tr.items.retain(|i| !items.contains(&i.id));
         n += before - tr.items.len();
-        remove_orphan_transitions(tr);
+        // a ripple delete or a move goes on from here: nothing is fitted yet
+        drop_orphans(tr);
     }
     n
 }
@@ -900,6 +1055,68 @@ fn src_of(dur: Tick, speed: f64) -> Tick {
     Tick((dur.0 as f64 * speed.abs()).round() as i64)
 }
 
+/// Whether a clip whose duration grows by `ext` from the end it plays towards (the Out edge, or a
+/// reversed clip's In edge) still stays inside `media`. The source Out is rounded from the whole
+/// duration, so an extension the media reaches can still land the source Out a tick past it (#4812).
+fn out_growth_fits(it: &TrackItem, ext: Tick, speed: f64, media: Tick) -> bool {
+    it.duration.0.checked_add(ext.0).and_then(|d| it.source_in.0.checked_add(src_of(Tick(d), speed).0)).is_some_and(|out| out <= media.0)
+}
+
+/// Largest exact-tick extension near `ext` (from `avail / speed`) that satisfies `fits`.
+/// Keeps sample-accurate handles for audio trims while enforcing the rounded source-duration
+/// check and recovering a 1-tick float-division undershoot.
+fn exact_media_limit(ext: Tick, avail: Tick, speed: f64, fits: impl Fn(Tick) -> bool) -> Tick {
+    if ext <= Tick::ZERO {
+        return ext;
+    }
+    if fits(ext) {
+        let next = Tick(ext.0.saturating_add(1));
+        if next > ext && (next.0 as f64 * speed) <= avail.0 as f64 && fits(next) { next } else { ext }
+    } else if !fits(Tick::ZERO) {
+        Tick::ZERO
+    } else {
+        let (mut lo, mut hi) = (0i64, ext.0);
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if fits(Tick(mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Tick(lo)
+    }
+}
+
+/// The frame boundary one frame before `t`, which must be one.
+fn frame_before(rate: FrameRate, t: Tick) -> Tick {
+    rate.tick_of(rate.frame_at(t).saturating_sub(1))
+}
+
+/// The frame boundary one frame after `t`, which must be one.
+fn frame_after(rate: FrameRate, t: Tick) -> Tick {
+    rate.tick_of(rate.frame_at(t).saturating_add(1))
+}
+
+/// Largest extension from `end` in the positive direction that lands on a frame boundary reached
+/// by the media (#4704, #4812). Used for Out trims and for Ripple In trims, where `start` stays
+/// fixed and the clip's end moves forward.
+fn frame_media_limit_from_end(rate: FrameRate, end: Tick, ext: Tick, fits_ext: impl Fn(Tick) -> bool) -> Tick {
+    let fits = |t: Tick| fits_ext(Tick(t.0.saturating_sub(end.0)));
+    let mut last = rate.snap(Tick(end.0.saturating_add(ext.0)));
+    if last >= end && !fits(last) {
+        last = frame_before(rate, last);
+    } else {
+        // the division can land a tick short of a whole frame, so a boundary the media
+        // still reaches is kept instead of being rounded away (#4812)
+        let after = frame_after(rate, last);
+        if fits(after) {
+            last = after;
+        }
+    }
+    Tick(last.0.saturating_sub(end.0)).max(Tick::ZERO)
+}
+
 /// Neighbours on the same track: (previous end, next start).
 fn neighbours(track: &Track, id: ClipId) -> (Tick, Tick) {
     let idx = track.items.iter().position(|i| i.id == id).unwrap_or(0);
@@ -908,15 +1125,15 @@ fn neighbours(track: &Track, id: ClipId) -> (Tick, Tick) {
     (prev_end, next_start)
 }
 
-/// Compute the clamped delta a trim may apply (for UI feedback while dragging).
-pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+/// Compute the `(lo, hi)` delta bounds a trim may apply for a single clip.
+fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &EditCtx) -> Result<(Tick, Tick)> {
     let tid = unlocked_track(seq, clip)?;
     let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
     let tr = seq.track(tid).ok_or(EditError::NoTrack(tid))?;
+    let frame_grid = tr.kind == TrackKind::Video;
     let (prev_end, next_start) = neighbours(tr, clip);
     let media = media_len(ctx, it);
     let speed = it.speed.abs().max(1e-9);
-    let mut d = delta;
     match edge {
         Edge::In => {
             // extending left (d<0) needs media before source_in; shortening needs min duration
@@ -926,7 +1143,40 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 (true, None) => Tick::MAX,
                 (false, _) => head(ctx, it),
             };
-            let max_ext = if handle == Tick::MAX { Tick::MAX } else { Tick((handle.0 as f64 / speed).floor() as i64) };
+            let max_ext = if handle == Tick::MAX {
+                Tick::MAX
+            } else {
+                let ext = Tick((handle.0 as f64 / speed).floor() as i64);
+                // a reversed clip's In edge consumes media after its source Out, which is rounded
+                // from the whole duration rather than from the extension alone (#4812)
+                let fits_ext = |ext: Tick| match (it.reverse, media) {
+                    (true, Some(m)) => out_growth_fits(it, ext, speed, m),
+                    _ => src_of(ext, speed) <= handle,
+                };
+                if ext <= Tick::ZERO {
+                    ext
+                } else if !frame_grid {
+                    exact_media_limit(ext, handle, speed, fits_ext)
+                } else if mode == TrimMode::Ripple {
+                    frame_media_limit_from_end(seq.settings.frame_rate, it.end(), ext, fits_ext)
+                } else {
+                    // stop at the first frame boundary the media reaches, so the In edge stays on a frame
+                    // when the clip's speed is not 100% (#4704)
+                    let rate = seq.settings.frame_rate;
+                    let limit = Tick(it.start.0.saturating_sub(ext.0));
+                    let fits = |t: Tick| fits_ext(Tick(it.start.0.saturating_sub(t.0)));
+                    // the division can land a tick past a whole frame, so a boundary the media still
+                    // reaches is kept instead of being rounded away (#4812)
+                    let mut first = rate.snap(limit);
+                    let before = frame_before(rate, first);
+                    if fits(before) {
+                        first = before;
+                    } else if !fits(first) {
+                        first = frame_after(rate, first);
+                    }
+                    Tick(it.start.0.saturating_sub(first.0)).max(Tick::ZERO)
+                }
+            };
             let lo = if mode == TrimMode::Regular { (-(it.start - prev_end)).max(-max_ext) } else { -max_ext };
             let hi = it.duration - ctx.min_duration;
             // a frame hold needs no source head, but a Regular trim still stops at the previous clip
@@ -935,20 +1185,119 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 (true, _) => Tick::MIN,
                 (false, _) => lo,
             };
-            d = d.clamp(lo, hi);
+            Ok((lo, hi.max(lo)))
         }
         Edge::Out => {
             let lo = -(it.duration - ctx.min_duration);
             let mut hi = if mode == TrimMode::Regular { next_start - it.end() } else { Tick::MAX };
-            if it.reverse && it.frame_hold.is_none() {
+            let remain = if it.reverse && it.frame_hold.is_none() {
                 // a reversed clip's Out edge consumes media before source_in
-                hi = hi.min(Tick((head(ctx, it).0 as f64 / speed).floor() as i64));
-            } else if let Some(m) = media {
-                let remain = Tick(((m - it.source_out()).0 as f64 / speed).floor() as i64);
-                hi = hi.min(remain);
+                Some(head(ctx, it))
+            } else {
+                media.map(|m| m - it.source_out())
+            };
+            if let Some(remain) = remain.filter(|r| *r != Tick::MAX) {
+                let ext = Tick((remain.0 as f64 / speed).floor() as i64);
+                // the source Out is rounded from the whole duration, so ask where the clip's
+                // source Out actually lands rather than how much the extension costs alone (#4812)
+                let fits_ext = |ext: Tick| match (it.reverse, media) {
+                    // a reversed clip's Out edge consumes media before source_in, which `head` measures
+                    (true, _) => src_of(ext, speed) <= remain,
+                    (false, Some(m)) => out_growth_fits(it, ext, speed, m),
+                    (false, None) => true,
+                };
+                let limit = if ext <= Tick::ZERO {
+                    ext
+                } else if !frame_grid {
+                    exact_media_limit(ext, remain, speed, fits_ext)
+                } else {
+                    frame_media_limit_from_end(seq.settings.frame_rate, it.end(), ext, fits_ext)
+                };
+                hi = hi.min(limit);
             }
-            d = d.clamp(lo, hi.max(lo));
+            Ok((lo, hi.max(lo)))
         }
+    }
+}
+
+/// Compute the clamped delta a trim may apply (for UI feedback while dragging).
+pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+    let (lo, hi) = trim_bounds(seq, clip, edge, mode, ctx)?;
+    Ok(delta.clamp(lo, hi))
+}
+
+fn align_delta_to_video_frame(video: &TrackItem, rate: FrameRate, edge: Edge, mode: TrimMode, delta: Tick) -> Tick {
+    let invert = edge == Edge::In && mode == TrimMode::Ripple;
+    let (base, m) = match (edge, mode) {
+        (Edge::In, TrimMode::Ripple) => (video.end(), -delta),
+        (Edge::In, TrimMode::Regular) => (video.start, delta),
+        (Edge::Out, _) => (video.end(), delta),
+    };
+    let target = Tick(base.0.saturating_add(m.0));
+    let aligned = if m > Tick::ZERO {
+        Tick(rate.snap(target).0.saturating_sub(base.0)).max(Tick::ZERO)
+    } else {
+        let mut snapped = rate.snap(target);
+        if snapped < target {
+            snapped = frame_after(rate, snapped);
+        }
+        -Tick(base.0.saturating_sub(snapped.0)).max(Tick::ZERO)
+    };
+    if invert { -aligned } else { aligned }
+}
+
+/// Compute the clamped delta a multi-clip trim may apply across `clips`. When the group includes an
+/// unlocked video clip and a non-video partner, any finite group boundary in `delta`'s direction is
+/// aligned onto the video clip's frame grid even when `delta` lands exactly on that boundary.
+pub fn clamp_trim_group(seq: &Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+    let mut d = delta;
+    let mut any = false;
+    let mut video: Option<&TrackItem> = None;
+    let mut has_non_video = false;
+    let mut group_lo = Tick::MIN;
+    let mut group_hi = Tick::MAX;
+    for c in clips {
+        match trim_bounds(seq, *c, edge, mode, ctx) {
+            Err(EditError::Locked) => continue,
+            Err(e) => return Err(e),
+            Ok((lo, hi)) => {
+                any = true;
+                if let Some((tid, it)) = seq.find_item(*c)
+                    && let Some(tr) = seq.track(tid)
+                {
+                    if tr.kind == TrackKind::Video {
+                        if video.is_none() {
+                            video = Some(it);
+                        }
+                    } else {
+                        has_non_video = true;
+                    }
+                }
+                group_lo = group_lo.max(lo);
+                group_hi = group_hi.min(hi);
+                let x = d.clamp(lo, hi);
+                if x.0.unsigned_abs() < d.0.unsigned_abs() {
+                    d = x;
+                }
+            }
+        }
+    }
+    if !any {
+        return Err(EditError::Locked);
+    }
+    if d == Tick::ZERO || d.0.signum() != delta.0.signum() || !has_non_video {
+        return Ok(d);
+    }
+    let Some(video) = video else {
+        return Ok(d);
+    };
+    let rate = seq.settings.frame_rate;
+    if delta > Tick::ZERO && group_hi > Tick::ZERO && group_hi < Tick::MAX {
+        let aligned = align_delta_to_video_frame(video, rate, edge, mode, group_hi);
+        d = d.min(aligned);
+    } else if delta < Tick::ZERO && group_lo < Tick::ZERO && group_lo > -Tick::MAX {
+        let aligned = align_delta_to_video_frame(video, rate, edge, mode, group_lo);
+        d = d.max(aligned);
     }
     Ok(d)
 }
@@ -1088,7 +1437,7 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
         let frame = work.settings.frame_rate.frame_duration();
         if let Ok(track) = track_mut(&mut work, tid) {
             fades_follow_edges(track, clip);
-            transitions_stay_within_clips(track, clip, frame);
+            transitions_stay_within_clips(track, frame);
         }
     }
     work.check().map_err(EditError::Other)?;
@@ -1106,13 +1455,7 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
     for c in clips {
         unlocked_track(seq, *c)?;
     }
-    let mut d = delta;
-    for c in clips {
-        let x = clamp_trim(seq, *c, edge, TrimMode::Ripple, d, ctx)?;
-        if x.abs() < d.abs() {
-            d = x;
-        }
-    }
+    let d = clamp_trim_group(seq, clips, edge, TrimMode::Ripple, delta, ctx)?;
     if d == Tick::ZERO {
         return Ok(d);
     }
@@ -1481,7 +1824,7 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
         let track = work.track_mut(tid).ok_or(EditError::NoTrack(tid))?;
         fades_follow_edges(track, *clip);
         if !ripple {
-            transitions_stay_within_clips(track, *clip, frame);
+            transitions_stay_within_clips(track, frame);
         }
         origins.push((tid, old_end, delta));
     }
