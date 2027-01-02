@@ -1223,6 +1223,14 @@ impl Session {
         // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
         self.previews.live.publish_project(self.project.clone());
         if r.is_ok() && journal {
+            // Browser LUTs are already embedded in the project. Keep their contents out of session logs.
+            let params = if id == "lut.import"
+                && let Some(files) = params.get("files").and_then(Value::as_array)
+            {
+                serde_json::json!({"fileCount": files.len()})
+            } else {
+                params
+            };
             self.journal.push((id.to_string(), params));
             if self.journal.len() > 10_000 {
                 self.journal.drain(..1000);

@@ -566,3 +566,123 @@ fn export_cube_goes_through_the_host_and_refuses_a_masked_lumetri() {
     assert!(s.execute("lumetri.exportCube", json!({"path": other})).is_err());
     assert!(files.read_file(other).is_err());
 }
+
+#[test]
+fn lut_batch_commits_one_project_edit() {
+    let mut s = Session::default();
+    let temp = tempfile::tempdir().unwrap();
+    let paths = ["A", "B", "C"].map(|name| {
+        let path = temp.path().join(format!("{name}.cube"));
+        std::fs::write(&path, format!("TITLE \"{name}\"\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n")).unwrap();
+        path
+    });
+    let revision = s.revision;
+    let undo = s.undo_mark();
+    s.execute("lut.import", json!({"paths": paths})).unwrap();
+    assert_eq!(s.revision - revision, 1, "one project edit for the batch");
+    let imported = s.project.clone();
+    assert_eq!(imported.luts.len(), 3);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.undo_mark(), undo);
+    assert!(s.project.luts.is_empty());
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project.luts, imported.luts);
+
+    let revision = s.revision;
+    let again = s.execute("lut.import", json!({"paths": paths})).unwrap();
+    assert_eq!(again["imported"], 0);
+    assert_eq!(s.revision, revision);
+}
+
+#[test]
+fn lut_files_validate_before_edit_and_keep_source_text_out_of_the_journal() {
+    let mut s = Session::default();
+    let text = "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
+    let file = json!({"name": "Tint.cube", "text": text});
+    let large = format!("{text}#{}", " ".repeat(filmcraft_project::MAX_LUT_TEXT_BYTES));
+    let revision = s.revision;
+    for params in [
+        json!({"files": []}),
+        json!({"files": [&file], "paths": ["Tint.cube"]}),
+        json!({"files": [&file, {"name": "Missing.cube"}]}),
+        json!({"files": [&file, {"name": "Broken.3dl", "text": text}]}),
+        json!({"files": [&file, {"name": "Large.cube", "text": large}]}),
+    ] {
+        assert!(s.execute("lut.import", params).is_err());
+        assert_eq!(s.revision, revision);
+        assert!(s.project.luts.is_empty());
+    }
+    let result = s.execute("lut.import", json!({"files": [&file, &file]})).unwrap();
+    assert_eq!(result["imported"], 1);
+    assert_eq!(s.project.luts[0].text.as_ref(), text);
+    let (id, params) = s.journal.last().unwrap();
+    assert_eq!(id, "lut.import");
+    assert!(!params.to_string().contains("LUT_1D_SIZE"));
+}
+
+#[test]
+fn lut_import_takes_null_as_omitted_and_a_browser_name_as_a_name() {
+    let mut s = Session::default();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Tint.cube");
+    let text = "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
+    std::fs::write(&path, text).unwrap();
+    for params in [
+        json!({"path": &path, "paths": null, "files": null}),
+        json!({"paths": [&path], "files": null, "path": null, "name": null}),
+        json!({"files": [{"name": "Tint.cube", "text": text}], "paths": null, "path": null}),
+    ] {
+        s.execute("lut.import", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+    }
+    assert_eq!(s.project.luts.len(), 1, "the three calls name the same LUT");
+    assert_eq!(s.project.luts[0].source_path.as_deref(), path.to_str(), "a file on disk keeps its path");
+
+    // A browser supplies a file name: it needs the extension that gives the format, and it is not a path.
+    let revision = s.revision;
+    for name in ["cube", ".cube", "3dl", ""] {
+        assert!(s.execute("lut.import", json!({"files": [{"name": name, "text": text}]})).is_err(), "{name:?}");
+    }
+    assert_eq!(s.revision, revision);
+    let other = "TITLE \"Other\"\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
+    s.execute("lut.import", json!({"files": [{"name": "../../etc/Other.cube", "text": other}]})).unwrap();
+    let browser = s.project.luts.last().unwrap();
+    assert_eq!((browser.name.as_str(), browser.source_path.as_deref()), ("Other", None));
+}
+
+#[test]
+fn import_lut_batch_groups_undo_and_preserves_the_current_look() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let look = "builtin:look-monochrome";
+    s.execute("lumetri.setLook", json!({"clip":clip.0,"lut":look})).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let swap = temp.path().join("Swap.cube");
+    let tint = temp.path().join("Tint.cube");
+    let missing = temp.path().join("Missing.cube");
+    std::fs::write(&swap, Lut::from_cube(Lut3d::from_fn(2, |c| [c[2], c[1], c[0]])).to_cube()).unwrap();
+    std::fs::write(&tint, Lut::from_cube(Lut3d::from_fn(2, |c| [c[0], c[1] * 0.5, c[2]])).to_cube()).unwrap();
+
+    let before = s.project.clone();
+    let undo = s.undo_mark();
+    let revision = s.revision;
+    for p in [json!({"paths":[&swap,&missing]}), json!({"paths":[&swap,4]}), json!({"paths":[]}), json!({"paths":[&swap],"path":&tint})] {
+        assert!(s.execute("lut.import", p).is_err());
+        assert_eq!(&*s.project, &*before, "failed batches roll back the import");
+        assert_eq!(s.undo_mark(), undo);
+        assert_eq!(s.revision, revision);
+    }
+
+    let result = s.execute("lut.import", json!({"paths":[&swap,&tint,&swap]})).unwrap();
+    assert_eq!(result["imported"], 2);
+    assert_eq!(result["luts"][0]["name"], "Swap");
+    assert_eq!(result["luts"][1]["name"], "Tint");
+    assert_eq!(result["luts"][2]["reused"], true);
+    assert_eq!(result["luts"][0]["ref"], result["luts"][2]["ref"]);
+    assert_eq!(s.project.luts.len(), 2);
+    assert_eq!(lumetri_text(&s, clip, "look_lut"), look);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(&*s.project, &*before, "one undo removes both imports");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project.luts.len(), 2);
+}
