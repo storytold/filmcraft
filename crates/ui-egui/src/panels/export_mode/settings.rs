@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------------------------
 
 /// A row with no visible label whose content starts in the control column; `name` still names it.
-fn unlabelled(name: &str) -> Field<'static> {
+pub(super) fn unlabelled(name: &str) -> Field<'static> {
     Field::new(name.to_owned()).side(SideLabel::new().kind(LabelKind::Hidden))
 }
 
@@ -221,6 +221,21 @@ fn preset_rows(inputs: &PresetInputs, _: &Env) -> Vec<PresetRow<PresetKey<Preset
     rows
 }
 
+/// A destination's settings page: one label column down the page, through every section, as production's settings grid
+/// had. Its check boxes and uncaptioned rows (More presets…, Render at Maximum Depth, Export Audio) stand in the control
+/// column, under the controls, as production's did, apart from the app's dialogs, whose rows start under their captions.
+/// Production wrote the captions bare ("Format"), centred in their column.
+pub(super) fn settings_form<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let column = |overrides: &mut craft::ui::runtime::env::Overrides| {
+        overrides.values.set(UncaptionedRows::ControlColumn);
+        overrides.values.set(craft::ui::contract::CaptionAlign::Centre);
+        overrides.values.set(craft::ui::contract::CaptionColon::Bare);
+        // Production's caption column stood about 140 points wide, its values well clear of the longest caption.
+        overrides.values.set(craft::ui::contract::FormLabelColumn::at_least(EXPORT_CAPTIONS));
+    };
+    craft::ui::runtime::env::with_env(ui, column, body)
+}
+
 pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut open_manager = false;
     let mut chosen_preset: Option<String> = None;
@@ -235,18 +250,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let source = PresetSource::new(inputs, PresetFns::new(preset_rows));
     let ex = &mut app.ui.export;
     Text::new(tl!("Media File")).role(TypeRole::Title).show(ui);
-    // One label column down the page, through every section, as production's settings grid had. Its check boxes and
-    // uncaptioned rows (More presets…, Render at Maximum Depth, Export Audio) stand in the control column, under the
-    // controls, as production's did, apart from the app's dialogs, whose rows start under their captions.
-    // Production wrote the captions bare ("Format"), centred in their column.
-    let column = |overrides: &mut craft::ui::runtime::env::Overrides| {
-        overrides.values.set(UncaptionedRows::ControlColumn);
-        overrides.values.set(craft::ui::contract::CaptionAlign::Centre);
-        overrides.values.set(craft::ui::contract::CaptionColon::Bare);
-        // Production's caption column stood about 140 points wide, its values well clear of the longest caption.
-        overrides.values.set(craft::ui::contract::FormLabelColumn::at_least(EXPORT_CAPTIONS));
-    };
-    craft::ui::runtime::env::with_env(ui, column, |ui| {
+    settings_form(ui, |ui| {
         FieldGroup::new(tl!("Media File")).show(ui, |ui, _| {
             Field::new(tl!("File Name")).show(ui, |ui, _| {
                 TextField::with_codec(tl!("File Name"), Bind::bound(&mut ex.file_name), super::NonBlank)

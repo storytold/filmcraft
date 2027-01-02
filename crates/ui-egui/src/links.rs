@@ -81,6 +81,14 @@ pub fn open(_app: &mut crate::FilmcraftApp, ctx: &egui::Context, url: &str) {
     ctx.request_repaint();
 }
 
+/// [`open`] for an address that must stay out of the log: a sign-in page whose query carries the
+/// sign-in's state and PKCE challenge (#2626). A failure is logged without it; the dialog still
+/// shows it, so the user can copy it.
+pub fn open_private(app: &mut crate::FilmcraftApp, ctx: &egui::Context, url: &str) {
+    app.private_link = Some(url.to_owned());
+    open(app, ctx, url);
+}
+
 /// Once per frame from `framework::before_input`, with the `opened` and `open_failures` of the
 /// frame output it took: runs each request, in order, through the one runner `open::run`, then
 /// routes the failures (URL failures to the failed-link dialog, file and reveal failures to the
@@ -102,7 +110,11 @@ fn route_failures(app: &mut crate::FilmcraftApp, failures: Vec<(OpenRequest, Str
     for (request, error) in failures {
         match request {
             OpenRequest::Url { url, .. } => {
-                log::warn!("can't open {url} in the browser: {error}");
+                if app.private_link.as_deref() == Some(url.as_str()) {
+                    log::warn!("can't open the sign-in page in the browser: {}", error.replace(url.as_str(), "its address"));
+                } else {
+                    log::warn!("can't open {url} in the browser: {error}");
+                }
                 // the click said it opened the link before the browser was asked: that is withdrawn
                 if app.ui.status == tlf!("Opened {url}", url = url.as_str()) {
                     app.ui.status.clear();

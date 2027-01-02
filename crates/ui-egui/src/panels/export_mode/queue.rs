@@ -1,31 +1,60 @@
-use super::{CUSTOM, FilmcraftApp, Value, json};
+use super::{CUSTOM, FilmcraftApp, MEDIA_FILE, Value, YOUTUBE, json};
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection};
 use craft::theme::TypeRole;
 use craft::timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderStatus};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::display::Text;
 use craft::ui::list::{List, ListRow};
 
-struct Destination;
-impl DisplayOrder<u8> for Destination {
+/// The destinations listed: Media File (0), and YouTube (1) where this build can publish.
+struct Destinations(u8);
+impl DisplayOrder<u8> for Destinations {
     fn len(&self) -> usize {
-        1
+        usize::from(self.0)
     }
-    fn key(&self, _: usize) -> u8 {
-        0
+    fn key(&self, index: usize) -> u8 {
+        index as u8
     }
 }
-impl ItemSource<u8> for Destination {}
+impl ItemSource<u8> for Destinations {}
 
-pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    Text::new(tl!("Destinations")).role(TypeRole::BodyStrong).show(ui);
-    let mut selected = Selection::single(0u8);
+/// A chosen row shows that destination's settings in the middle; YouTube's box says whether Export uploads too.
+fn destinations(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let youtube = super::youtube::available();
+    let before = u8::from(youtube && app.ui.export.destination == YOUTUBE);
+    let mut selected = Selection::single(before);
+    let enabled = app.ui.export.youtube.enabled;
+    let ticked = std::cell::Cell::new(None);
     List::new(tl!("Destinations"))
         .natural_height(true)
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut selected))
         .automation_key("export.destination")
-        .show_items(ui, &Destination, &mut |_, _| ListRow::new(tl!("Media File")).automation_key("export.destination.mediaFile"));
+        .show_items(ui, &Destinations(1 + u8::from(youtube)), &mut |key, _| {
+            if *key == 0 {
+                return ListRow::new(tl!("Media File")).automation_key("export.destination.mediaFile");
+            }
+            let upload = Checkbox::new(Bind::given(enabled)).label(tl!("Upload")).automation_key("export.destination.youtube.enabled");
+            ListRow::new(tl!("YouTube")).automation_key("export.destination.youtube").trailing_field(upload, |shown| {
+                if let Some(on) = shown.value().copied() {
+                    ticked.set(Some(on));
+                }
+            })
+        });
+    if let Some(on) = ticked.get() {
+        app.ui.export.youtube.enabled = on;
+        if on {
+            app.ui.export.destination = YOUTUBE.into();
+        }
+    } else if !selected.contains(&before) {
+        app.ui.export.destination = if selected.contains(&1) { YOUTUBE } else { MEDIA_FILE }.into();
+    }
+}
+
+pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    Text::new(tl!("Destinations")).role(TypeRole::BodyStrong).show(ui);
+    destinations(app, ui);
 
     let values: Vec<Value> = app.session.execute("export.queue.list", json!({})).ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
     let now = app.now();

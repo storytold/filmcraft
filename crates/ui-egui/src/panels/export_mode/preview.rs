@@ -234,9 +234,20 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                 progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         } else {
-            match app.session.execute("file.exportMedia", export_params(app)) {
-                Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
-                Err(e) => app.ui.status = e.to_string(),
+            if let Some(why) = super::youtube::not_ready(app) {
+                // checked first: the export would run and then nothing would be uploaded
+                app.ui.status = why;
+                app.ui.export.destination = super::YOUTUBE.into();
+            } else {
+                match app.session.execute("file.exportMedia", export_params(app)) {
+                    Ok(v) => {
+                        app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or(""));
+                        if let Some(job) = v["job"].as_u64() {
+                            super::youtube::upload_after(app, job, v["path"].as_str().unwrap_or_default());
+                        }
+                    }
+                    Err(e) => app.ui.status = e.to_string(),
+                }
             }
         }
     }
@@ -438,7 +449,7 @@ fn preview_details(
 }
 
 /// The export range in sequence ticks (for the summary).
-fn range_ticks(ex: &ExportUi, q: &filmcraft_engine::project::Sequence) -> (Tick, Tick) {
+pub(super) fn range_ticks(ex: &ExportUi, q: &filmcraft_engine::project::Sequence) -> (Tick, Tick) {
     let fd = q.settings.frame_rate.frame_duration();
     // the same ends as `filmcraft_export::export_range` and the engine's `range: "entire"`
     let end = q.export_end(Tick::ZERO).max(fd);
