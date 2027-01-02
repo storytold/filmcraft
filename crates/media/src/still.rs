@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use filmcraft_frame::VideoFrame;
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
-use image::ImageDecoder;
 use image::metadata::Orientation;
+use image::{ExtendedColorType, ImageDecoder};
 
 use crate::{FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result, VideoStreamInfo};
 
@@ -77,9 +77,20 @@ pub fn decode_raster(name: &str, bytes: &[u8]) -> Result<Raster> {
     if pcraft::sniff(name, bytes) {
         return pcraft::decode(name, bytes);
     }
-    check_pixel_count(name, bytes)?;
-    let orientation = exif_orientation(bytes);
-    let mut img = image::load_from_memory(bytes).map_err(|e| MediaError::Decode(format!("{name}: {e}")))?;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| MediaError::Decode(format!("{name}: {e}")))?
+        .into_decoder()
+        .map_err(|e| MediaError::Decode(format!("{name}: {e}")))?;
+    let (w, h) = decoder.dimensions();
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels > MAX_PIXELS {
+        return Err(MediaError::Unsupported(format!("{name}: picture of {w} x {h} pixels is too large")));
+    }
+    let limits = decode_limits(pixels, decoder.original_color_type(), decoder.total_bytes(), bytes.len() as u64);
+    decoder.set_limits(limits).map_err(|e| MediaError::Decode(format!("{name}: {e}")))?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| MediaError::Decode(format!("{name}: {e}")))?;
     let has_alpha = img.color().has_alpha();
     img.apply_orientation(orientation);
     let rgba = img.into_rgba8();
@@ -87,8 +98,31 @@ pub fn decode_raster(name: &str, bytes: &[u8]) -> Result<Raster> {
     Ok(Raster { width, height, rgba: rgba.into_raw(), has_alpha, orientation })
 }
 
-/// Most pixels a decoded still may have: 1 GiB of RGBA, as the other raster decoders allow. The
-/// image crate's own allocation limit covers the native decode only, not the RGBA copy made after it.
+/// Allocation limits for decoding a still through the `image` crate once its header passes
+/// [`MAX_PIXELS`].
+///
+/// `image::Limits::default()` caps `max_alloc` at 512 MiB. Calling `ImageReader::decode` deducts
+/// `total_bytes()` first and `TiffDecoder::set_limits` deducts `total_bytes_buffer()` again to
+/// size TIFF's strip/tile read limit (`intermediate_buffer_size`), which refuses 16-bit RGB TIFFs
+/// once `2 × decoded + largest strip > 512 MiB`. Decoding via [`image::DynamicImage::from_decoder`]
+/// avoids the duplicate deduction, and raising `max_alloc` to cover the decoder's pixel buffer
+/// plus the in-memory input lets any valid still within [`MAX_PIXELS`] decode while keeping
+/// `max_alloc` bounded against oversized strip or frame claims.
+fn decode_limits(pixels: u64, original_color_type: ExtendedColorType, total_bytes: u64, input_len: u64) -> image::Limits {
+    let mut limits = image::Limits::default();
+    let buffer_bytes = match original_color_type {
+        ExtendedColorType::Cmyk8 => pixels.saturating_mul(4),
+        ExtendedColorType::Cmyk16 => pixels.saturating_mul(8),
+        _ => total_bytes,
+    };
+    let needed = buffer_bytes.saturating_add(input_len);
+    if limits.max_alloc.is_some_and(|cap| needed > cap) {
+        limits.max_alloc = Some(needed);
+    }
+    limits
+}
+
+/// Most pixels a decoded still may have: 1 GiB of RGBA, as the other raster decoders allow.
 const MAX_PIXELS: u64 = 1 << 28;
 
 /// Refuse a picture whose header (read without decoding pixels) declares more than [`MAX_PIXELS`].
@@ -336,5 +370,31 @@ impl MediaSource for StillSource {
     }
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<filmcraft_frame::AudioBuffer> {
         Err(MediaError::NoStream("audio"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_limits_cover_large_tiff_and_cmyk_buffers() {
+        let default_cap = image::Limits::default().max_alloc.expect("default cap");
+        // Small pictures stay at the crate default.
+        assert_eq!(decode_limits(1000, ExtendedColorType::Rgb8, 3000, 1024).max_alloc, Some(default_cap));
+
+        // 60.2 MP single-strip 16-bit RGB TIFF: decoded buffer + full strip exceed 512 MiB.
+        let pixels = 9504u64 * 6336;
+        let rgb16_bytes = pixels * 6;
+        let rgb16 = decode_limits(pixels, ExtendedColorType::Rgb16, rgb16_bytes, rgb16_bytes + 4096);
+        let cap = rgb16.max_alloc.expect("bounded");
+        assert!(cap > default_cap);
+        assert!(cap.saturating_sub(rgb16_bytes) >= rgb16_bytes + 4096);
+
+        // 60.2 MP 16-bit CMYK TIFF: TiffDecoder's internal buffer is 8 B/px even though Rgb16 output is 6 B/px.
+        let cmyk16_buffer = pixels * 8;
+        let cmyk16 = decode_limits(pixels, ExtendedColorType::Cmyk16, rgb16_bytes, cmyk16_buffer + 4096);
+        let cap = cmyk16.max_alloc.expect("bounded");
+        assert!(cap.saturating_sub(cmyk16_buffer) >= cmyk16_buffer + 4096);
     }
 }
