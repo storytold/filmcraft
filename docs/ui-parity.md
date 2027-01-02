@@ -29,7 +29,9 @@ open interaction reports (about 40 of the 188 open issues).
 | Drag and drop | OS files into Project / Timeline, clipboard paste | OS drops into the timeline (#517); no clipboard paste of images / files (#611) | 70% | #519, #611 | 5–10 h | unknown |
 | Theme and appearance | dark / light, brightness | dark / light / system (#505, #555) | 85% | macOS window controls (#637), Wayland title bar (#433), X11 scale (#457) | 5–10 h | unknown |
 | Context menus | per panel and per item | most panels; check against Premiere not done | 70% | — | 5–10 h | unknown |
-| Accessibility | screen reader partial, keyboard navigation | keyboard navigation; every widget has an automation id; no screen-reader support | 30% | — | 15–30 h | unknown |
+| Accessibility | screen reader partial, keyboard navigation | keyboard navigation; every widget has an automation id; selected actions use polite live feedback | 30% | — | 15–30 h | unknown |
+
+The Effects browser announces the localized name when a built-in audio or video effect is applied successfully to selected clips by keyboard or double-click. Presets and transitions are not covered by this feedback, and this does not represent complete screen-reader support.
 
 ## Headless (RFC-0052)
 
