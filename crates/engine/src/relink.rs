@@ -109,6 +109,19 @@ pub(crate) fn sequence_identity(services: &dyn Services, frames: &[Option<String
     Some(MediaIdentity { size: 0, fingerprint: fingerprint(MAX_BYTES - remaining, b"FilmCraft image sequence v1", &entries) })
 }
 
+/// The identity to record for the image sequence `frames`: [`sequence_identity`], or the first
+/// frame's own when there is none (too long or too large). That one can rule out other footage,
+/// never confirm the same.
+pub(crate) fn recorded_sequence_identity(services: &dyn Services, frames: &[Option<String>]) -> Option<MediaIdentity> {
+    sequence_identity(services, frames).or_else(|| identity_of(services, frames.iter().flatten().next()?).ok())
+}
+
+/// Whether an equal `identity` confirms the same footage for a media item of `kind`. An image
+/// sequence's first frame alone does not.
+pub(crate) fn confirms_footage(kind: MediaKind, identity: MediaIdentity) -> bool {
+    kind != MediaKind::ImageSequence || is_sequence_identity(identity)
+}
+
 /// What the Link Media dialog lists.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OfflineState {
@@ -263,7 +276,7 @@ impl Candidate {
         let services = &*s.services;
         let src = if numbered {
             let frames = media_pool::image_sequence_frames_with(&self.path, services, |dir| directories.list(services, dir))?;
-            self.identity = sequence_identity(services, &frames);
+            self.identity = recorded_sequence_identity(services, &frames);
             media_pool::open_image_sequence_frames(frames, services, current.info.frame_rate(), file_name(&self.path))?
         } else {
             s.media.open_file(&self.path, services)?
@@ -331,7 +344,7 @@ fn check_candidate_with(s: &Session, item: ItemId, path: &str, o: &MatchOptions,
                     // A legacy fingerprint can rule out a changed first frame. Only a
                     // sequence-wide identity can verify a match.
                     c.identity_match = if is_sequence_identity(want) {
-                        c.identity.map(|id| id == want)
+                        c.identity.filter(|id| is_sequence_identity(*id)).map(|id| id == want)
                     } else {
                         identity_of(&*s.services, path).ok().filter(|id| *id != want).map(|_| false)
                     };
@@ -725,7 +738,8 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
 /// a folder) with a media extension, whose size and fingerprint equal the ones recorded when the
 /// item was imported or linked. An item with no recorded identity (a New Offline File placeholder,
 /// or a project from an older build) has no evidence it was ever linked to this file, so it goes
-/// offline and its file is left alone; relinking it records an identity.
+/// offline and its file is left alone; relinking it records an identity. So is an image sequence
+/// known only by its first frame.
 fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
     let p = Path::new(path);
     if !filmcraft_media::is_importable(p) || !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
@@ -734,7 +748,10 @@ fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
     let Some(media) = s.project.item(id).and_then(|i| i.as_media()) else { return false };
     let Some(want) = media.identity else { return false };
     let services = &*s.services;
-    if media.info.kind == MediaKind::ImageSequence && is_sequence_identity(want) {
+    if !confirms_footage(media.info.kind, want) {
+        return false;
+    }
+    if media.info.kind == MediaKind::ImageSequence {
         media_pool::image_sequence_frames(path, services)
             .is_ok_and(|frames| frames.first().and_then(Option::as_deref) == Some(path) && sequence_identity(services, &frames) == Some(want))
     } else {

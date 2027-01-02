@@ -1066,7 +1066,7 @@ pub fn import_image_sequence(s: &mut Session, path: &str, bin: Option<filmcraft_
     let frames = crate::media_pool::image_sequence_frames(path, &*s.services)?;
     let missing: Vec<usize> = frames.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
     let count = frames.len();
-    let identity = crate::relink::sequence_identity(&*s.services, &frames);
+    let identity = crate::relink::recorded_sequence_identity(&*s.services, &frames);
     let src = crate::media_pool::open_image_sequence_frames(frames, &*s.services, rate, &name)?;
     let id = import_source(s, path, name, src, identity, bin)?;
     Ok((id, count, missing))

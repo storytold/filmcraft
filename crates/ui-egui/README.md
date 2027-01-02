@@ -58,6 +58,8 @@ Matching footage preserves marks, coverage and styling; incompatible footage or 
 excluding existing marks requires review before any candle changes. Without a retained source ID
 or fingerprint, only the targeted candle can be identified safely. `script.rebindTake` exposes
 this batch behavior through optional `allMatching:true`; its default remains a single take.
+`confirmSameFootage:true` keeps the marks after a review where the footage can't be confirmed, such
+as an image sequence known only by its first frame; the source span check still applies.
 Script `layout.rs` shares row measurements and candle geometry across painting, endpoint targets and
 off-screen notation. `selection.rs` owns document-local state transitions: switching scripts through
 the toolbar, commands, creation/import or Find in Script clears old edits, drags and replacement
