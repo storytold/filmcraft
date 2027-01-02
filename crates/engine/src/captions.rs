@@ -753,25 +753,27 @@ pub fn commands() -> Vec<CommandSpec> {
             Some("Cmd+Alt+C"),
             r#"{"track":id|"C1"?,"text":str?,"time":ticks?,"seconds":f64?,"durationSeconds":f64=3}"#,
             has_seq,
+            // one step, with the caption track that is created when the sequence has none
             |s, p| {
-                // a caption track is created when the sequence has none
-                if s.active_sequence().is_some_and(|q| q.caption_tracks.is_empty()) {
-                    s.execute("captions.newTrack", json!({}))?;
-                }
-                let tid = track_param(s, p).ok_or_else(|| bad("captions.add", "no such caption track"))?;
-                let t = time_p(s, p, "").unwrap_or(s.playhead());
-                let rate = s.sequence_rate();
-                let dur = Tick::from_seconds_f64(f64_p(p, "durationSeconds").unwrap_or(edit::captions::DEFAULT_SECONDS as f64));
-                let dur = rate.snap_nearest(dur).max(rate.frame_duration());
-                let text = str_p(p, "text").unwrap_or("New caption").to_string();
-                let t = rate.snap(t);
-                let id = s.edit_sequence("Add Caption", |q, ctx, st| {
-                    let id = edit::captions::add_caption(q, tid, t, dur, &text, ctx)?;
-                    st.caption_selection = vec![id];
-                    st.selection.clear();
-                    Ok(id)
-                })?;
-                Ok(json!({"caption": id.0}))
+                s.one_undo_step_or_none("Add Caption", |s| {
+                    if s.active_sequence().is_some_and(|q| q.caption_tracks.is_empty()) {
+                        s.execute("captions.newTrack", json!({}))?;
+                    }
+                    let tid = track_param(s, p).ok_or_else(|| bad("captions.add", "no such caption track"))?;
+                    let t = time_p(s, p, "").unwrap_or(s.playhead());
+                    let rate = s.sequence_rate();
+                    let dur = Tick::from_seconds_f64(f64_p(p, "durationSeconds").unwrap_or(edit::captions::DEFAULT_SECONDS as f64));
+                    let dur = rate.snap_nearest(dur).max(rate.frame_duration());
+                    let text = str_p(p, "text").unwrap_or("New caption").to_string();
+                    let t = rate.snap(t);
+                    let id = s.edit_sequence("Add Caption", |q, ctx, st| {
+                        let id = edit::captions::add_caption(q, tid, t, dur, &text, ctx)?;
+                        st.caption_selection = vec![id];
+                        st.selection.clear();
+                        Ok(id)
+                    })?;
+                    Ok(json!({"caption": id.0}))
+                })
             },
         ),
         spec("captions.split", "Split Caption", &[], None, r#"{"caption":id?,"time":ticks?}"#, has_captions, |s, p| {
