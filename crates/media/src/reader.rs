@@ -192,38 +192,34 @@ static FILE_POOL: std::sync::LazyLock<Arc<FilePool>> = std::sync::LazyLock::new(
 
 /// A file on disk, read in place: only the requested ranges are read, so opening a clip costs its
 /// index rather than its size. The file is kept open in a shared pool of at most
-/// [`MAX_OPEN_FILES`] and reopened by path when the pool closed it. A reopen is checked for
-/// reaching the file that was opened: on unix by its (device, inode), elsewhere by its length
-/// alone, the only thing the host lets it compare.
+/// [`MAX_OPEN_FILES`] and reopened by path when the pool closed it. A reopen checks the
+/// handle's identity as well as its length.
 #[cfg(any(unix, windows))]
 #[derive(Debug)]
 pub struct FileReader {
     path: std::path::PathBuf,
     len: u64,
     modified: Option<std::time::SystemTime>,
-    /// The file opened's identity where the host has one: (device, inode) on unix, None on
-    /// Windows, where `std` exposes no file identity to compare.
+    /// The opened handle's (device, inode) on Unix or (volume serial, file index) on Windows.
+    /// A handle with no available identity can be read while open but cannot be verified on reopen.
     file_id: Option<(u64, u64)>,
     id: u64,
     pool: Arc<FilePool>,
 }
 
-/// The identity of the file `m` describes: (device, inode) on unix, so a reader reopened by its
-/// path can tell whether it reached the file it opened or a new one its path now names.
-/// Where the host exposes no file identity (Windows: comparing would need
-/// `GetFileInformationByHandle`, and `unsafe` belongs to `crates/platform` alone) there is none.
-#[cfg(any(unix, windows))]
-fn file_id(m: &std::fs::Metadata) -> Option<(u64, u64)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some((m.dev(), m.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = m;
-        None
-    }
+#[cfg(unix)]
+fn file_id(_file: &std::fs::File, metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+/// The legacy Windows file index is 64-bit and may collide on ReFS. A zero index
+/// or failed query provides no identity with which to verify a reopen.
+#[cfg(windows)]
+fn file_id(file: &std::fs::File, _metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    let information = winapi_util::file::information(file).ok()?;
+    let index = information.file_index();
+    (index != 0).then_some((information.volume_serial_number(), index))
 }
 
 #[cfg(any(unix, windows))]
@@ -242,24 +238,30 @@ impl FileReader {
         if !m.is_file() {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not a file", path.display())));
         }
+        let file_id = file_id(&file, &m);
         let id = pool.next_id();
         pool.insert(id, file);
-        Ok(Self { path: path.to_path_buf(), len: m.len(), modified: m.modified().ok(), file_id: file_id(&m), id, pool: pool.clone() })
+        Ok(Self { path: path.to_path_buf(), len: m.len(), modified: m.modified().ok(), file_id, id, pool: pool.clone() })
     }
 
-    /// The open file, reopened when the pool closed it. A reopen reaches the file by its path,
-    /// which another file may have taken since: on unix (device and inode) it must reach the file
-    /// that was opened, and a different one is refused like a shorter one. A file now shorter
-    /// than when it was opened (replaced or truncated) is refused rather than read as the old
-    /// one; a longer one (still being written) is read up to the opened length, as before.
+    /// The open file, reopened when the pool closed it. The path can now lead to a
+    /// different file, so a reopen must verify the handle's identity. A shorter file
+    /// is refused, and a longer file with the same identity is read up to the opened length.
     fn file(&self) -> io::Result<Arc<std::fs::File>> {
         if let Some(file) = self.pool.get(self.id) {
             return Ok(file);
         }
         let file = open_nonblocking(&self.path)?;
         let m = file.metadata()?;
-        if !m.is_file() || m.len() < self.len || self.file_id != file_id(&m) {
-            return Err(io::Error::other(format!("{} changed since it was opened", self.path.display())));
+        let changed = || io::Error::other(format!("{} changed since it was opened", self.path.display()));
+        if !m.is_file() || m.len() < self.len {
+            return Err(changed());
+        }
+        let (Some(opened_id), Some(reopened_id)) = (self.file_id, file_id(&file, &m)) else {
+            return Err(io::Error::other(format!("could not verify the identity of {} on reopen", self.path.display())));
+        };
+        if opened_id != reopened_id {
+            return Err(changed());
         }
         Ok(self.pool.insert(self.id, file))
     }
@@ -277,11 +279,8 @@ impl ByteReader for FileReader {
     fn len(&self) -> u64 {
         self.len
     }
-    /// The time the file had when this reader opened it. A reader the pool closed (past
-    /// [`MAX_OPEN_FILES`]) reopens the file by its path: on unix only the file it opened can be
-    /// read again, so the time still describes what is read; elsewhere, where only the length can
-    /// be compared, a reopened file that is no shorter is read even if it is another one, and
-    /// this still reports the time of the file that was opened.
+    /// The time recorded from the original open handle. Reopening the path preserves
+    /// this snapshot only after verifying the file's identity.
     fn modified(&self) -> Option<std::time::SystemTime> {
         self.modified
     }
@@ -509,6 +508,50 @@ mod tests {
         let filler = FileReader::open_in(&dir.join("third.bin"), &pool).unwrap(); // closes kept's file
         assert!(kept.read_at(4, &mut b).is_ok_and(|()| &b == b"456"), "the same file reopened and read");
         drop((opened, kept, filler));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reopen_requires_the_file_that_was_opened() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-windows-reader-identity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = Arc::new(FilePool::new(1));
+        let path = dir.join("media.bin");
+        let replacement = dir.join("replacement.bin");
+        let filler_path = dir.join("filler.bin");
+        std::fs::write(&path, b"0123456789").unwrap();
+        std::fs::write(&replacement, b"ABCDEFGHIJ").unwrap();
+        std::fs::write(&filler_path, b"x").unwrap();
+        let opened = FileReader::open_in(&path, &pool).unwrap();
+        let filler = FileReader::open_in(&filler_path, &pool).unwrap();
+
+        assert!(pool.get(opened.id).is_none(), "the first read must reopen the file");
+        let mut bytes = [0; 3];
+        opened.read_at(4, &mut bytes).unwrap();
+        assert_eq!(&bytes, b"456");
+
+        filler.read_at(0, &mut [0]).unwrap();
+        assert!(pool.get(opened.id).is_none(), "the original handle is closed before the rename");
+        // Keep the original alive under another name so the volume cannot reuse its identity.
+        std::fs::rename(&path, dir.join("original.bin")).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), opened.len());
+        let error = opened.read_at(4, &mut bytes).unwrap_err();
+        assert!(error.to_string().contains("changed since it was opened"), "{error}");
+        assert_eq!(&bytes, b"456", "the rejected reader did not copy replacement bytes");
+
+        let mut fresh = FileReader::open_in(&path, &pool).unwrap();
+        // Simulate an initial handle that offers no usable file ID.
+        fresh.file_id = None;
+        fresh.read_at(4, &mut bytes).unwrap();
+        assert_eq!(&bytes, b"EFG", "a reader can read directly from its original open handle");
+        filler.read_at(0, &mut [0]).unwrap();
+        assert!(pool.get(fresh.id).is_none(), "the unverified reader must reopen");
+        let error = fresh.read_at(4, &mut bytes).unwrap_err();
+        assert!(error.to_string().contains("could not verify the identity"), "{error}");
+
+        drop((opened, filler, fresh));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
