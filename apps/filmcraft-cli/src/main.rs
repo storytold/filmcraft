@@ -94,8 +94,9 @@ SUBCOMMANDS
                                 as placeholder frames: the export then lists it in `offlineMedia`,
                                 warns on stderr and exits 1, unless --allow-offline accepts it
   export --list-presets [query] list export presets (name, category, format) as JSON
-  render --seconds S --out f.png [--scale 0.5] [--allow-offline]
-                                render one Program frame to PNG (offline media: as for export)
+  render --seconds S --out f.png|f.jxl [--scale 0.5] [--allow-offline]
+                                render one Program frame over black to PNG or lossless JPEG XL
+                                (offline media: as for export)
   probe <media> [--image-sequence]
                                 media info as JSON, with MXF / Ogg / BWF details; with
                                 --image-sequence <media> is the first numbered still of a sequence
@@ -658,8 +659,13 @@ async fn cli_render(a: &Args) {
     let t0 = std::time::Instant::now();
     let (img, offline) = render_at_playhead(&s, scale).unwrap_or_else(|e| fail(e));
     let dt = t0.elapsed();
-    let png = filmcraft_automation::png_rgba(img.w as u32, img.h as u32, img.over_black_rgba8(), 0).unwrap_or_else(|e| fail(e));
-    write_file(out, png).await.unwrap_or_else(|e| fail(format!("{out}: {e}")));
+    let (w, h, rgba) = (img.w as u32, img.h as u32, img.over_black_rgba8());
+    let bytes = if std::path::Path::new(out).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jxl")) {
+        filmcraft_export::still::encode_jxl_rgba8(w, h, rgba).unwrap_or_else(|e| fail(e))
+    } else {
+        filmcraft_automation::png_rgba(w, h, rgba, 0).unwrap_or_else(|e| fail(e))
+    };
+    write_file(out, bytes).await.unwrap_or_else(|e| fail(format!("{out}: {e}")));
     let offline: Vec<Value> = offline.iter().filter_map(|o| serde_json::to_value(o).ok()).collect();
     check_offline(a, &offline, &format!("render: {out}"));
     diag(format_args!("rendered {}x{} in {:.1} ms → {out}", img.w, img.h, dt.as_secs_f64() * 1000.0));

@@ -189,3 +189,30 @@ fn an_earlier_deferred_read_does_not_fail_the_export() {
     assert!(!filmcraft_media::pending::is_set());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn jpeg_xl_frame_rejects_import_before_overwriting_the_destination() {
+    let (mut s, _) = session();
+    let dir = tempfile::tempdir().unwrap();
+    s.execute("prefs.set", json!({"key": "general.defaultOutputFolder", "value": dir.path()})).unwrap();
+    let result = s.execute("file.exportFrame", json!({"format":"JXL","depth":16})).unwrap();
+    let path = std::path::Path::new(result["path"].as_str().unwrap());
+    assert_eq!(path.extension().unwrap(), "jxl");
+    assert!(path.is_file());
+    std::fs::write(path, b"keep me").unwrap();
+    let request = json!({"target":"source","path":path,"format":"jxl","import":true});
+    assert!(s.execute("file.exportFrame", request).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"keep me");
+}
+
+#[test]
+fn jpeg_xl_encoder_failure_leaves_the_existing_file_intact() {
+    // The pinned JPEG XL writer needs at least two rows.
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width":3,"height":1})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("still.jxl");
+    std::fs::write(&path, b"existing picture").unwrap();
+    assert!(s.execute("file.exportFrame", json!({"format":"jxl","path":path})).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"existing picture");
+}

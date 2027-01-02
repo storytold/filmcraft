@@ -72,6 +72,11 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
         if !format.supports_16() {
             depth = depth.disabled_option("16", tl!("This format does not support 16 bit"));
         }
+        let mut import = Param::new("import", tl!("Import into project"), ParamKind::bool(false)).not_remembered();
+        if format == StillFormat::Jxl {
+            fields.set("import", false);
+            import = import.disabled().tooltip(tl!("JPEG XL is export only."));
+        }
         let rows = vec![
             Param::new("name", tl!("Name"), ParamKind::text(name.clone())).not_remembered(),
             Param::new(
@@ -83,7 +88,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             .not_remembered(),
             depth,
             Param::new("path", tl!("Path"), ParamKind::text(folder.clone())).browse(PathKind::Folder).browse_enabled(can_browse).not_remembered(),
-            Param::new("import", tl!("Import into project"), ParamKind::bool(false)).not_remembered(),
+            import,
         ];
         let ready = !fields.text("name").unwrap_or(&name).trim().is_empty() && !fields.text("path").unwrap_or(&folder).trim().is_empty();
         // Production's rows stood about 34 px apart.
@@ -120,7 +125,7 @@ impl Owner {
         let ext = StillFormat::ALL.into_iter().find(|f| Some(f.extension()) == fields.text("format")).unwrap_or(StillFormat::Png).extension();
         let mut stem = clean(fields.text("name").unwrap_or_default());
         let lower = stem.to_ascii_lowercase();
-        for suffix in [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"] {
+        for suffix in [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".jxl"] {
             if lower.ends_with(suffix) {
                 stem.truncate(stem.len().saturating_sub(suffix.len()));
                 break;
