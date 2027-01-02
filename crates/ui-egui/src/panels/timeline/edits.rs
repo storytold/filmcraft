@@ -449,15 +449,8 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
     match event {
         EditEvent::Update { value, .. } => {
             let Some(to) = position(value) else { return true };
-            let by = drag.change(db(to));
-            let levels: Vec<Value> = drag
-                .levels
-                .iter()
-                .map(|(clip, (time, level))| {
-                    let value = (level + by).clamp(*FADER_RANGE.start(), *FADER_RANGE.end());
-                    json!({"clip": clip.0, "mediaTime": time.map(|t| t.0), "value": value})
-                })
-                .collect();
+            let levels: Vec<Value> =
+                drag.moved(db(to)).map(|(clip, time, value)| json!({"clip": clip.0, "mediaTime": time.map(|t| t.0), "value": value})).collect();
             // a key of its own for each gesture: the first update starts a new undo step
             let key = format!("{:?}", drag.id);
             if let Err(error) = crate::value_edit::run(app, event, "effects.setVolumes", json!({"levels": levels}), &key) {
