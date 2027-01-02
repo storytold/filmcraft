@@ -84,8 +84,9 @@ pub struct MkvSource {
 /// 43… ms at 48 kHz). A Vorbis packet lasts a quarter of the previous packet's block and a quarter
 /// of its own, the block size of its mode (see [`vorbis_packet_samples`]); Vorbis packets run on the
 /// same way, resynchronising across gaps of more than two ticks (ffmpeg stamps libvorbis's packets
-/// -3, 0, 12, 33, 55… ms at 48 kHz). Opus packets: [`opus_starts`]. Other codecs start at their
-/// timestamps. Timestamps are taken with the exact `CodecDelay` off (see [`stamp_to_samples`]).
+/// -3, 0, 12, 33, 55… ms at 48 kHz). For streams stamped at packet ends, see [`starts_from_vorbis_ends`].
+/// Opus packets: [`opus_starts`]. Other codecs start at their timestamps. Timestamps are taken
+/// with the exact `CodecDelay` off (see [`stamp_to_samples`]).
 ///
 /// `channels` is the stream's channel count, as [`MkvSource::audio_packet`] decodes PCM with it.
 ///
@@ -146,8 +147,15 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         let blocks = (0..t.samples.len()).map(block).collect::<crate::Result<Vec<_>>>()?;
         let mut packets: Vec<PacketTime> =
             t.samples.iter().zip(vorbis_packet_samples(blocks)).map(|(s, n)| PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: n }).collect();
+        let tolerance = stamp_tolerance(t, rate);
+        if t.codec_delay_ns == 0
+            && t.samples.iter().all(|s| s.lace == 0)
+            && let Some(starts) = starts_from_vorbis_ends(&packets, tolerance)
+        {
+            return Ok(starts);
+        }
         vorbis_first_packet(&mut packets, t.codec_delay_ns > 0);
-        return Ok(contiguous_starts(packets, stamp_tolerance(t, rate)));
+        return Ok(contiguous_starts(packets, tolerance));
     }
     // An empty track has no first sample: no frame size to read from it. A failed read is not
     // hidden: an I/O error fails the whole open (the caller cannot open without this stream),
@@ -188,6 +196,47 @@ fn vorbis_packet_samples(blocks: impl IntoIterator<Item = Option<u32>>) -> impl 
         prev = Some(block);
         n
     })
+}
+
+/// Some WebM audio appears stamped at the end of each packet's output (#6838). The first
+/// packet returns nothing, so its stamp is also the start of the second. At a block change
+/// the interval then matches the arriving packet's length. Reading it as the previous one's
+/// leaves silence as the packets grow and overwrites samples as they shrink.
+///
+/// Require both the intervals and the accumulated ends to agree throughout the track, and
+/// repeated changes in both directions that rule out start stamps. A single gap, constant
+/// packet sizes or timestamps too coarse to tell the two apart aren't evidence of this.
+fn starts_from_vorbis_ends(packets: &[crate::audio::PacketTime], tolerance: i64) -> Option<Vec<i64>> {
+    let fits = |a: i64, b: i64| a.abs_diff(b) <= tolerance.unsigned_abs();
+    let mut end = packets.first()?.stamp;
+    // The conversion from ticks can saturate at either end of the timeline.
+    if end == i64::MIN || packets.last()?.stamp == i64::MAX {
+        return None;
+    }
+    let mut starts = vec![end];
+    let mut longer = 0usize;
+    let mut shorter = 0usize;
+    for (prev, packet) in packets.iter().zip(packets.iter().skip(1)) {
+        let samples = packet.samples?;
+        let interval = packet.stamp.checked_sub(prev.stamp)?;
+        starts.push(end);
+        end = end.checked_add(samples)?;
+        if interval <= tolerance || !fits(interval, samples) || !fits(packet.stamp, end) {
+            return None;
+        }
+        let previous = prev.samples?;
+        if samples != previous {
+            if fits(interval, previous) {
+                return None;
+            }
+            if samples > previous {
+                longer += 1;
+            } else {
+                shorter += 1;
+            }
+        }
+    }
+    (longer >= 2 && shorter >= 2).then_some(starts)
 }
 
 /// How long the first Vorbis packet stands for is up to the muxer, as it returns nothing (Vorbis I

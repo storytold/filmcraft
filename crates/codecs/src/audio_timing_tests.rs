@@ -262,24 +262,32 @@ impl LsbBits {
     }
 }
 
-/// Packets in [`vorbis_mkv`].
-const VORBIS_PACKETS: usize = 47;
-
-/// Whether packet `k` of [`vorbis_mkv`] is a long block (2048) or a short one (256): short first,
-/// as libvorbis starts, and three short ones for a transient.
-fn vorbis_long(k: usize) -> bool {
-    k != 0 && !(20..23).contains(&k)
+#[derive(Clone, Copy)]
+enum VorbisStamp {
+    Delayed,
+    Start,
+    End,
+    StartWithGap,
 }
 
 /// A stereo Vorbis stream at `rate` with headers of our own (Vorbis I specification §4.2): one
 /// floor of type 1 and one residue whose values are ±1 from a two-entry codebook, so that each
 /// packet decodes to noise of its own. Muxed into Matroska with a `TimestampScale` of `scale` ns
 /// (1 ms, as muxers write it, unless a test needs coarser stamps), and the packets decoded back to
-/// back. The first packet, which returns nothing, is stamped as ffmpeg stamps it
-/// (`half_block_before`), or where its output would begin, with the second.
-fn vorbis_mkv(rate: u32, half_block_before: bool, scale: u64) -> (Arc<[u8]>, Vec<Vec<f32>>) {
-    // version 0, 2 channels, `rate`, no bitrates, blocks of 2^8 and 2^11, the framing bit
-    let id = [b"\x01vorbis".as_slice(), &[0; 4], &[2], &rate.to_le_bytes(), &[0; 12], &[0xB8, 1]].concat();
+/// back. For #6838 generate 512/1024 blocks at 24 kHz with three runs of long blocks
+/// reproducing the reported cadence, then long blocks to fill out the playback check.
+fn vorbis_mkv(rate: u32, stamp: VorbisStamp, scale: u64) -> (Arc<[u8]>, Vec<Vec<f32>>) {
+    let (sizes, count) = if rate == 24_000 { (0xA9, 104) } else { (0xB8, 47) };
+    let vorbis_long = |k: usize| {
+        if rate == 24_000 {
+            matches!(k, 4..=6 | 12..=17 | 25..=26 | 30..)
+        } else {
+            // Short first, as libvorbis starts, and three short ones for a transient.
+            k != 0 && !(20..23).contains(&k)
+        }
+    };
+    // version 0, 2 channels, `rate`, no bitrates, block size exponents, the framing bit
+    let id = [b"\x01vorbis".as_slice(), &[0; 4], &[2], &rate.to_le_bytes(), &[0; 12], &[sizes, 1]].concat();
     let comment = [b"\x03vorbis".as_slice(), &[0; 8], &[1]].concat();
     let mut s = LsbBits::default();
     // two codebooks of one dimension and two entries of one bit: the residue's class book, and its
@@ -309,7 +317,7 @@ fn vorbis_mkv(rate: u32, half_block_before: bool, scale: u64) -> (Arc<[u8]>, Vec
         seed ^= seed << 5;
         seed % n
     };
-    let packets: Vec<Vec<u8>> = (0..VORBIS_PACKETS)
+    let packets: Vec<Vec<u8>> = (0..count)
         .map(|k| {
             let mut p = LsbBits::default();
             // an audio packet, its mode, and for a long block whether its neighbours are long
@@ -330,12 +338,13 @@ fn vorbis_mkv(rate: u32, half_block_before: bool, scale: u64) -> (Arc<[u8]>, Vec
         .collect();
     let mut dec = PacketDecoder::new(symphonia::core::codecs::CODEC_TYPE_VORBIS, rate, Some([id.as_slice(), &setup].concat())).unwrap();
     let mut want = vec![Vec::new(), Vec::new()];
-    let mut starts = Vec::new();
+    let mut stamps = Vec::new();
     for p in &packets {
-        starts.push(want[0].len() as i64);
+        let start = want[0].len();
         for (o, c) in want.iter_mut().zip(dec.decode(p, 0).unwrap()) {
             o.extend(c);
         }
+        stamps.push(if matches!(stamp, VorbisStamp::End) { want[0].len() } else { start } as i64);
     }
     assert!(want[0].len() > 40 * 1024 && want[0].iter().any(|x| x.abs() > 0.01), "the stream decodes");
     let mut spec = TrackSpec::new(TrackKind::Audio, "A_VORBIS");
@@ -343,16 +352,26 @@ fn vorbis_mkv(rate: u32, half_block_before: bool, scale: u64) -> (Arc<[u8]>, Vec
     spec.codec_private = [&[2, id.len() as u8, comment.len() as u8], id.as_slice(), &comment, &setup].concat();
     spec.audio = Some((f64::from(rate), 2, None));
     // as ffmpeg muxes libvorbis: the first packet half its (short) block before the second, and that
-    // half block as `CodecDelay`; otherwise every packet where its output begins, and no delay
+    // half block as `CodecDelay`
     let ns = |samples: i64| (samples * 1_000_000_000 + i64::from(rate) / 2).div_euclid(i64::from(rate));
-    if half_block_before {
-        spec.codec_delay_ns = ns(128) as u64;
-        starts[0] = -128;
+    if matches!(stamp, VorbisStamp::Delayed) {
+        let half = 1 << ((sizes & 15) - 1);
+        spec.codec_delay_ns = ns(half) as u64;
+        stamps[0] = -half;
     }
-    let opts = MuxOptions { timestamp_scale: scale, ..MuxOptions::default() };
+    let mut opts = MuxOptions { timestamp_scale: scale, ..MuxOptions::default() };
+    if rate == 24_000 {
+        opts.doc_type = "webm".into();
+        opts.lacing = LacingMode::None;
+    }
     let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], opts).unwrap();
-    for (p, at) in packets.iter().zip(starts) {
-        w.write_frame(0, ns(at), true, p, None).unwrap();
+    for (k, (p, at)) in packets.iter().zip(stamps).enumerate() {
+        let time = match stamp {
+            VorbisStamp::End => ns(at) / 1_000_000 * 1_000_000,
+            VorbisStamp::StartWithGap if k >= 4 => ns(at) + 100_000_000,
+            _ => ns(at),
+        };
+        w.write_frame(0, time, true, p, None).unwrap();
     }
     (w.finish().unwrap().into_inner().into(), want)
 }
@@ -377,7 +396,7 @@ fn matroska_flac_frames_play_back_to_back() {
 #[test]
 fn matroska_vorbis_packets_play_back_to_back() {
     for rate in [48_000u32, 44_100, 96_000] {
-        let (mkv, want) = vorbis_mkv(rate, true, 1_000_000);
+        let (mkv, want) = vorbis_mkv(rate, VorbisStamp::Delayed, 1_000_000);
         let src = MkvSource::open("vorbis.mkv", mkv.clone()).unwrap();
         let (n, first) = mismatches(&played(&src, rate, want[0].len()), &want, 0);
         assert_eq!(n, 0, "{rate} Hz: {n} samples differ from the packets decoded back to back, first (channel, sample) {first:?}");
@@ -392,6 +411,35 @@ fn matroska_vorbis_packets_play_back_to_back() {
     }
 }
 
+#[test]
+fn webm_vorbis_end_stamps_play_back_to_back_across_block_changes() {
+    let rate = 24_000;
+    let (webm, want) = vorbis_mkv(rate, VorbisStamp::End, 1_000_000);
+    let src = MkvSource::open("tone.webm", webm.clone()).unwrap();
+    let (n, first) = mismatches(&played(&src, rate, want[0].len()), &want, 0);
+    assert_eq!(n, 0, "{n} samples differ from the packets decoded back to back, first {first:?}");
+
+    // Start cold in a long packet and read across the transition back to short blocks.
+    let src = MkvSource::open("tone.webm", webm).unwrap();
+    let start = 1_301;
+    let got = src.audio(start as i64, 4_800, rate).unwrap().channels;
+    let at: Vec<_> = want.iter().map(|c| c[start..start + 4_800].to_vec()).collect();
+    assert_eq!(mismatches(&got, &at, 0).0, 0);
+}
+
+#[test]
+fn webm_vorbis_start_stamps_keep_a_gap_at_a_block_change() {
+    let rate = 24_000;
+    let (webm, mut want) = vorbis_mkv(rate, VorbisStamp::StartWithGap, 1_000_000);
+    let src = MkvSource::open("gap.webm", webm).unwrap();
+    // After priming and three short packets (32 ms), the first change carries a 100 ms gap.
+    for channel in &mut want {
+        channel.splice(768..768, std::iter::repeat_n(0.0, 2_400));
+    }
+    let (n, first) = mismatches(&played(&src, rate, want[0].len()), &want, 0);
+    assert_eq!(n, 0, "{n} samples differ across the gap, first {first:?}");
+}
+
 /// The first Vorbis packet returns nothing (Vorbis I specification §4.3.8), and a muxer may stamp
 /// it where its output would begin: with the second packet, without a `CodecDelay`. Taken as half
 /// its block long, it started the second packet 128 samples late at 96 kHz, where the two-tick
@@ -399,7 +447,7 @@ fn matroska_vorbis_packets_play_back_to_back() {
 #[test]
 fn matroska_vorbis_first_packet_stamped_with_the_second() {
     for rate in [96_000u32, 48_000] {
-        let (mkv, want) = vorbis_mkv(rate, false, 1_000_000);
+        let (mkv, want) = vorbis_mkv(rate, VorbisStamp::Start, 1_000_000);
         let src = MkvSource::open("vorbis.mkv", mkv).unwrap();
         let (n, first) = mismatches(&played(&src, rate, want[0].len()), &want, 0);
         assert_eq!(n, 0, "{rate} Hz: {n} samples differ from the packets decoded back to back, first (channel, sample) {first:?}");
@@ -415,7 +463,8 @@ fn matroska_vorbis_first_packet_stamped_with_the_second() {
 #[test]
 fn matroska_vorbis_codec_delay_with_coarse_timestamps() {
     for (rate, half_block_before) in [(48_000u32, true), (44_100, true), (96_000, true), (48_000, false)] {
-        let (mkv, want) = vorbis_mkv(rate, half_block_before, 10_000_000);
+        let stamp = if half_block_before { VorbisStamp::Delayed } else { VorbisStamp::Start };
+        let (mkv, want) = vorbis_mkv(rate, stamp, 10_000_000);
         let pts: Vec<i64> = filmcraft_matroska::open(&mkv[..]).unwrap().tracks[0].samples.iter().take(2).map(|s| s.pts).collect();
         assert_eq!(pts[0], pts[1], "{rate} Hz: the first two packets share a tick");
         let src = MkvSource::open("vorbis.mkv", mkv).unwrap();
@@ -449,7 +498,7 @@ fn matroska_flac_open_waits_for_a_frame_header_being_fetched() {
 #[test]
 fn matroska_vorbis_open_waits_for_a_packet_being_fetched() {
     let rate = 48_000;
-    let (mkv, want) = vorbis_mkv(rate, true, 1_000_000);
+    let (mkv, want) = vorbis_mkv(rate, VorbisStamp::Delayed, 1_000_000);
     let at = filmcraft_matroska::open(&mkv[..]).unwrap().tracks[0].samples[10].offset;
     let reader = Arc::new(FetchingOnce::new(mkv, at));
     let _ = filmcraft_media::pending::take();
