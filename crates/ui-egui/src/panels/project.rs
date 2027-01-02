@@ -856,7 +856,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
             .freeform_drag_selection(craft::ui::contract::DragSelection::Preserve)
             .zoom_range(zoom_min, zoom_max)
             .root_label(root_label)
-            .search_actions([(IconId::new("search"), CommandRef::new("edit.find"))])
+            .search_actions([(IconId::new("adjustments"), CommandRef::new("edit.find"))])
             .open_how(open_rule(app))
             .drag_payload(payload_of)
             .header_commands(vec![CommandRef::new("projectPanel.metadataDisplay")])

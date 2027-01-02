@@ -560,6 +560,17 @@ fn select_all_in_the_search_box_selects_its_text() {
     d.ok("ui.type", json!({"text": "stool"}));
     d.frames(2);
     assert_eq!(search(&d), "stool");
+    d.snapshot("project-search-toolbar", Some("panel.Project"));
+
+    // The action beside the search field has no id. Its label is the command's name in the language that is drawn.
+    let find = filmcraft_ui_egui::i18n::t("Find…");
+    d.harness.get_by_role_and_label(egui::Role::Button, find).click();
+    d.frames(3);
+    assert!(d.has("find.ok"), "the Find criteria dialog opens");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    assert!(!d.has("find.ok"), "Escape closes it");
+    assert_eq!(search(&d), "stool", "the Find criteria leave the quick search in place");
 }
 
 #[test]
