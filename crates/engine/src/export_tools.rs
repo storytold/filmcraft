@@ -476,9 +476,43 @@ pub fn default_export_dir(s: &Session) -> PathBuf {
 
 /// Convert project-derived display text into exactly one safe output filename component.
 pub fn file_safe(n: &str) -> String {
-    let s: String = n.chars().map(|c| if c.is_alphanumeric() || " -_().".contains(c) { c } else { '_' }).collect();
+    let s: String = n
+        .chars()
+        .map(|c| {
+            // Stored media paths also reject separator lookalikes (craft-docpath).
+            if c.is_control()
+                || (!c.is_ascii() && c.is_whitespace())
+                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\u{FF0F}' | '\u{FF3C}' | '\u{2215}' | '\u{29F5}')
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
     let s = s.trim().to_string();
-    if s.is_empty() || matches!(s.as_str(), "." | "..") { "Export".into() } else { s }
+    if s.is_empty() || matches!(s.as_str(), "." | "..") {
+        return "Export".into();
+    }
+    bound_component(s, n)
+}
+
+/// Longest name `file_safe` returns, in bytes: filesystems cap a component at 255 bytes, and
+/// callers append extensions and suffixes such as ` Audio Extracted 12.wav`.
+const FILE_SAFE_MAX_BYTES: usize = 200;
+
+/// `s` cut to [`FILE_SAFE_MAX_BYTES`] on a character boundary; a cut name ends in a hash of the
+/// original text `n`, so names that share a long prefix stay distinct.
+fn bound_component(s: String, n: &str) -> String {
+    if s.len() <= FILE_SAFE_MAX_BYTES {
+        return s;
+    }
+    // FNV-1a: stable across runs and builds, unlike `DefaultHasher`
+    let hash = n.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let tag = format!("_{hash:016x}");
+    let keep = FILE_SAFE_MAX_BYTES.saturating_sub(tag.len());
+    let head: String = s.char_indices().take_while(|(i, c)| i.saturating_add(c.len_utf8()) <= keep).map(|(_, c)| c).collect();
+    format!("{}{tag}", head.trim_end())
 }
 
 /// `path` with the settings' extension (added when missing; image sequences keep theirs).
