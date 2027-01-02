@@ -40,11 +40,11 @@ const REFRESH_S: f64 = KEEP_S as f64 / 2.0;
 /// thread that then owns it. [`play`](ScrubOut::play) must return at once: it is called from the
 /// frame that moves the playhead.
 pub trait ScrubOut {
-    /// The rate the grain is mixed at, known without opening the stream.
+    /// The rate to mix the grain at, known without opening the stream. It changes when a stream opens at another one.
     fn sample_rate(&self) -> u32;
-    /// Play `fill`, opening the output if needed, until the next one; the stream closes [`KEEP_S`] seconds after the
-    /// last command it gets. Returns at once.
-    fn play(&mut self, fill: Box<dyn FnMut(&mut [f32], usize) + Send>);
+    /// Play `fill`, mixed for `rate`, opening the output if needed, until the next one; the stream closes [`KEEP_S`]
+    /// seconds after the last command it gets. A stream at another rate plays nothing of it. Returns at once.
+    fn play(&mut self, rate: u32, fill: Box<dyn FnMut(&mut [f32], usize) + Send>);
     /// The device may be given back; the output closes when its own linger ends.
     fn stop(&mut self);
     /// Give the device back now: playback is about to open its own stream, and a device that
@@ -88,6 +88,8 @@ pub struct ScrubAudio {
     open: bool,
     /// What the open stream plays, and when it was last told to.
     sound: Option<(Sound, f64)>,
+    /// The rate the open stream's grain is mixed at.
+    rate: u32,
     /// The frames a grain fades over.
     ramp: i64,
     last_tick: Option<Tick>,
@@ -184,7 +186,7 @@ impl FilmcraftApp {
         }
         let warm = self.scrub.sound.is_some_and(|(playing, since)| {
             // playback's own output closes only when it is stopped
-            playing == sound && (self.scrub_out.is_none() || now - since < REFRESH_S)
+            playing == sound && self.scrub.rate == sr && (self.scrub_out.is_none() || now - since < REFRESH_S)
         });
         let total = ((GRAIN_S * sr as f64) as i64).max(1);
         let grain = Grain { cursor: at.to_units_floor(sr as i64), left: total, total };
@@ -214,14 +216,20 @@ impl FilmcraftApp {
         self.scrub.ramp = ((RAMP_S * sr as f64) as i64).max(1);
         self.scrub.last_move = now;
         self.scrub.sound = Some((sound, now));
+        self.scrub.rate = sr;
         let fill = grain_fill(mix, self.scrub.grain.clone(), self.scrub.ramp);
         if let Some(out) = self.scrub_out.as_mut() {
             // Opens on the output's own thread: a cold device takes ~0.6 s, too long for this frame.
             self.scrub.open = true;
-            out.play(fill);
+            out.play(sr, fill);
         } else if let Some(a) = self.audio.as_mut() {
             a.stop();
             match a.start(fill) {
+                Ok(rate) if rate != sr => {
+                    // this mix would sound at the wrong speed: the next move mixes for the new rate
+                    a.stop();
+                    self.scrub.open = false;
+                }
                 Ok(_) => self.scrub.open = true,
                 Err(e) => {
                     self.scrub.open = false;
@@ -526,7 +534,7 @@ mod tests {
         fn sample_rate(&self) -> u32 {
             48_000
         }
-        fn play(&mut self, fill: Fill) {
+        fn play(&mut self, _: u32, fill: Fill) {
             self.fill = Some(fill);
         }
         fn stop(&mut self) {}
@@ -564,7 +572,7 @@ mod tests {
         fn sample_rate(&self) -> u32 {
             48_000
         }
-        fn play(&mut self, _: Fill) {
+        fn play(&mut self, _: u32, _: Fill) {
             *self.0.lock().unwrap() += 1;
         }
         fn stop(&mut self) {}
@@ -588,6 +596,62 @@ mod tests {
         assert!(heard_at(1.0 + REFRESH_S, true) > 1, "told again before it closes");
         let before = heard_at(4.0, false);
         assert!(heard_at(4.0 + 2.0 * KEEP_S as f64, true) > before, "and after it closed");
+    }
+
+    /// A scrub output that reports the rate it is given, and records the rate of each grain's mix.
+    struct Rated(Arc<Mutex<(u32, Vec<u32>)>>);
+
+    impl ScrubOut for Rated {
+        fn sample_rate(&self) -> u32 {
+            self.0.lock().unwrap().0
+        }
+        fn play(&mut self, rate: u32, _: Fill) {
+            self.0.lock().unwrap().1.push(rate);
+        }
+        fn stop(&mut self) {}
+    }
+
+    /// An output that turns out to run at another rate gets the next grain mixed for it, though its stream is open.
+    #[test]
+    fn a_move_after_the_output_changed_its_rate_mixes_again() {
+        let (mut app, _) = app(true);
+        let state = Arc::new(Mutex::new((48_000, Vec::new())));
+        app.scrub_out = Some(Box::new(Rated(state.clone())));
+        let rate = app.session.sequence_rate();
+        app.scrub_tick(0.0, true, false);
+        app.session.set_playhead(rate.tick_of(60));
+        app.scrub_tick(0.02, true, false);
+        state.lock().unwrap().0 = 16_000;
+        app.session.set_playhead(rate.tick_of(72));
+        app.scrub_tick(0.04, true, false);
+        assert_eq!(state.lock().unwrap().1, [48_000, 16_000]);
+    }
+
+    /// Without a scrub output of its own, a playback output that opens at another rate is not left playing the mix.
+    #[test]
+    fn a_grain_mixed_for_another_rate_does_not_play_on_the_playback_output() {
+        struct Retuned(Arc<Mutex<u32>>);
+        impl crate::AudioOut for Retuned {
+            fn start(&mut self, _: Fill) -> Result<u32, String> {
+                *self.0.lock().unwrap() = 16_000;
+                Ok(16_000)
+            }
+            fn stop(&mut self) {}
+            fn sample_rate(&self) -> u32 {
+                *self.0.lock().unwrap()
+            }
+            fn played_frames(&self) -> Option<u64> {
+                None
+            }
+        }
+        let (mut app, _) = app(true);
+        app.audio = Some(Box::new(Retuned(Arc::new(Mutex::new(48_000)))));
+        let rate = app.session.sequence_rate();
+        app.scrub_tick(0.0, true, false);
+        app.session.set_playhead(rate.tick_of(60));
+        assert!(!app.scrub_tick(0.02, true, false), "the first grain was mixed for 48 kHz");
+        app.session.set_playhead(rate.tick_of(72));
+        assert!(app.scrub_tick(0.04, true, false), "the next one plays at the new rate");
     }
 
     /// Source monitor playback (added on main next to this feature) owns the device too: a scrub

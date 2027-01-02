@@ -6,6 +6,10 @@ use crate::state;
 use filmcraft_engine::Session;
 use filmcraft_project::marked_end;
 
+/// A voice-over take whose output took no samples for this long gets its sound again from where the
+/// microphone is: the microphone does not pause with the output.
+const TAKE_PAUSE_S: f64 = 0.3;
+
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
 
@@ -92,25 +96,34 @@ impl FilmcraftApp {
         }
         self.release_scrub_output();
         let a = self.audio.as_mut().ok_or("no audio output (check Settings > Audio Hardware)")?;
-        let sr = a.sample_rate().max(1);
+        let mut sr = a.sample_rate().max(1);
         a.stop();
-        let step = f64::from(audio.sample_rate.max(1)) / f64::from(sr);
         let seconds = audio.seconds();
-        let mut pos = 0.0f64;
-        let fill = Box::new(move |buf: &mut [f32], ch: usize| {
-            for frame in buf.chunks_mut(ch.max(1)) {
-                let i = pos as usize;
-                let f = (pos - i as f64) as f32;
-                let x0 = audio.samples.get(i).copied().unwrap_or(0.0);
-                let x1 = audio.samples.get(i + 1).copied().unwrap_or(0.0);
-                frame.fill(x0 + (x1 - x0) * f);
-                pos += step;
+        // as in `start_audio`: an output that opens at another rate gets the sound again, once
+        for _ in 0..2 {
+            let audio = audio.clone();
+            let step = f64::from(audio.sample_rate.max(1)) / f64::from(sr);
+            let mut pos = 0.0f64;
+            let fill = Box::new(move |buf: &mut [f32], ch: usize| {
+                for frame in buf.chunks_mut(ch.max(1)) {
+                    let i = pos as usize;
+                    let f = (pos - i as f64) as f32;
+                    let x0 = audio.samples.get(i).copied().unwrap_or(0.0);
+                    let x1 = audio.samples.get(i + 1).copied().unwrap_or(0.0);
+                    frame.fill(x0 + (x1 - x0) * f);
+                    pos += step;
+                }
+            });
+            let rate = a.start(fill)?.max(1);
+            if rate == sr {
+                self.playback.audio_clock = false;
+                self.playback.tts_preview = true;
+                return Ok(seconds);
             }
-        });
-        a.start(fill)?;
-        self.playback.audio_clock = false;
-        self.playback.tts_preview = true;
-        Ok(seconds)
+            a.stop();
+            sr = rate;
+        }
+        Err("the audio output keeps changing its sample rate: try again".into())
     }
 
     /// Whether [`FilmcraftApp::stop`] has a transport to stop: Program or Source playback, a
@@ -212,47 +225,73 @@ impl FilmcraftApp {
         }
     }
 
+    /// Open the output with the sound from the clock's anchor, which the caller has set.
     pub(super) fn start_audio(&mut self, now: f64) {
         let Some(seq_id) = self.session.state.active_sequence else { return };
-        let start_tick = self.session.playhead();
+        // not the playhead: that is the last frame shown, and the clock can have run on since
+        let start_tick = self.playback.anchor_tick;
         self.release_scrub_output();
         let Some(a) = self.audio.as_mut() else { return };
-        let sr = a.sample_rate();
-        // Output frames still follow the accelerated timeline. The pitch preference selects
-        // either the original rate conversion or pitch-corrected program audio.
-        let Some((mix_rate, mix)) = shuttle::mix(&self.session, seq_id, sr, self.playback.speed) else {
-            a.stop();
-            self.playback.audio_retry_at = 0.0;
-            return;
-        };
-        let cursor = start_tick.to_units_floor(i64::from(mix_rate));
-        // the old stream stops before the new mixer resets the underrun counters
-        a.stop();
-        // Desktop: mix ahead on a thread so the device callback never waits on decoding.
-        #[cfg(not(target_arch = "wasm32"))]
-        let fill = play_ahead::spawn(mix, cursor, sr, a.channels(), self.playback.audio_stats.clone());
-        #[cfg(target_arch = "wasm32")]
-        let fill = {
-            let (mut mix, mut cursor) = (mix, cursor);
-            Box::new(move |buf: &mut [f32], ch: usize| {
-                mix(cursor, buf, ch);
-                cursor += (buf.len() / ch.max(1)) as i64;
-            })
-        };
-        match a.start(fill) {
-            Ok(_) => {
-                self.playback.audio_clock = true;
+        let mut sr = a.sample_rate();
+        // The rate is the one of the last open or configure. An output that changed it since tells
+        // so only when it opens: mix again for it, once.
+        for again in [true, false] {
+            // Output frames still follow the accelerated timeline. The pitch preference selects
+            // either the original rate conversion or pitch-corrected program audio.
+            let Some((mix_rate, mix)) = shuttle::mix(&self.session, seq_id, sr, self.playback.speed) else {
+                a.stop();
                 self.playback.audio_retry_at = 0.0;
-                if let Some(note) = self.audio.as_ref().and_then(|audio| audio.note()) {
-                    self.ui.status = note;
+                return;
+            };
+            let cursor = start_tick.to_units_floor(i64::from(mix_rate));
+            // the old stream stops before the new mixer resets the underrun counters
+            a.stop();
+            // Desktop: mix ahead on a thread so the device callback never waits on decoding.
+            #[cfg(not(target_arch = "wasm32"))]
+            let fill = play_ahead::spawn(mix, cursor, sr, a.channels(), self.playback.audio_stats.clone());
+            #[cfg(target_arch = "wasm32")]
+            let fill = {
+                let (mut mix, mut cursor) = (mix, cursor);
+                Box::new(move |buf: &mut [f32], ch: usize| {
+                    mix(cursor, buf, ch);
+                    cursor += (buf.len() / ch.max(1)) as i64;
+                })
+            };
+            match a.start(fill) {
+                Ok(rate) if rate != sr => {
+                    // this mix would sound at the wrong speed
+                    a.stop();
+                    if again {
+                        sr = rate;
+                        continue;
+                    }
+                    log::warn!("the audio output keeps changing its sample rate");
+                    self.playback.audio_clock = false;
+                    self.playback.audio_retry_at = now + AUDIO_RETRY_S;
+                }
+                Ok(_) => {
+                    self.playback.audio_clock = true;
+                    self.playback.audio_retry_at = 0.0;
+                    if let Some(note) = a.note() {
+                        self.ui.status = note;
+                    }
+                }
+                Err(e) => {
+                    log::warn!("audio output unavailable: {e}");
+                    self.playback.audio_clock = false;
+                    self.playback.audio_retry_at = now + AUDIO_RETRY_S;
                 }
             }
-            Err(e) => {
-                log::warn!("audio output unavailable: {e}");
-                self.playback.audio_clock = false;
-                self.playback.audio_retry_at = now + AUDIO_RETRY_S;
-            }
+            return;
         }
+    }
+
+    /// Where a voice-over take got to when the output's clock, which counted `frames` at `sr`, is
+    /// given up: the sound heard since the clock's anchor, then the time since that count last
+    /// moved, which the microphone recorded too.
+    fn take_position(&self, frames: u64, sr: u32, now: f64) -> Tick {
+        let heard = if sr > 0 { frames as f64 / f64::from(sr) } else { 0.0 };
+        self.playback.anchor_tick + Tick::from_seconds_f64((heard + (now - self.playback.audio_seen.1)) * self.playback.speed)
     }
 
     /// Where the Timeline draws the playhead: the smoothed playback clock while playing, else the
@@ -280,6 +319,41 @@ impl FilmcraftApp {
         Tick::from_seconds_f64(next)
     }
 
+    /// Whether playback still waits for its first picture. Ends that wait once the picture is ready or the wait is over.
+    fn waits_for_picture(&mut self, ctx: &egui::Context, now: f64) -> bool {
+        if let Some(since) = self.playback.preroll {
+            let since = if since < 0.0 { now } else { since };
+            self.playback.preroll = Some(since);
+            if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
+                self.end_preroll(now);
+            } else {
+                // Native frame workers wake egui. Keep only a timeout wake
+                // while the first picture is pending. Web workers need a pump.
+                let remaining = (self.session.prefs.playback.start_wait() - (now - since)).clamp(0.0, 0.1);
+                let wait = if cfg!(target_arch = "wasm32") { remaining.min(0.016) } else { remaining };
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Open the sound output again when it failed mid-play and the wait for the next try is over.
+    fn retry_output(&mut self, now: f64) {
+        if self.playback.audio_clock || self.playback.audio_retry_at <= 0.0 || now < self.playback.audio_retry_at {
+            return;
+        }
+        // The output failed mid-play: open it again where the wall clock got to (what
+        // pause/play does by hand), so a recovering device brings the sound back.
+        self.playback.audio_retry_at = now + AUDIO_RETRY_S;
+        // (from the clock, not the last frame shown: the wall clock has run on since)
+        let elapsed = Tick::from_seconds_f64((now - self.playback.anchor_time) * self.playback.speed);
+        self.playback.anchor_tick = (self.playback.anchor_tick + elapsed).max(Tick::ZERO);
+        self.playback.anchor_time = now;
+        self.playback.audio_seen = (0, now);
+        self.start_audio(now);
+    }
+
     /// Advance the Program playhead only while playing; owns preroll completion, audio-clock anchoring, output retry and the fallback to wall time when audio
     /// is lost or stalls.
     pub(crate) fn advance_playback(&mut self, ctx: &egui::Context) {
@@ -304,43 +378,28 @@ impl FilmcraftApp {
             }
         }
         let now = self.now();
-        if let Some(since) = self.playback.preroll {
-            let since = if since < 0.0 { now } else { since };
-            self.playback.preroll = Some(since);
-            if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
-                self.end_preroll(now);
-            } else {
-                // Native frame workers wake egui. Keep only a timeout wake
-                // while the first picture is pending. Web workers need a pump.
-                let remaining = (self.session.prefs.playback.start_wait() - (now - since)).clamp(0.0, 0.1);
-                let wait = if cfg!(target_arch = "wasm32") { remaining.min(0.016) } else { remaining };
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-                return;
-            }
+        if self.waits_for_picture(ctx, now) {
+            return;
         }
         if self.playback.anchor_time < 0.0 {
             self.playback.anchor_time = now;
         }
-        if !self.playback.audio_clock && self.playback.audio_retry_at > 0.0 && now >= self.playback.audio_retry_at {
-            // The output failed mid-play: open it again where the wall clock got to (what
-            // pause/play does by hand), so a recovering device brings the sound back.
-            self.playback.audio_retry_at = now + AUDIO_RETRY_S;
-            self.playback.anchor_tick = self.session.playhead();
-            self.playback.anchor_time = now;
-            self.playback.audio_seen = (0, now);
-            self.start_audio(now);
-        }
+        self.retry_output(now);
         let rate = self.session.sequence_rate();
+        // read first: a restart that `recover` gives up on can leave the new device's rate
+        let clock_rate = self.audio.as_ref().map_or(0, |a| a.sample_rate());
+        let take = self.session.voiceover.capturing();
         if self.playback.audio_clock
             && let Some(audio) = self.audio.as_mut()
         {
             audio.recover();
         }
-        let reading = if self.playback.audio_clock { self.audio.as_ref().and_then(|a| a.played_frames().map(|f| (f, a.sample_rate()))) } else { None };
+        let mut reading = if self.playback.audio_clock { self.audio.as_ref().and_then(|a| a.played_frames().map(|f| (f, a.sample_rate()))) } else { None };
         if self.playback.audio_clock && reading.is_none() {
             // A device error relinquishes its clock immediately. Resume from the displayed
             // frame, rather than jumping to the old wall-clock anchor after buffered playback.
-            self.playback.anchor_tick = self.session.playhead();
+            // A voice-over take resumes where its microphone is instead.
+            self.playback.anchor_tick = if take { self.take_position(self.playback.audio_seen.0, clock_rate, now) } else { self.session.playhead() };
             self.playback.anchor_time = now;
             self.playback.audio_clock = false;
             self.playback.audio_retry_at = now + AUDIO_RETRY_S;
@@ -351,13 +410,19 @@ impl FilmcraftApp {
             self.ui.status = tl!("Audio output failed: playing without sound (check Settings > Audio Hardware)").into();
         }
         if let Some((f, sr)) = reading {
-            if f != self.playback.audio_seen.0 {
-                self.playback.audio_seen = (f, now);
-            } else if now - self.playback.audio_seen.1 >= AUDIO_STALL_S {
+            let (seen, at) = self.playback.audio_seen;
+            // How much of the time since the count last changed it took no samples in. A restart
+            // blocks this thread, so the next frame can find the count already moving again.
+            let silent = now - at - f.saturating_sub(seen) as f64 / f64::from(sr.max(1));
+            if f == seen && now - at >= AUDIO_STALL_S {
                 // the device stopped consuming samples: continue from where the audio got to on
                 // the wall clock, without sound
-                let played = if sr > 0 { f as f64 / sr as f64 } else { 0.0 };
-                self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
+                self.playback.anchor_tick = if take {
+                    self.take_position(f, sr, now)
+                } else {
+                    let played = if sr > 0 { f as f64 / sr as f64 } else { 0.0 };
+                    self.playback.anchor_tick + Tick::from_seconds_f64(played * self.playback.speed)
+                };
                 self.playback.anchor_time = now;
                 self.playback.audio_clock = false;
                 if let Some(a) = self.audio.as_mut() {
@@ -365,6 +430,15 @@ impl FilmcraftApp {
                 }
                 log::warn!("audio output stalled (no samples consumed for {AUDIO_STALL_S} s); playing without sound");
                 self.ui.status = tl!("Audio output is not responding: playing without sound (check Settings > Audio Hardware)").into();
+            } else if take && seen > 0 && silent >= TAKE_PAUSE_S {
+                // a pause the stall watchdog did not end: the sound that follows would come late
+                self.playback.anchor_tick = self.take_position(seen, sr, now);
+                self.playback.anchor_time = now;
+                self.playback.audio_seen = (0, now);
+                self.start_audio(now);
+                reading = None;
+            } else if f != seen {
+                self.playback.audio_seen = (f, now);
             }
         }
         let elapsed = match reading {
@@ -375,7 +449,8 @@ impl FilmcraftApp {
         let seq = self.session.active_sequence();
         let dur = seq.map(|q| q.duration()).unwrap_or_default();
         let exporting = self.ui.mode == state::Mode::Export;
-        let looping = self.playback.looping && !exporting;
+        // not while a voice-over take records: a restart would drop what was recorded
+        let looping = self.playback.looping && !exporting && !take;
         let (lo, hi) = if exporting {
             panels::export_mode::preview_bounds(self)
                 .map(|(first, last)| (rate.tick_of(first), rate.tick_of(last.saturating_add(1))))
