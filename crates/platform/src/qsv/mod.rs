@@ -69,7 +69,7 @@ pub fn av1_hdr_available() -> bool {
 pub fn warm_hevc_probe() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("qsv-hevc-probe".into()).spawn(|| {
+        let spawned = crate::probes::spawn("qsv-hevc-probe", || {
             if std::panic::catch_unwind(hevc_available).is_err() {
                 log::warn!("the hardware QSV HEVC probe panicked; the format list will ask again");
             }
@@ -87,7 +87,7 @@ pub fn warm_hevc_probe() {
 pub fn warm_av1_probe() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("qsv-av1-probe".into()).spawn(|| {
+        let spawned = crate::probes::spawn("qsv-av1-probe", || {
             if std::panic::catch_unwind(av1_available).is_err() {
                 log::warn!("the hardware QSV AV1 probe panicked; the format list will ask again");
             }

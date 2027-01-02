@@ -119,7 +119,7 @@ pub fn av1_hdr_available() -> bool {
 pub fn warm_hevc_probe() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("amf-hevc-probe".into()).spawn(|| {
+        let spawned = crate::probes::spawn("amf-hevc-probe", || {
             let _ = std::panic::catch_unwind(hevc_available);
             let _ = std::panic::catch_unwind(hevc_hdr_available);
         });
@@ -133,7 +133,7 @@ pub fn warm_hevc_probe() {
 pub fn warm_av1_probe() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("amf-av1-probe".into()).spawn(|| {
+        let spawned = crate::probes::spawn("amf-av1-probe", || {
             let _ = std::panic::catch_unwind(av1_available);
             let _ = std::panic::catch_unwind(av1_hdr_available);
         });

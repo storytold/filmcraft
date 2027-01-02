@@ -54,6 +54,8 @@ pub mod memory;
 pub mod nvdec;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 pub mod nvenc;
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", target_pointer_width = "64"))), allow(dead_code))]
+mod probes;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 pub mod qsv;
 #[cfg(target_os = "macos")]
@@ -70,6 +72,7 @@ pub mod videotoolbox_encode;
 
 pub use hybrid::HybridDecoder;
 pub use memory::total_physical_memory;
+pub use probes::{started as encoder_probes_started, wait as wait_for_encoder_probes};
 
 /// What [`register`] made available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +81,32 @@ pub enum Availability {
     Available(&'static str),
     /// Nothing to register on this system (why).
     Unavailable(&'static str),
+}
+
+/// Ask on threads of their own which hardware encoders work here, so that the first draw of the
+/// export format list does not wait for the sessions the probes open (about 0.1 to 0.5 s each).
+/// Whoever asks meanwhile waits for the same answer, and without this call the first one to ask
+/// gets it on its own thread.
+///
+/// Only a program that lives on should call it, and it calls [`wait_for_encoder_probes`] before it
+/// exits. The window app reaches that wait on Windows; a quit on macOS ends the process first.
+/// [`register`] starts no probe, because the CLI is short-lived: the process exits while a
+/// probe is still inside the driver, whose exit handler then can wait forever for the thread that the
+/// exit ended. Measured by @tydude001 on Linux with an NVIDIA GPU, `filmcraft-cli --test cli` hung in
+/// 21 of 45 runs with the thread started and in 0 of 45 without it; a CLI run on Windows with an AMD
+/// GPU was seen waiting in the exit handler of AMD's encoder library. Linux asks nothing ahead of
+/// time in the window app either.
+pub fn warm_encoder_probes() {
+    #[cfg(target_os = "macos")]
+    hardware_encode::warm_hevc_probe();
+    #[cfg(target_os = "windows")]
+    {
+        nvenc::warm_hevc_probe();
+        amf::warm_hevc_probe();
+        qsv::warm_hevc_probe();
+        nvenc::warm_av1_probe();
+        qsv::warm_av1_probe();
+    }
 }
 
 /// Register the platform's hardware video decoders and scale the default GOP frame budget
@@ -109,9 +138,6 @@ pub fn register() -> Availability {
             }
         });
         filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, hardware_encode::hevc_available);
-        // the probe creates a hardware session (about 0.1 s): answer it now, off the UI thread,
-        // before the first draw of the format list asks
-        hardware_encode::warm_hevc_probe();
         filmcraft_codecs::hw::set_hw_backend("VideoToolbox");
         Availability::Available("VideoToolbox")
     }
@@ -132,11 +158,6 @@ pub fn register() -> Availability {
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, nvenc::av1_hdr_available);
         filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, nvenc::available);
         filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
-        nvenc::warm_hevc_probe();
-        amf::warm_hevc_probe();
-        qsv::warm_hevc_probe();
-        nvenc::warm_av1_probe();
-        qsv::warm_av1_probe();
     }
     #[cfg(target_os = "windows")]
     {
@@ -185,13 +206,7 @@ pub fn register() -> Availability {
         // as HEVC Main 10 (PQ / HLG) only where NVENC has a 10-bit encoder; elsewhere they are
         // tone-mapped to SDR, as on macOS.
         //
-        // The probe is deliberately **not** warmed here, as it is on Windows. Warming starts a
-        // thread that opens a hardware session, and the CLI is short-lived: a fast export finishes
-        // and the process exits while the probe is still inside the driver, whose exit handler then
-        // waits on a join that the probe cannot reach because it is on a driver mutex. Measured by
-        // @tydude001 on Linux with an NVIDIA GPU, `filmcraft-cli --test cli` hung in 21 of 45 runs
-        // with the thread started and in 0 of 45 without it. Whoever answers that properly should
-        // join the probe before shutdown rather than not starting it.
+        // Not asked ahead of time, not even in the window app: see `warm_encoder_probes`.
         #[cfg(target_pointer_width = "64")]
         {
             filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);

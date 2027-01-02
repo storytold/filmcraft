@@ -12,7 +12,7 @@ use super::{Codec, Config, Profile, Session};
 pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     // AMF opens its device on the default adapter. Where an NVIDIA GPU with NVENC is present, it
     // takes H.264 and H.265 (an AMD iGPU as the default adapter must not get them).
-    // The NVENC probe is cached, and warmed when the platform registers.
+    // The NVENC probe is cached, and the window app asks it at start.
     if matches!(format, Format::H264 | Format::Hevc) && crate::nvenc::hevc_available() {
         return None;
     }
