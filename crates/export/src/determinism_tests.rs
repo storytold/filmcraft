@@ -377,31 +377,48 @@ fn a_panic_while_rendering_ahead_is_an_error() {
 // ------------------------------------------------------------------ max_threads
 
 /// A provider that notes how many threads the pool it is asked on has, and which threads ask.
+/// It holds each thread that asks until `expected` different ones have: the test frames are so
+/// quick to draw that a few threads can finish them all before the others have woken up.
 struct Noting<'a> {
     inner: &'a SourceMap,
     most: AtomicUsize,
+    expected: usize,
     threads: std::sync::Mutex<std::collections::HashSet<std::thread::ThreadId>>,
+    asked: std::sync::Condvar,
+    /// The threads did not all come in time: hold no one any more, the test is about to fail.
+    gave_up: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> Noting<'a> {
-    fn new(inner: &'a SourceMap) -> Self {
-        Self { inner, most: AtomicUsize::new(0), threads: Default::default() }
+    fn new(inner: &'a SourceMap, expected: usize) -> Self {
+        Self { inner, most: AtomicUsize::new(0), expected, threads: Default::default(), asked: Default::default(), gave_up: Default::default() }
     }
 }
 
 impl SourceProvider for Noting<'_> {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self.most.fetch_max(rayon::current_num_threads(), Ordering::SeqCst);
-        self.threads.lock().unwrap().insert(std::thread::current().id());
+        let mut threads = self.threads.lock().unwrap();
+        threads.insert(std::thread::current().id());
+        self.asked.notify_all();
+        let missing = |t: &mut std::collections::HashSet<_>| t.len() < self.expected && !self.gave_up.load(Ordering::SeqCst);
+        let (threads, wait) = self.asked.wait_timeout_while(threads, std::time::Duration::from_secs(30), missing).unwrap();
+        if wait.timed_out() {
+            self.gave_up.store(true, Ordering::SeqCst);
+            self.asked.notify_all();
+        }
+        drop(threads);
         self.inner.source(item)
     }
 }
 
 /// Export the test project from a pool of `outer` threads with `max_threads` set, and report the
-/// biggest pool a frame was asked on and how many different threads asked.
+/// biggest pool a frame was asked on and how many different threads asked. Every thread the export
+/// may use is given the time to ask.
 fn threads_used(outer: usize, max_threads: u32, name: &str) -> (usize, usize) {
     let (p, seq, m) = project();
-    let noting = Noting::new(&m);
+    let expected = if max_threads == 0 { outer } else { outer.min(max_threads as usize) };
+    let noting = Noting::new(&m, expected);
     let settings = ExportSettings { format: Format::Mjpeg, path: tmp(name), include_audio: false, max_threads, ..Default::default() };
     pool(outer).install(|| export(&p, seq, &settings, &noting, &Progress::default())).unwrap();
     (noting.most.load(Ordering::SeqCst), noting.threads.lock().unwrap().len())
@@ -412,12 +429,12 @@ fn max_threads_caps_the_threads_an_export_runs_on() {
     // uncapped, it renders on the pool it is called in
     let (most, threads) = threads_used(8, 0, "cap-0.mov");
     assert_eq!(most, 8);
-    assert!(threads > 3, "{threads} threads asked for frames: the uncapped export should have used several");
+    assert_eq!(threads, 8, "threads that asked for frames: the uncapped export should have used the whole pool");
     // capped, on a pool of that size
     for cap in [1u32, 3] {
         let (most, threads) = threads_used(8, cap, &format!("cap-{cap}.mov"));
         assert_eq!(most, cap as usize, "cap {cap}");
-        assert!(threads <= cap as usize, "cap {cap}: {threads} threads asked for frames");
+        assert_eq!(threads, cap as usize, "cap {cap}: threads that asked for frames");
     }
 }
 
