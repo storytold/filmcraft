@@ -56,7 +56,8 @@ pub fn encode(image: &Image, format: StillFormat, depth: u8) -> Result<Vec<u8>> 
     }
     let err = |e: image::ImageError| ExportError::Encode(e.to_string());
     if depth == 8 {
-        let rgba = image.to_rgba8();
+        // without an alpha channel the picture is written over black, as the monitors and an image sequence show it
+        let rgba = if format == StillFormat::Png { image.to_rgba8() } else { image.over_black_rgba8() };
         if format == StillFormat::Jpeg {
             let rgb: Vec<u8> = rgba
                 .as_chunks::<4>()
@@ -128,6 +129,16 @@ mod tests {
         image::ImageEncoder::write_image(image::codecs::tiff::TiffEncoder::new(&mut legacy), &bytes, 2, 1, image::ExtendedColorType::Rgba16).unwrap();
 
         assert_eq!(encode(&img, StillFormat::Tiff, 16).unwrap(), legacy.into_inner());
+    }
+    #[test]
+    fn a_still_without_alpha_is_the_picture_over_black() {
+        let faded = Image::filled(16, 16, [0.2, 0.1, 0.05, 0.2]);
+        let shown = &faded.over_black_rgba8()[..3];
+        for format in [StillFormat::Jpeg, StillFormat::Tiff, StillFormat::Bmp] {
+            let still = image::load_from_memory(&encode(&faded, format, 8).unwrap()).unwrap().to_rgb8();
+            let got = still.get_pixel(8, 8).0;
+            assert!(got.iter().zip(shown).all(|(a, b)| a.abs_diff(*b) <= 3), "{}: {got:?}, the monitors show {shown:?}", format.label());
+        }
     }
     #[test]
     fn jpeg_and_bmp_are_eight_bit_and_invalid_buffers_are_errors() {
