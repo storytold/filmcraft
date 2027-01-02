@@ -53,6 +53,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     let markers = owner.and_then(|o| o.details(app)).map(|(_, _, _, m)| m).unwrap_or_default();
     let shown: Vec<_> = markers
         .iter()
+        .filter(|m| app.session.state.marker_shown(m))
         .map(|m| craft::timeline::Marker {
             id: craft::timeline::MarkerId(m.id.0),
             start: m.start,

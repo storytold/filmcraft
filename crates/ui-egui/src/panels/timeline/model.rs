@@ -150,6 +150,7 @@ impl Storage {
         let markers = seq
             .markers
             .iter()
+            .filter(|m| state.marker_shown(m))
             .map(|m| {
                 let c = labels::rgba(prefs, m.color, m.custom_color);
                 ct::Marker {
