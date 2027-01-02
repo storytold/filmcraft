@@ -101,11 +101,14 @@ fn parametric_eq_editor_from_effect_controls() {
     // band toggle by id
     d.click("fxEditor.parametric_eq.toggle.hp_on");
     assert!(truthy(&d.clip_param(clip, "parametric_eq", "hp_on")));
-    // dragging band 3 up boosts it — one undo step for the whole drag
+    // dragging band 3 straight up boosts it — one undo step for the whole drag: the release
+    // commits the frequency and the gain, and the frequency it commits is the one it had
     let undo0 = d.undo_len();
+    let freq = d.clip_param(clip, "parametric_eq", "mid_freq");
     d.drag("fxEditor.parametric_eq.node.mid", 0.0, -60.0, 6);
     let g = num(&d.clip_param(clip, "parametric_eq", "mid_gain"));
     assert!(g > 3.0, "mid gain after drag: {g}");
+    assert_eq!(d.clip_param(clip, "parametric_eq", "mid_freq"), freq, "a vertical drag keeps the frequency");
     assert_eq!(d.undo_len(), undo0 + 1, "frequency and gain share one gesture");
     // the node follows the pointer to the end of a drag over many frames: the band's rounding of the dragged value to
     // whole hertz and tenths of a decibel does not end the drag after its first step

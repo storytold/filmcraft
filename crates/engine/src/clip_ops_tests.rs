@@ -1666,11 +1666,12 @@ fn replace_from_bin_keeps_the_source_in_on_request() {
     assert_eq!(r, json!({"clips": [c.id.0], "item": dunes.0, "short": []}));
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(*s.project, *before);
-    // keepSourceIn: the same place in the new media, everything else as before
-    let r = s.execute("clip.replaceFromBin", json!({"keepSourceIn": true})).unwrap();
+    // keepSourceIn: the same place in the new media, everything else as before (the clip already
+    // plays Desert_Dunes.mp4, so keeping its In there would change nothing and add no undo step)
+    let r = s.execute("clip.replaceFromBin", json!({"item": forest.0, "keepSourceIn": true})).unwrap();
     let got = clip(&s, c.id.0);
-    assert_eq!((got.item, got.source_in, got.start, got.duration), (dunes, trimmed.source_in, trimmed.start, trimmed.duration));
-    assert_eq!(r, json!({"clips": [c.id.0], "item": dunes.0, "short": [], "sourceInClamped": []}));
+    assert_eq!((got.item, got.source_in, got.start, got.duration), (forest, trimmed.source_in, trimmed.start, trimmed.duration));
+    assert_eq!(r, json!({"clips": [c.id.0], "item": forest.0, "short": [], "sourceInClamped": []}));
     let after = s.project.clone();
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(*s.project, *before);
@@ -2149,7 +2150,10 @@ fn add_edit_never_leaves_a_piece_shorter_than_a_frame() {
             let lengths: Vec<i64> = v1(&s).iter().map(|i| i.duration.0).collect();
             assert!(lengths.iter().all(|d| *d >= frame), "{command}, selected {select}, at {time}: {lengths:?}");
             assert_eq!((r["cuts"].as_i64(), lengths.len()), (Some(cuts), 2 + cuts as usize), "{command}, selected {select}, at {time}");
-            s.execute("edit.undo", json!({})).unwrap();
+            // an Add Edit that cuts nothing records no undo step, so only a real cut is undone
+            if cuts > 0 {
+                s.execute("edit.undo", json!({})).unwrap();
+            }
         }
     }
 }

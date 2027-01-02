@@ -609,3 +609,41 @@ fn standalone_audio_timeline_trim_preserves_sample_handles() {
     let unlinked = s.execute("timeline.trim", json!({"clip": a_clip.0, "edge": "out", "mode": "regular", "delta": sample, "linked": false})).unwrap();
     assert_eq!(unlinked["delta"], json!(sample), "unlinked audio trim keeps sample-accurate handle");
 }
+
+/// A dynamic trim that comes back to where it started changes the shown project, so the
+/// revision moves on: Auto Save, the recovery journal and the Program monitor key on it.
+#[test]
+fn a_dynamic_trim_back_to_its_start_moves_the_revision_on() {
+    // `past_end`: shuttle forward past the media end, where the trim clamps to nothing.
+    // Otherwise stop exactly on the starting offset.
+    for past_end in [true, false] {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Back to start", "video": 1, "audio": 1})).unwrap();
+        let item = s.project.items.values().find(|i| i.has_video() && i.as_media().is_some()).unwrap();
+        let (item, dur) = (item.id, item.duration());
+        s.execute("timeline.place", json!({"item": item.0, "track": "V1", "frame": 0, "sourceIn": 0, "duration": dur.0})).unwrap();
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        // the Out edge goes to the end of its media
+        let ten = s.sequence_rate().tick_of(10);
+        s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "delta": ten.0})).unwrap();
+        let r = s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "delta": ten.0})).unwrap();
+        assert_eq!(r["delta"], json!(0), "the clip uses all its media");
+        s.execute("trim.selectEditPoint", json!({"clip": clip.0, "edge": "out", "kind": "trim"})).unwrap();
+        let start = serde_json::to_string(&*s.project).unwrap();
+
+        s.execute("trim.shuttle", json!({"direction": "reverse", "clock": 0.0})).unwrap();
+        s.execute("trim.tick", json!({"clock": 0.25})).unwrap();
+        assert_ne!(serde_json::to_string(&*s.project).unwrap(), start, "reverse shortens the clip");
+        let shortened = s.revision;
+
+        s.execute("trim.shuttle", json!({"direction": "forward", "clock": 0.25})).unwrap();
+        s.execute("trim.tick", json!({"clock": if past_end { 1.0 } else { 0.5 }})).unwrap();
+        assert_eq!(serde_json::to_string(&*s.project).unwrap(), start, "past_end {past_end}: back to the start");
+        assert!(s.revision > shortened, "past_end {past_end}: the revision moves on from the shortened clip's");
+
+        let r = s.execute("trim.shuttleStop", json!({})).unwrap();
+        assert_eq!(r["committed"], json!(false));
+        assert_eq!(serde_json::to_string(&*s.project).unwrap(), start);
+    }
+}

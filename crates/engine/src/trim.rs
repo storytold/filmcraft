@@ -601,6 +601,7 @@ fn status(s: &Session) -> Value {
 /// history or the journal. Returns the offset that could actually be applied.
 fn apply_dynamic(s: &mut Session, offset: Tick) -> Result<Tick> {
     let Some(d) = s.trim_play.dynamic.clone() else { return Ok(Tick::ZERO) };
+    let (shown, revision) = (s.project.clone(), s.revision);
     let (undo_len, journal_len, limit) = (s.history.undo.len(), s.journal.len(), s.history.limit);
     let redo = std::mem::take(&mut s.history.redo);
     s.history.limit = usize::MAX;
@@ -623,6 +624,11 @@ fn apply_dynamic(s: &mut Session, offset: Tick) -> Result<Tick> {
     s.journal.truncate(journal_len);
     s.state.trim_shift = d.shift_before;
     add_shift(s, applied);
+    // Coming back to the start restores d.before and may record no edit of its own (offset
+    // zero, or a trim that clamps to nothing). The shown project still changed.
+    if s.revision == revision && !Arc::ptr_eq(&shown, &s.project) {
+        s.bump();
+    }
     // the Program monitor follows the moving edit
     if let Some(t) = s.active_sequence().and_then(|q| s.state.edit_points.first().and_then(|e| edit_time(q, e))) {
         s.set_playhead(t);

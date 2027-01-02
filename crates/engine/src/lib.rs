@@ -1353,10 +1353,32 @@ impl Session {
 
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
-        self.edit_with_display_flag(label, |p, st| Ok((f(p, st)?, false)))
+        self.edit_unless(label, f, |_, _| false)
+    }
+
+    /// [`Session::edit`] that records nothing when `unchanged(before, after)` holds: no undo step,
+    /// Redo keeps its steps and the project's saved state stays as it was. The closure's result and
+    /// its editor-state changes (the selection, the playhead) still apply.
+    fn edit_unless<R>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>,
+        unchanged: impl FnOnce(&Project, &Project) -> bool,
+    ) -> Result<R> {
+        self.edit_recording(label, |p, st| Ok((f(p, st)?, false)), unchanged)
     }
 
     fn edit_with_display_flag<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<(R, bool)>) -> Result<R> {
+        self.edit_recording(label, f, |_, _| false)
+    }
+
+    /// The body of [`Session::edit_unless`] and [`Session::edit_with_display_flag`].
+    fn edit_recording<R>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut Project, &mut EditorState) -> Result<(R, bool)>,
+        unchanged: impl FnOnce(&Project, &Project) -> bool,
+    ) -> Result<R> {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let (r, display_only) = f(&mut p, &mut st)?;
@@ -1364,6 +1386,13 @@ impl Session {
         // A counter change cannot orphan a transition. Keep the snapshot otherwise identical.
         if !display_only {
             self.drop_orphan_transitions(&mut p);
+        }
+        let before: &Project = &self.project;
+        if unchanged(before, &p) {
+            self.history.merge_key = None;
+            self.state = st;
+            self.drop_stale_gap();
+            return Ok(r);
         }
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&old);
@@ -1561,7 +1590,9 @@ impl Session {
         };
         match merge {
             Some(key) => self.edit_merged(label, key, body),
-            None => self.edit(label, body),
+            // an edit that leaves the sequence and the id allocator as they were (a trim already at
+            // the media end, a razor where no clip is) adds no undo step and keeps Redo
+            None => self.edit_unless(label, body, |before, after| before.next_id == after.next_id && before.sequence(seq_id) == after.sequence(seq_id)),
         }
     }
 
@@ -1963,6 +1994,8 @@ mod nest_editing_tests;
 mod nest_fidelity_tests;
 #[cfg(test)]
 mod nesting_tests;
+#[cfg(test)]
+mod noop_edit_tests;
 #[cfg(test)]
 mod one_step_commands_tests;
 #[cfg(test)]
