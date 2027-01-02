@@ -90,6 +90,25 @@ fn camera_dissolve_can_move_without_retiming_either_shot() {
 }
 
 #[test]
+fn distressed_overlap_moves_each_shot_independently_under_the_wear() {
+    let a = paint(W, H, |x, _| [if (12.0..24.0).contains(&x) { 0.9 } else { 0.4 }, 0.0, 0.0, 1.0]);
+    let b = paint(W, H, |_, y| [0.0, 0.0, if (12.0..24.0).contains(&y) { 0.9 } else { 0.4 }, 1.0]);
+    let e = filmcraft_project::find_effect("distressed_overlap").unwrap().instance();
+    let mid = apply(&e, &a, &b, 0.5);
+    assert!(mid.px.as_chunks::<4>().0.iter().all(|p| p[0] > p[1] && p[2] > p[1]), "both shots show under the scratches");
+    for (param, moving, still) in [("outgoing_motion", 0, 2), ("incoming_motion", 2, 0)] {
+        let mut changed = e.clone();
+        changed.param_mut(param).unwrap().value = ParamValue::Float(0.0);
+        let frame = apply(&changed, &a, &b, 0.5);
+        let mut pixels = frame.px.chunks_exact(4).zip(mid.px.chunks_exact(4));
+        assert!(pixels.clone().any(|(x, y)| x[moving] != y[moving]), "{param} did not move the stripe");
+        assert!(pixels.all(|(x, y)| x[still] == y[still]), "{param} moved the other shot");
+    }
+    let clear = Image::new(W, H);
+    assert!(apply(&e, &clear, &clear, 0.5).px == clear.px, "wear must not fill transparent regions");
+}
+
+#[test]
 fn flicker_holds_whole_frames_relative_to_the_start() {
     let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
     let frame = Tick(10);

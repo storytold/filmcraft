@@ -31,6 +31,33 @@ fn split(t: &Tx, x: f32, y: f32, d: f32, k: f32) -> [f32; 4] {
     [r[0], c[1], b[2], c[3].max(r[3]).max(b[3])]
 }
 
+/// The shots slide on separate axes. Wear affects their combined colour,
+/// never the reveal mattes or the alpha of the underlying material.
+fn distressed_overlap(t: &Tx) -> Image {
+    let percent = |id| t.frac(id).clamp(0.0, 1.0);
+    let intensity = percent("intensity");
+    let half = percent("overlap") * 0.5;
+    let dissolve = smoothstep(0.5 - half, 0.5 + half, t.p);
+    let k = t.p + intensity * (dissolve - t.p);
+    let outgoing = t.wf * percent("outgoing_motion") * intensity * t.p;
+    let incoming = t.hf * percent("incoming_motion") * intensity * (1.0 - t.p);
+    let peak = bell(t.p) * intensity;
+    let wear = percent("wear") * peak;
+    let scratches = percent("scratches") * peak;
+    let flash = percent("flash") * peak.powi(4);
+    let seed = t.seed();
+    paint(t.w, t.h, |x, y| {
+        let [r, g, b, a] = mix(t.sac(x - outgoing, y), t.sbc(x, y + incoming), k);
+        let (u, v) = (x / t.hf, y / t.hf);
+        let shade = 1.0 - wear * fbm(u * 7.0, v * 7.0 + t.p, seed);
+        // Fine vertical scratches drift over the coarser stains.
+        let streak = vnoise(u * 96.0 + t.p * 2.0, v * 5.0, seed.wrapping_add(1));
+        let light = flash + (1.0 - flash) * scratches * smoothstep(0.72, 0.95, streak);
+        let expose = |c: f32| c * shade * (1.0 - light) + a * light;
+        [expose(r), expose(g), expose(b), a]
+    })
+}
+
 pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
@@ -150,6 +177,7 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
                 c
             })
         }
+        "distressed_overlap" => distressed_overlap(t),
         "grunge" => {
             let scale = t.px("scale").max(4.0);
             let st = WipeStyle { feather: 2.0 * t.scale, border: t.px("edge_width"), border_color: t.color("edge_color"), aa: 1.0 };
