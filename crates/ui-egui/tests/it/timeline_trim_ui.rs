@@ -687,3 +687,109 @@ fn double_click_on_a_clip_edge_opens_its_source() {
     d.drag(at, at, 1);
     assert_eq!(d.app().session.state.source_item, Some(source));
 }
+
+impl Driver {
+    /// A point on V1 just past its last clip: empty time with no gap in it.
+    fn past_the_end(&mut self) -> Pos2 {
+        let seq = self.app().session.active_sequence().expect("sequence");
+        let last = seq.video_tracks[0].items.iter().max_by_key(|i| i.end().0).expect("a clip on V1").id.0;
+        let (_, x, y) = self.edges(last);
+        let at = pos2(x + 12.0, y);
+        assert_eq!(self.ok("ui.timeline.hit", json!({"x": at.x, "y": at.y}))["hit"], "empty", "premise: past the last clip");
+        at
+    }
+
+    /// A click on City_Night_Drive's Out edge: it and its linked sound's are the edit points.
+    fn pick_edit_points(&mut self) -> Vec<filmcraft_engine::trim::EditPoint> {
+        self.ok("ui.set", json!({"tool": "Selection"}));
+        let city = self.v1_clip(CITY);
+        let (_, x, y) = self.edges(city);
+        self.ok("ui.click", json!({"x": x - 2.0, "y": y}));
+        self.frames(3);
+        let points = self.app().session.state.edit_points.clone();
+        assert!(points.len() > 1, "premise: linked edit points: {points:?}");
+        assert!(self.has("trimMonitor.outgoing"), "premise: the Trim Monitor is open");
+        points
+    }
+}
+
+/// A plain click on empty Timeline space releases the selected edit points, as it does selected clips. It selects
+/// nothing else, so it is no undo step.
+#[test]
+fn a_click_on_empty_space_releases_the_edit_points() {
+    let mut d = Driver::demo_snap_off();
+    let at = d.past_the_end();
+    d.pick_edit_points();
+    let (project, undo, status) = (d.app().session.project.clone(), d.undo_steps(), d.app().ui.status.clone());
+    d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+    d.frames(3);
+    assert_eq!(d.app().session.state.edit_points, []);
+    assert!(!d.has("trimMonitor.outgoing"), "the Program Monitor is back");
+    assert_eq!(d.undo_steps(), undo);
+    assert_eq!(d.app().session.project, project);
+    // the monitor-only tools press as the Selection tool in the Timeline
+    for tool in ["Type", "VerticalType", "Rectangle", "Ellipse"] {
+        d.pick_edit_points();
+        d.ok("ui.set", json!({"tool": tool}));
+        d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+        d.frames(3);
+        assert_eq!(d.app().session.state.edit_points, [], "{tool}");
+    }
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    // with no edit point selected the same click reports nothing
+    let city = d.v1_clip(CITY);
+    d.exec("timeline.select", json!({"clips": [city]}));
+    d.frames(3);
+    d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+    d.frames(3);
+    assert!(d.app().session.state.selection.is_empty());
+    assert_eq!(d.app().ui.status, status);
+}
+
+/// Edit ▸ Deselect All, from its shortcut, releases the selected edit points as it does clips. No undo step.
+#[test]
+fn deselect_all_releases_the_edit_points() {
+    let mut d = Driver::demo_snap_off();
+    d.pick_edit_points();
+    let (project, undo) = (d.app().session.project.clone(), d.undo_steps());
+    d.ok("ui.key", json!({"key": "A", "modifiers": {"command": true, "shift": true}}));
+    d.frames(3);
+    assert_eq!(d.app().session.state.edit_points, []);
+    assert!(!d.has("trimMonitor.outgoing"), "the Program Monitor is back");
+    assert_eq!((d.app().session.project.clone(), d.undo_steps()), (project, undo));
+}
+
+/// Past the last clip, only that click releases them: one with Shift or Cmd/Ctrl, one with another Timeline tool that
+/// picks no clip, and a selection box that takes nothing, finished or cancelled, leave the edit points selected. (On a
+/// gap, a click with Shift or Cmd/Ctrl selects the gap, which releases them.)
+#[test]
+fn other_presses_past_the_last_clip_keep_the_edit_points() {
+    let mut d = Driver::demo_snap_off();
+    let at = d.past_the_end();
+    let to = json!({"x": at.x + 40.0, "y": at.y + 4.0});
+    for way in ["shift", "command", "Razor", "Rolling", "TrackSelectForward", "box", "escaped box"] {
+        let points = d.pick_edit_points();
+        match way {
+            "shift" => {
+                d.ok("ui.click", json!({"x": at.x, "y": at.y, "modifiers": {"shift": true}}));
+            }
+            "command" => {
+                d.ok("ui.click", json!({"x": at.x, "y": at.y, "modifiers": {"command": true}}));
+            }
+            "box" => {
+                d.ok("ui.drag", json!({"from": {"x": at.x, "y": at.y}, "to": to, "steps": 6}));
+            }
+            "escaped box" => {
+                d.ok("ui.drag", json!({"from": {"x": at.x, "y": at.y}, "to": to, "steps": 6, "hold": true}));
+                d.ok("ui.key", json!({"key": "Escape"}));
+                d.ok("ui.release", json!({}));
+            }
+            tool => {
+                d.ok("ui.set", json!({"tool": tool}));
+                d.ok("ui.click", json!({"x": at.x, "y": at.y}));
+            }
+        }
+        d.frames(3);
+        assert_eq!(d.app().session.state.edit_points, points, "{way}");
+    }
+}
