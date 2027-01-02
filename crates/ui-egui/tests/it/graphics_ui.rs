@@ -30,6 +30,29 @@ impl Driver {
     }
 }
 
+#[test]
+fn text_properties_put_fill_between_font_and_alignment() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace":"Captions and Graphics"}));
+    let clip = d.exec("graphics.newText", json!({"text":"Title"}))["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip":clip,"layers":[0]}));
+    d.frames(4);
+    let font = d.rect("graphics.prop.font");
+    let fill = d.rect("graphics.prop.fill_color");
+    assert!(font[1] < fill[1] && fill[1] < d.rect("graphics.prop.align.1")[1]);
+    assert!(fill[1] < d.rect("graphics.align.left")[1]);
+    d.shot("text-properties-order");
+    d.click("graphics.prop.fill_color");
+    assert!(d.harness.query_by_label("Saturation and brightness").is_some());
+    d.ok("ui.key", json!({"key":"Escape"}));
+    d.frames(3);
+
+    let shape = d.exec("graphics.newShape", json!({"clip":clip,"shape":"ellipse"}))["layer"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip":clip,"layers":[shape]}));
+    d.frames(4);
+    assert!(d.rect("graphics.align.left")[1] < d.rect("graphics.prop.fill_color")[1]);
+}
+
 /// The Layers section heads the Properties panel as every other property section does: its title is set at the
 /// same heading size as the Text section's (row 1816: it was set smaller, as a plain section title).
 #[test]
@@ -163,7 +186,9 @@ fn a_property_drag_is_one_undo_step() {
     let clip = r["clip"].as_u64().unwrap();
     d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
     d.frames(4);
-    // the layer's Opacity number (visible in the Align and Transform section)
+    // Collapse Text to bring Opacity in Align and Transform into view.
+    d.click("graphics.section.Text");
+    d.frames(4);
     d.exec("graphics.set", json!({"clip": clip, "layer": 0, "props": {"opacity": 50}}));
     d.frames(2);
     let opacity = |d: &mut Driver| -> f64 { text_param(d, clip, "opacity").and_then(|v| v.as_f64()).unwrap() };

@@ -77,6 +77,9 @@ fn escape_takes_back_a_value_drag_in_properties() {
     d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip]}}));
     d.ok("ui.panel.show", json!({"panel": "Properties"}));
     d.frames(4);
+    // Collapse Text to bring Scale in Align and Transform into view.
+    d.click("graphics.section.Text");
+    d.frames(4);
     let from = centre(d.rect("graphics.prop.scale"));
     let to = from + egui::vec2(40.0, 0.0);
     let (before, undo) = (d.project(), d.undo_len());

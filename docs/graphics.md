@@ -150,14 +150,19 @@ Automation ids: `program.layer.<clip>.<layer>.<part>` for the layer's parts, and
 
 ## Properties / Essential Graphics panels
 
-With a graphic clip selected, the Properties panel (and Essential Graphics) shows: **Layers**
-(front first; new text / rectangle / ellipse, bring forward / send backward, delete, visibility),
-**Align and Transform** (six align buttons, two distribute buttons, position, anchor, scale,
-rotation, opacity), **Text** (Source Text field, font family and style, size, paragraph alignment,
-tracking, leading, baseline shift, box width and height, faux bold / faux italic / all caps /
-small caps / underline / strikethrough, kerning and ligatures; the wrench in the section's header opens **Text
-Properties**: Text Layer Type and Ligatures), **Shape**, and **Appearance** (fill, two strokes, background,
-shadow). Automation ids: `graphics.layers.<n>`, `graphics.prop.<parameter id>`,
+With a graphic clip selected, Properties and Essential Graphics show **Layers** first
+(front first, with controls to add, move, hide and delete layers).
+
+- On a text layer, **Text** puts the font family, style and size together, followed by Fill and
+  paragraph alignment. Gradient controls appear under Fill when selected. The section also
+  includes Source Text, tracking, leading, baseline shift, box width and height, faux bold,
+  faux italic, all caps, small caps, underline, strikethrough, kerning and ligatures.
+  The wrench opens **Text Properties** for Text Layer Type and Ligatures.
+- **Align and Transform** places the layer with six align buttons, two distribute buttons,
+  position, anchor, scale, rotation and opacity. Shapes have a **Shape** section below it.
+- **Appearance** has two strokes, background and shadow. For shapes, it also contains Fill.
+
+Automation ids: `graphics.layers.<n>`, `graphics.prop.<parameter id>`,
 `graphics.align.<how>`, `graphics.distribute.<axis>`, `graphics.sourceText`, `graphics.NewTextLayer`,
 `graphics.NewRectangle`, `graphics.NewEllipse`, `graphics.deleteLayer`, `graphics.section.<name>`,
 `graphics.textProperties` (the wrench) and form keys `graphics.textProperties.type`,
