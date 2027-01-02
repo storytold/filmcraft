@@ -4648,6 +4648,7 @@ version = "0.21.1"
 dependencies = [
  "candle-core",
  "candle-nn",
+ "craft-zip",
  "filmcraft-audio-dsp",
  "filmcraft-tts-text",
  "rustls",
@@ -4658,7 +4659,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "ureq",
- "zip",
 ]
 
 [[package]]
