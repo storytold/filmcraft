@@ -66,6 +66,7 @@ fn fixture(s: &mut Session) -> Fixture {
                 comment: String::new(),
                 kind: filmcraft_project::MarkerKind::WebLink,
                 color: filmcraft_project::Label::Blue,
+                script: None,
             });
             Ok(id.0)
         })

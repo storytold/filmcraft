@@ -95,31 +95,67 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   default** to clear an override), the selected role's **Role target** (`script.roleDuration`), the
   estimated total runtime (`script.runtime`) and **Default line duration** in Script settings
   (`script.settings.defaultDuration`).
-- **Create markers** (`script.createMarkers {item, sequence?, secondsPerLine?}`) adds one timeline
-  marker per non-empty line to the active or named sequence in one undo step, named from the role
-  and line text. Each marker starts where the previous one ends and spans its line's target
-  duration; `secondsPerLine` (0.1–3600) optionally overrides the pacing with one uniform duration.
+- **Create markers** (`script.createMarkers {item, sequence?, secondsPerLine?, onConflict?}`)
+  creates or updates one timeline marker per non-empty line on the active or named sequence in one
+  undo step, named from the role and line text. Each marker starts where the previous one ends and
+  spans its line's target duration; `secondsPerLine` (0.1–3600) optionally overrides the pacing
+  with one uniform duration. Script markers carry a `script` link and change stamp; re-running
+  upserts them by line without duplicates, retimes and renames them after script edits and removes
+  markers for deleted lines. Manual markers (without a script link, or without one for this
+  script) are never changed or adopted as script markers. `onConflict` (`overwrite` default,
+  `skip`, `error`) applies to hand-edited or untracked linked markers; the response reports
+  `updated`/`added`/`removed`, `skipped` and `conflicts`.
 - **Create captions** (`script.createCaptions {item, sequence?, track?, format?, name?, replace?,
   secondsPerLine?}`) creates or reuses the **Script Captions** caption track (name configurable)
   and inserts one caption per non-empty line at the same cumulative target timings, snapped to the
   sequence frame rate. Re-running replaces that track's captions by default (`replace: false`
   appends instead); target a specific track by id or `"C1"`/name; one undo step.
-- **Create text clips** (`script.createClips {item, secondsPerLine?}`) places one wrapped text
-  graphic clip per non-empty line on the active sequence at the cumulative target timings and
-  durations (one undo step, all created clips selected, up to 1000 clips per run). It creates text
-  graphics, not media or B-roll clips.
-- **Sync generated** (`script.syncGenerated {item}`) updates the captions and text clips already
-  generated from the script in place on the active sequence, in one undo step. Existing captions
-  and clips keep their IDs and are retimed and retexted to follow line edits, inserted/deleted
-  lines and target-duration changes; new lines get new captions/clips, removed lines lose theirs,
-  and the response reports `updated`/`added`/`removed` counts per output (`captions`, `clips`;
-  `clips.ids` lists newly created clips). Caption settings/speakers and text graphic design (box,
-  size, effects, other layers, character styles) are preserved, while linked text and timing are
-  replaced from the script. Captions or clips created manually (without a script link) are never
-  changed. Sync refuses when the active sequence has no generated outputs for the script, when a
-  track holding generated outputs is locked, or when retiming would overlap another item on that
-  track (nothing is changed then). The toolbar button **Sync generated** (`script.syncGenerated`)
-  runs it and reports the counts in the status bar.
+- **Create text clips** (`script.createClips {item, sequence?, secondsPerLine?}`) places one
+  wrapped text graphic clip per non-empty line on the active or named sequence at the cumulative
+  target timings and durations (one undo step, all created clips selected, up to 1000 clips per
+  run). It creates text graphics, not media or B-roll clips.
+- **Generated-output stamps and hand-edit detection:** generated markers, captions and text clips
+  carry `script` (`script` item and `line`) plus an optional `generated` stamp
+  (`fingerprint`, `start`, `duration`) of the text and timing written by the script. On sync,
+  outputs whose text/timing still match their stamp are retimed and retexted from the script;
+  outputs a user edited by hand are conflicts (`edited`), and outputs from older versions without
+  a stamp or markers created before a link are untracked. Untracked outputs whose content still
+  matches the script are claimed with a stamp; mismatching untracked outputs are conflicts.
+  Caption style/settings/speakers, marker colour/kind/URL/author and text graphic design (box,
+  size, effects, other layers, character styles) are preserved and do not count as hand edits.
+- **Sync generated** (`script.syncGenerated {item, sequence?, targets?: "active"|"all", dryRun?:
+  bool, onConflict?: "overwrite"|"skip"|"error"}`) updates markers, captions and text clips
+  generated from the script in place, in one undo step. Without `sequence` it targets the active
+  sequence; `targets: "all"` targets every sequence that holds generated outputs for the script
+  (and cannot be combined with `sequence`). Only output kinds already present for the script are
+  updated; each kind keeps its generated IDs and gains outputs for new lines, loses outputs for
+  deleted lines, and follows line order, text and target-duration changes. Caption settings and
+  text graphic design are preserved. Manual outputs (without a script link) are never changed.
+  `dryRun: true` computes and returns the changes and conflicts without touching the project.
+  `onConflict` defaults to `"overwrite"` (backward-compatible); `"skip"` preserves hand-edited or
+  untracked conflicting outputs while syncing the rest, and `"error"` refuses without changing
+  anything. Sync refuses when the target has no generated outputs for the script, when a track
+  holding affected outputs is locked, or when retiming would overlap another item on that track
+  (nothing changes then). The response reports `markers`, `captions` and `clips` each with
+  `updated`/`added`/`removed` (plus `skipped` and `ids` when relevant), `conflicts`
+  (`{kind, id, line, reason: "edited"|"untracked"}`), `totalSeconds`, `dryRun`, `sequence` or
+  `targets: "all"` and a `sequences` array with per-sequence `{sequence, name, status, markers,
+  captions, clips, conflicts}`.
+- **Generated status** (`script.generatedStatus {item, sequence?, targets?}`) reports without
+  changing anything the per-sequence and overall state (`upToDate`, `stale`, `conflict`,
+  `missing`) and for each kind `active`, `present`, `missing`, `upToDate`, `stale`, `edited`,
+  `untracked`, `removed`, `lockedTracks`, plus `locked`, `conflicts` and `linesWithoutOutput`.
+- **Social toolbar target, preview and badge:** the **Target sequence** selector
+  (`script.targetSequence`; options `script.targetSequence.option.active`,
+  `.option.all` and `.option.sequence.<id>`) chooses the active sequence, all sequences with
+  generated outputs, or a named project sequence for creating and syncing outputs; creation
+  buttons are disabled when **All generated sequences** is chosen. The toolbar shows the
+  generated-output state badge (`script.generatedStatus`). **Sync generated**
+  (`script.syncGenerated`) first runs a dry-run preview; when there are hand-edited or untracked
+  conflicts it opens the **Update generated outputs?** prompt (`script.syncConflict`) with
+  **Overwrite manual edits** (`script.syncConflict.overwrite`) or **Keep manual edits**
+  (`script.syncConflict.keep`), then runs the sync and reports markers, captions and text clips
+  counts in the status bar. Keyboard and automation reach the selector, buttons, badge and prompt.
 - **Teleprompter:** the Script toolbar's **Teleprompter** button (`script.teleprompter.open`) fills
   the Script panel with large script lines, the current line highlighted and scrolled into view.
   The target timer (`script.teleprompter.clock`) counts elapsed time against the script's target

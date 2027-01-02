@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use filmcraft_project::{
     BinId, Caption, CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaIdentity, MediaRef, ParamValue, Project,
-    ScriptClipLink, ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptMode, ScriptSlate,
-    ScriptSlateId, ScriptTake, ScriptTakeId, TrackId,
+    ScriptClipLink, ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptMode,
+    ScriptOutputStamp, ScriptSlate, ScriptSlateId, ScriptTake, ScriptTakeId, Sequence, TrackId,
 };
-use filmcraft_time::Tick;
+use filmcraft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -759,68 +761,136 @@ fn marker_snippet(text: &str) -> String {
     if chars.next().is_some() { format!("{head}…") } else { head }
 }
 
-fn create_markers(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "script.createMarkers";
-    let item = item(p, cmd)?;
-    let doc = script(&s.project, item, cmd)?;
-    let override_seconds = match p.get("secondsPerLine") {
-        None | Some(Value::Null) => None,
-        Some(value) => {
-            let seconds = value.as_f64().ok_or_else(|| bad(cmd, "`secondsPerLine` must be a number or null"))?;
-            Some(ScriptDocument::clean_seconds(seconds).map_err(|error| bad(cmd, error))?)
+/// Fingerprint of generated output text, used by [`ScriptOutputStamp`] to tell an untouched
+/// generated output from one the user edited by hand.
+fn script_text_fingerprint(parts: &[&str]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for part in parts {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-    };
-    let rows: Vec<(String, Option<String>, f64)> = doc
-        .lines
-        .iter()
-        .filter(|line| !line.text.trim().is_empty())
-        .map(|line| (line.text.trim().to_owned(), line.role.clone(), override_seconds.unwrap_or_else(|| doc.line_seconds(line))))
-        .collect();
-    if rows.is_empty() {
-        return Err(bad(cmd, "the script has no non-empty lines to mark"));
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    let sequence = match p.get("sequence").filter(|value| !value.is_null()) {
-        Some(value) => value.as_u64().map(ItemId).ok_or_else(|| bad(cmd, "`sequence` must be an item id"))?,
-        None => s.state.active_sequence.ok_or(crate::EngineError::NoSequence)?,
-    };
-    if s.project.sequence(sequence).is_none() {
-        return Err(bad(cmd, "sequence does not exist"));
+    hash
+}
+
+fn clip_fingerprint(name: &str, text: &str) -> u64 {
+    script_text_fingerprint(&[name, text])
+}
+
+fn output_stamp(fingerprint: u64, start: Tick, duration: Tick) -> ScriptOutputStamp {
+    ScriptOutputStamp { fingerprint, start, duration }
+}
+
+fn link_with_stamp(script: ItemId, line: ScriptLineId, stamp: ScriptOutputStamp) -> ScriptClipLink {
+    ScriptClipLink { script, line, generated: Some(stamp) }
+}
+
+#[derive(Clone)]
+struct MarkerPlan {
+    line: ScriptLineId,
+    name: String,
+    comment: String,
+    start: Tick,
+    duration: Tick,
+}
+
+impl MarkerPlan {
+    fn fingerprint(&self) -> u64 {
+        script_text_fingerprint(&[&self.name, &self.comment])
     }
-    let count = rows.len();
-    let total_seconds: f64 = rows.iter().map(|(_, _, seconds)| *seconds).sum();
-    s.edit("Create Markers From Script", |project, _| {
-        let mut next = project.next_id;
-        let mut markers = Vec::with_capacity(count);
-        let mut cursor = Tick::ZERO;
-        for (text, role, seconds) in &rows {
-            let snippet = marker_snippet(text);
-            let name = match role.as_deref() {
-                Some(role) if !role.is_empty() => format!("{role}: {snippet}"),
-                _ => snippet,
-            };
-            let duration = Tick::from_seconds_f64(*seconds);
-            markers.push(Marker {
-                url: String::new(),
-                author: String::new(),
-                custom_color: None,
-                id: MarkerId(next),
-                start: cursor,
-                duration,
-                name,
-                comment: text.clone(),
-                kind: MarkerKind::Comment,
-                color: Label::Green,
-            });
-            cursor = Tick(cursor.0.saturating_add(duration.0));
-            next = next.saturating_add(1);
+}
+
+#[derive(Clone)]
+struct TimedPlan {
+    line: ScriptLineId,
+    text: String,
+    start: Tick,
+    duration: Tick,
+    /// Target duration in seconds, passed to `graphics.newText` when a clip is created.
+    seconds: f64,
+}
+
+impl TimedPlan {
+    fn fingerprint(&self) -> u64 {
+        script_text_fingerprint(&[&self.text])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConflictPolicy {
+    Overwrite,
+    Skip,
+    Error,
+}
+
+impl ConflictPolicy {
+    fn parse(p: &Value, cmd: &str) -> Result<Self> {
+        match p.get("onConflict").filter(|value| !value.is_null()) {
+            None => Ok(Self::Overwrite),
+            Some(value) => match value.as_str() {
+                Some("overwrite") => Ok(Self::Overwrite),
+                Some("skip") => Ok(Self::Skip),
+                Some("error") => Ok(Self::Error),
+                _ => Err(bad(cmd, "`onConflict` must be `overwrite`, `skip` or `error`")),
+            },
         }
-        project.next_id = next;
-        let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
-        seq.markers.extend(markers);
-        seq.markers.sort_by_key(|marker| marker.start);
-        Ok(())
-    })?;
-    Ok(json!({"sequence": sequence.0, "markers": count, "totalSeconds": total_seconds}))
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScriptConflict {
+    kind: &'static str,
+    id: u64,
+    line: u64,
+    reason: &'static str,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KindReport {
+    active: bool,
+    present: usize,
+    missing: usize,
+    up_to_date: usize,
+    stale: usize,
+    edited: usize,
+    untracked: usize,
+    removed: usize,
+    locked_tracks: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct KindCounts {
+    updated: usize,
+    added: usize,
+    removed: usize,
+    skipped: usize,
+    new_ids: Vec<u64>,
+}
+
+impl KindCounts {
+    fn report(&self) -> Value {
+        let mut out = json!({"updated": self.updated, "added": self.added, "removed": self.removed});
+        if self.skipped > 0 {
+            out["skipped"] = json!(self.skipped);
+        }
+        if !self.new_ids.is_empty() {
+            out["ids"] = json!(self.new_ids);
+        }
+        out
+    }
+
+    fn merge(&mut self, other: &KindCounts) {
+        self.updated += other.updated;
+        self.added += other.added;
+        self.removed += other.removed;
+        self.skipped += other.skipped;
+        self.new_ids.extend_from_slice(&other.new_ids);
+    }
 }
 
 fn paced_rows(doc: &ScriptDocument, override_seconds: Option<f64>) -> Vec<(ScriptLineId, String, Option<String>, f64)> {
@@ -876,6 +946,47 @@ fn caption_track_param(project: &Project, sequence: ItemId, p: &Value, cmd: &str
         }
         Some(_) => Err(bad(cmd, "`track` must be a caption track id or name")),
     }
+}
+
+fn marker_plans(doc: &ScriptDocument, override_seconds: Option<f64>) -> Vec<MarkerPlan> {
+    let mut cursor = Tick::ZERO;
+    let mut plans = Vec::new();
+    for (line, text, role, seconds) in paced_rows(doc, override_seconds) {
+        let snippet = marker_snippet(&text);
+        let name = match role.as_deref() {
+            Some(role) if !role.is_empty() => format!("{role}: {snippet}"),
+            _ => snippet,
+        };
+        let duration = Tick::from_seconds_f64(seconds);
+        plans.push(MarkerPlan { line, name, comment: text, start: cursor, duration });
+        cursor = Tick(cursor.0.saturating_add(duration.0));
+    }
+    plans
+}
+
+fn timed_plans(doc: &ScriptDocument, rate: FrameRate, override_seconds: Option<f64>) -> Vec<TimedPlan> {
+    let frame = rate.frame_duration();
+    let mut at = Tick::ZERO;
+    let mut plans = Vec::new();
+    for (line, text, _, seconds) in paced_rows(doc, override_seconds) {
+        let start = rate.snap(at);
+        let duration = rate.snap_nearest(Tick::from_seconds_f64(seconds)).max(frame);
+        plans.push(TimedPlan { line, text, start, duration, seconds });
+        at = start + duration;
+    }
+    plans
+}
+
+fn clip_timed_plans(doc: &ScriptDocument, rate: FrameRate, smart_quotes: bool, override_seconds: Option<f64>) -> Vec<TimedPlan> {
+    timed_plans(doc, rate, override_seconds)
+        .into_iter()
+        .map(|mut plan| {
+            if smart_quotes {
+                plan.text = crate::settings::smart_quotes(&plan.text);
+            }
+            plan
+        })
+        .collect()
 }
 
 fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
@@ -938,6 +1049,7 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
             let duration = rate.snap_nearest(Tick::from_seconds_f64(*seconds)).max(frame);
             let id = ClipId(next);
             next += 1;
+            let fingerprint = script_text_fingerprint(&[text.as_str()]);
             track.captions.push(Caption {
                 id,
                 start,
@@ -946,7 +1058,7 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
                 speaker: None,
                 cue_id: None,
                 settings: String::new(),
-                script: Some(ScriptClipLink { script: item, line: *line_id }),
+                script: Some(link_with_stamp(item, *line_id, output_stamp(fingerprint, start, duration))),
             });
             ids.push(id);
             at = start + duration;
@@ -969,6 +1081,42 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
 
 const MAX_SCRIPT_GENERATED_CLIPS: usize = 1000;
 
+fn generated_clip_text(clip: &filmcraft_project::TrackItem) -> Option<&str> {
+    clip.effects.iter().find(|effect| effect.effect == filmcraft_project::graphic::TEXT_LAYER).and_then(|effect| effect.params.get("text")).and_then(|param| {
+        match &param.value {
+            ParamValue::Text(text) => Some(text.as_str()),
+            _ => None,
+        }
+    })
+}
+
+fn clip_current_text(clip: &filmcraft_project::TrackItem) -> &str {
+    generated_clip_text(clip).unwrap_or(clip.name.as_str())
+}
+
+/// Run `graphics.newText` in `sequence`, restoring the session's active sequence afterwards so a
+/// named or multi-sequence script sync does not change the user's open sequence.
+fn create_script_text_clip(s: &mut Session, sequence: ItemId, cmd: &str, text: &str, start: Tick, seconds: f64, size: (f64, f64)) -> Result<ClipId> {
+    let (width, height) = size;
+    let previous = s.state.active_sequence;
+    s.state.active_sequence = Some(sequence);
+    let made = s.execute(
+        "graphics.newText",
+        json!({
+            "text": text,
+            "position": [width * 0.1, height * 0.35],
+            "box": [width * 0.8, height * 0.3],
+            "size": 64.0,
+            "seconds": seconds,
+            "time": start.0,
+            "newClip": true,
+        }),
+    );
+    s.state.active_sequence = previous;
+    let made = made?;
+    made["clip"].as_u64().map(ClipId).ok_or_else(|| bad(cmd, "graphics.newText did not return a clip id"))
+}
+
 fn create_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "script.createClips";
     let item_id = item(p, cmd)?;
@@ -980,7 +1128,7 @@ fn create_clips(s: &mut Session, p: &Value) -> Result<Value> {
     if rows.len() > MAX_SCRIPT_GENERATED_CLIPS {
         return Err(bad(cmd, format!("a script can create at most {MAX_SCRIPT_GENERATED_CLIPS} text clips at once")));
     }
-    let sequence = s.state.active_sequence.ok_or(crate::EngineError::NoSequence)?;
+    let sequence = sequence_param(s, p, cmd)?;
     let seq = s.project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
     let rate = seq.settings.frame_rate;
     let frame = rate.frame_duration();
@@ -997,27 +1145,16 @@ fn create_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = s.edit_group("Create Text Clips From Script", |s| {
         let mut clips = Vec::with_capacity(plans.len());
         for (_, text, start, seconds) in &plans {
-            let made = s.execute(
-                "graphics.newText",
-                json!({
-                    "text": text,
-                    "position": [w * 0.1, h * 0.35],
-                    "box": [w * 0.8, h * 0.3],
-                    "size": 64.0,
-                    "seconds": *seconds,
-                    "time": start.0,
-                    "newClip": true,
-                }),
-            )?;
-            let clip = made["clip"].as_u64().map(ClipId).ok_or_else(|| bad(cmd, "graphics.newText did not return a clip id"))?;
-            clips.push(clip);
+            clips.push(create_script_text_clip(s, sequence, cmd, text, *start, *seconds, (w, h))?);
         }
         let links: Vec<(ScriptLineId, ClipId)> = plans.iter().map(|(line, ..)| *line).zip(clips.iter().copied()).collect();
         s.edit("Link Text Clips to Script", |project, _| {
             let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
             for (line, clip) in links {
                 if let Some((_, item)) = seq.find_item_mut(clip) {
-                    item.graphic.get_or_insert_with(Default::default).script = Some(ScriptClipLink { script: item_id, line });
+                    let actual_text = clip_current_text(item).to_owned();
+                    let stamp = output_stamp(clip_fingerprint(&item.name, &actual_text), item.start, item.duration);
+                    item.graphic.get_or_insert_with(Default::default).script = Some(link_with_stamp(item_id, line, stamp));
                 }
             }
             Ok(())
@@ -1035,18 +1172,379 @@ fn create_clips(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[derive(Default)]
-struct SyncCounts {
-    updated: usize,
-    added: usize,
-    removed: usize,
+struct MarkerDecision {
+    active: bool,
+    adds: Vec<MarkerPlan>,
+    updates: Vec<(MarkerId, MarkerPlan, bool)>,
+    removes: Vec<MarkerId>,
+    skipped: usize,
+    conflicts: Vec<ScriptConflict>,
+    report: KindReport,
+    counts: KindCounts,
 }
 
-fn sync_count_json(counts: &SyncCounts, new_ids: &[u64]) -> Value {
-    let mut out = json!({"updated": counts.updated, "added": counts.added, "removed": counts.removed});
-    if !new_ids.is_empty() {
-        out["ids"] = json!(new_ids);
+fn analyze_markers(item_id: ItemId, seq: &Sequence, plans: &[MarkerPlan], policy: ConflictPolicy, create: bool) -> MarkerDecision {
+    let mut d = MarkerDecision { active: create, ..Default::default() };
+    let by_line: BTreeMap<ScriptLineId, &MarkerPlan> = plans.iter().map(|plan| (plan.line, plan)).collect();
+    let mut seen = BTreeSet::new();
+    for marker in &seq.markers {
+        let Some(link) = marker.script.filter(|link| link.script == item_id) else { continue };
+        d.active = true;
+        d.report.present += 1;
+        let Some(plan) = by_line.get(&link.line).copied() else {
+            d.report.removed += 1;
+            d.removes.push(marker.id);
+            continue;
+        };
+        if !seen.insert(link.line) {
+            d.report.removed += 1;
+            d.removes.push(marker.id);
+            continue;
+        }
+        let expected = output_stamp(plan.fingerprint(), plan.start, plan.duration);
+        let matches_expected = marker.name == plan.name && marker.comment == plan.comment && marker.start == plan.start && marker.duration == plan.duration;
+        if matches_expected {
+            if link.generated.is_none() {
+                d.report.untracked += 1;
+                d.updates.push((marker.id, plan.clone(), false));
+            } else {
+                d.report.up_to_date += 1;
+                if link.generated != Some(expected) {
+                    d.updates.push((marker.id, plan.clone(), false));
+                }
+            }
+            continue;
+        }
+        let current_fp = script_text_fingerprint(&[&marker.name, &marker.comment]);
+        let conflict = match link.generated {
+            None => Some("untracked"),
+            Some(stamp) if stamp.fingerprint == current_fp && stamp.start == marker.start && stamp.duration == marker.duration => None,
+            Some(_) => Some("edited"),
+        };
+        if let Some(reason) = conflict {
+            if reason == "edited" {
+                d.report.edited += 1;
+            } else {
+                d.report.untracked += 1;
+            }
+            d.conflicts.push(ScriptConflict { kind: "marker", id: marker.id.0, line: link.line.0, reason });
+            match policy {
+                ConflictPolicy::Skip => d.skipped += 1,
+                ConflictPolicy::Overwrite | ConflictPolicy::Error => d.updates.push((marker.id, plan.clone(), true)),
+            }
+        } else {
+            d.report.stale += 1;
+            d.updates.push((marker.id, plan.clone(), true));
+        }
     }
-    out
+    if d.active {
+        for plan in plans {
+            if !seen.contains(&plan.line) {
+                d.report.missing += 1;
+                d.adds.push(plan.clone());
+            }
+        }
+    }
+    d.counts.updated = d.updates.iter().filter(|(_, _, changed)| *changed).count();
+    d.counts.added = d.adds.len();
+    d.counts.removed = d.removes.len();
+    d.counts.skipped = d.skipped;
+    d
+}
+
+fn apply_markers(project: &mut Project, sequence: ItemId, item_id: ItemId, decision: &MarkerDecision) -> Result<()> {
+    if decision.adds.is_empty() && decision.updates.is_empty() && decision.removes.is_empty() {
+        return Ok(());
+    }
+    let mut next = project.next_id;
+    let removed: BTreeSet<MarkerId> = decision.removes.iter().copied().collect();
+    let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
+    if !removed.is_empty() {
+        seq.markers.retain(|marker| !removed.contains(&marker.id));
+    }
+    for (id, plan, _) in &decision.updates {
+        if let Some(marker) = seq.markers.iter_mut().find(|marker| marker.id == *id) {
+            marker.name = plan.name.clone();
+            marker.comment = plan.comment.clone();
+            marker.start = plan.start;
+            marker.duration = plan.duration;
+            let stamp = output_stamp(plan.fingerprint(), plan.start, plan.duration);
+            marker.script = Some(link_with_stamp(item_id, plan.line, stamp));
+        }
+    }
+    for plan in &decision.adds {
+        let id = MarkerId(next);
+        next = next.saturating_add(1);
+        let stamp = output_stamp(plan.fingerprint(), plan.start, plan.duration);
+        seq.markers.push(Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
+            id,
+            start: plan.start,
+            duration: plan.duration,
+            name: plan.name.clone(),
+            comment: plan.comment.clone(),
+            kind: MarkerKind::Comment,
+            color: Label::Green,
+            script: Some(link_with_stamp(item_id, plan.line, stamp)),
+        });
+    }
+    seq.markers.sort_by_key(|marker| marker.start);
+    project.next_id = next;
+    Ok(())
+}
+
+#[derive(Default)]
+struct CaptionDecision {
+    active: bool,
+    first_track: Option<TrackId>,
+    adds: Vec<TimedPlan>,
+    updates: Vec<(TrackId, ClipId, TimedPlan, bool)>,
+    removes: Vec<(TrackId, ClipId)>,
+    skipped: usize,
+    conflicts: Vec<ScriptConflict>,
+    report: KindReport,
+    counts: KindCounts,
+}
+
+fn analyze_captions(item_id: ItemId, seq: &Sequence, plans: &[TimedPlan], policy: ConflictPolicy) -> CaptionDecision {
+    let mut d = CaptionDecision::default();
+    let by_line: BTreeMap<ScriptLineId, &TimedPlan> = plans.iter().map(|plan| (plan.line, plan)).collect();
+    let mut found = BTreeSet::new();
+    for track in &seq.caption_tracks {
+        let has_generated = track.captions.iter().any(|caption| caption.script.is_some_and(|link| link.script == item_id));
+        if !has_generated {
+            continue;
+        }
+        d.active = true;
+        if d.first_track.is_none() {
+            d.first_track = Some(track.id);
+        }
+        if track.locked {
+            d.report.locked_tracks.push(track.name.clone());
+        }
+        let mut seen = BTreeSet::new();
+        for caption in &track.captions {
+            let Some(link) = caption.script.filter(|link| link.script == item_id) else { continue };
+            d.report.present += 1;
+            let Some(plan) = by_line.get(&link.line).copied() else {
+                d.report.removed += 1;
+                d.removes.push((track.id, caption.id));
+                continue;
+            };
+            found.insert(link.line);
+            if !seen.insert(link.line) {
+                d.report.removed += 1;
+                d.removes.push((track.id, caption.id));
+                continue;
+            }
+            let expected = output_stamp(plan.fingerprint(), plan.start, plan.duration);
+            let matches_expected = caption.text == plan.text && caption.start == plan.start && caption.duration == plan.duration;
+            if matches_expected {
+                if link.generated.is_none() {
+                    d.report.untracked += 1;
+                    d.updates.push((track.id, caption.id, plan.clone(), false));
+                } else {
+                    d.report.up_to_date += 1;
+                    if link.generated != Some(expected) {
+                        d.updates.push((track.id, caption.id, plan.clone(), false));
+                    }
+                }
+                continue;
+            }
+            let current_fp = script_text_fingerprint(&[caption.text.as_str()]);
+            let conflict = match link.generated {
+                None => Some("untracked"),
+                Some(stamp) if stamp.fingerprint == current_fp && stamp.start == caption.start && stamp.duration == caption.duration => None,
+                Some(_) => Some("edited"),
+            };
+            if let Some(reason) = conflict {
+                if reason == "edited" {
+                    d.report.edited += 1;
+                } else {
+                    d.report.untracked += 1;
+                }
+                d.conflicts.push(ScriptConflict { kind: "caption", id: caption.id.0, line: link.line.0, reason });
+                match policy {
+                    ConflictPolicy::Skip => d.skipped += 1,
+                    ConflictPolicy::Overwrite | ConflictPolicy::Error => d.updates.push((track.id, caption.id, plan.clone(), true)),
+                }
+            } else {
+                d.report.stale += 1;
+                d.updates.push((track.id, caption.id, plan.clone(), true));
+            }
+        }
+    }
+    if d.active {
+        for plan in plans {
+            if !found.contains(&plan.line) {
+                d.report.missing += 1;
+                d.adds.push(plan.clone());
+            }
+        }
+    }
+    d.counts.updated = d.updates.iter().filter(|(_, _, _, changed)| *changed).count();
+    d.counts.added = d.adds.len();
+    d.counts.removed = d.removes.len();
+    d.counts.skipped = d.skipped;
+    d
+}
+
+fn apply_captions(project: &mut Project, sequence: ItemId, item_id: ItemId, decision: &CaptionDecision, cmd: &str) -> Result<()> {
+    if decision.adds.is_empty() && decision.updates.is_empty() && decision.removes.is_empty() {
+        return Ok(());
+    }
+    let mut next = project.next_id;
+    let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
+    let mut touched = BTreeSet::new();
+    for (track_id, caption_id, plan, _) in &decision.updates {
+        if let Some(track) = seq.caption_tracks.iter_mut().find(|track| track.id == *track_id)
+            && let Some(caption) = track.captions.iter_mut().find(|caption| caption.id == *caption_id)
+        {
+            caption.text = plan.text.clone();
+            caption.start = plan.start;
+            caption.duration = plan.duration;
+            let stamp = output_stamp(plan.fingerprint(), plan.start, plan.duration);
+            caption.script = Some(link_with_stamp(item_id, plan.line, stamp));
+            touched.insert(*track_id);
+        }
+    }
+    for (track_id, caption_id) in &decision.removes {
+        if let Some(track) = seq.caption_tracks.iter_mut().find(|track| track.id == *track_id) {
+            let before = track.captions.len();
+            track.captions.retain(|caption| caption.id != *caption_id);
+            if track.captions.len() != before {
+                touched.insert(*track_id);
+            }
+        }
+    }
+    if let Some(track_id) = decision.first_track
+        && !decision.adds.is_empty()
+        && let Some(track) = seq.caption_tracks.iter_mut().find(|track| track.id == track_id)
+    {
+        for plan in &decision.adds {
+            let id = ClipId(next);
+            next = next.saturating_add(1);
+            let stamp = output_stamp(plan.fingerprint(), plan.start, plan.duration);
+            track.captions.push(Caption {
+                id,
+                start: plan.start,
+                duration: plan.duration,
+                text: plan.text.clone(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+                script: Some(link_with_stamp(item_id, plan.line, stamp)),
+            });
+        }
+        touched.insert(track_id);
+    }
+    for track_id in touched {
+        if let Some(track) = seq.caption_tracks.iter_mut().find(|track| track.id == track_id) {
+            track.sort();
+            track.check().map_err(|error| bad(cmd, error))?;
+        }
+    }
+    project.next_id = next;
+    Ok(())
+}
+
+#[derive(Default)]
+struct ClipDecision {
+    active: bool,
+    first_track: Option<TrackId>,
+    adds: Vec<TimedPlan>,
+    updates: Vec<(TrackId, ClipId, TimedPlan, bool)>,
+    removes: Vec<(TrackId, ClipId)>,
+    skipped: usize,
+    conflicts: Vec<ScriptConflict>,
+    report: KindReport,
+    counts: KindCounts,
+}
+
+fn analyze_clips(item_id: ItemId, seq: &Sequence, plans: &[TimedPlan], policy: ConflictPolicy) -> ClipDecision {
+    let mut d = ClipDecision::default();
+    let by_line: BTreeMap<ScriptLineId, &TimedPlan> = plans.iter().map(|plan| (plan.line, plan)).collect();
+    let mut found = BTreeSet::new();
+    for track in &seq.video_tracks {
+        let has_generated = track.items.iter().any(|clip| clip.graphic.as_ref().and_then(|meta| meta.script).is_some_and(|link| link.script == item_id));
+        if !has_generated {
+            continue;
+        }
+        d.active = true;
+        if d.first_track.is_none() {
+            d.first_track = Some(track.id);
+        }
+        if track.locked {
+            d.report.locked_tracks.push(track.name.clone());
+        }
+        let mut seen = BTreeSet::new();
+        for clip in &track.items {
+            let Some(link) = clip.graphic.as_ref().and_then(|meta| meta.script).filter(|link| link.script == item_id) else { continue };
+            d.report.present += 1;
+            let Some(plan) = by_line.get(&link.line).copied() else {
+                d.report.removed += 1;
+                d.removes.push((track.id, clip.id));
+                continue;
+            };
+            found.insert(link.line);
+            if !seen.insert(link.line) {
+                d.report.removed += 1;
+                d.removes.push((track.id, clip.id));
+                continue;
+            }
+            let actual_text = clip_current_text(clip);
+            let expected = output_stamp(clip_fingerprint(&plan.text, &plan.text), plan.start, plan.duration);
+            let matches_expected = clip.name == plan.text && actual_text == plan.text && clip.start == plan.start && clip.duration == plan.duration;
+            if matches_expected {
+                if link.generated.is_none() {
+                    d.report.untracked += 1;
+                    d.updates.push((track.id, clip.id, plan.clone(), false));
+                } else {
+                    d.report.up_to_date += 1;
+                    if link.generated != Some(expected) {
+                        d.updates.push((track.id, clip.id, plan.clone(), false));
+                    }
+                }
+                continue;
+            }
+            let current_fp = clip_fingerprint(&clip.name, actual_text);
+            let conflict = match link.generated {
+                None => Some("untracked"),
+                Some(stamp) if stamp.fingerprint == current_fp && stamp.start == clip.start && stamp.duration == clip.duration => None,
+                Some(_) => Some("edited"),
+            };
+            if let Some(reason) = conflict {
+                if reason == "edited" {
+                    d.report.edited += 1;
+                } else {
+                    d.report.untracked += 1;
+                }
+                d.conflicts.push(ScriptConflict { kind: "clip", id: clip.id.0, line: link.line.0, reason });
+                match policy {
+                    ConflictPolicy::Skip => d.skipped += 1,
+                    ConflictPolicy::Overwrite | ConflictPolicy::Error => d.updates.push((track.id, clip.id, plan.clone(), true)),
+                }
+            } else {
+                d.report.stale += 1;
+                d.updates.push((track.id, clip.id, plan.clone(), true));
+            }
+        }
+    }
+    if d.active {
+        for plan in plans {
+            if !found.contains(&plan.line) {
+                d.report.missing += 1;
+                d.adds.push(plan.clone());
+            }
+        }
+    }
+    d.counts.updated = d.updates.iter().filter(|(_, _, _, changed)| *changed).count();
+    d.counts.added = d.adds.len();
+    d.counts.removed = d.removes.len();
+    d.counts.skipped = d.skipped;
+    d
 }
 
 /// Replace the text of a generated graphic clip while keeping its char styles and other design.
@@ -1074,6 +1572,261 @@ fn set_generated_clip_text(clip: &mut filmcraft_project::TrackItem, text: &str) 
     }
 }
 
+fn apply_clip_edits(project: &mut Project, sequence: ItemId, item_id: ItemId, decision: &ClipDecision, cmd: &str) -> Result<()> {
+    if decision.updates.is_empty() && decision.removes.is_empty() {
+        return Ok(());
+    }
+    let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
+    let mut touched = BTreeSet::new();
+    for (track_id, clip_id, plan, _) in &decision.updates {
+        if let Some(track) = seq.video_tracks.iter_mut().find(|track| track.id == *track_id)
+            && let Some(clip) = track.items.iter_mut().find(|clip| clip.id == *clip_id)
+        {
+            clip.start = plan.start;
+            clip.duration = plan.duration;
+            set_generated_clip_text(clip, &plan.text);
+            let stamp = output_stamp(clip_fingerprint(&plan.text, &plan.text), plan.start, plan.duration);
+            clip.graphic.get_or_insert_with(Default::default).script = Some(link_with_stamp(item_id, plan.line, stamp));
+            touched.insert(*track_id);
+        }
+    }
+    for (track_id, clip_id) in &decision.removes {
+        if let Some(track) = seq.video_tracks.iter_mut().find(|track| track.id == *track_id) {
+            let before = track.items.len();
+            track.items.retain(|clip| clip.id != *clip_id);
+            if track.items.len() != before {
+                touched.insert(*track_id);
+            }
+        }
+    }
+    for track_id in touched {
+        if let Some(track) = seq.video_tracks.iter_mut().find(|track| track.id == track_id) {
+            track.sort();
+            track.check().map_err(|error| bad(cmd, error))?;
+        }
+    }
+    Ok(())
+}
+
+struct SequenceAnalysis {
+    sequence: ItemId,
+    name: String,
+    markers: MarkerDecision,
+    captions: CaptionDecision,
+    clips: ClipDecision,
+    conflicts: Vec<ScriptConflict>,
+    lines_without_output: Vec<u64>,
+    status: &'static str,
+    locked: bool,
+}
+
+fn analyze_sequence(
+    project: &Project,
+    item_id: ItemId,
+    doc: &ScriptDocument,
+    sequence: ItemId,
+    policy: ConflictPolicy,
+    smart_quotes: bool,
+) -> Result<SequenceAnalysis> {
+    let item = project.item(sequence).ok_or(crate::EngineError::NoSequence)?;
+    let seq = item.as_sequence().ok_or(crate::EngineError::NoSequence)?;
+    let rate = seq.settings.frame_rate;
+    let expected: Vec<ScriptLineId> = paced_rows(doc, None).into_iter().map(|(line, ..)| line).collect();
+    let marker_plans = marker_plans(doc, None);
+    let caption_plans = timed_plans(doc, rate, None);
+    let clip_plans = clip_timed_plans(doc, rate, smart_quotes, None);
+    let markers = analyze_markers(item_id, seq, &marker_plans, policy, false);
+    let captions = analyze_captions(item_id, seq, &caption_plans, policy);
+    let clips = analyze_clips(item_id, seq, &clip_plans, policy);
+    let mut present = BTreeSet::new();
+    for marker in &seq.markers {
+        if let Some(link) = marker.script.filter(|link| link.script == item_id) {
+            present.insert(link.line);
+        }
+    }
+    for caption in seq.caption_tracks.iter().flat_map(|track| &track.captions) {
+        if let Some(link) = caption.script.filter(|link| link.script == item_id) {
+            present.insert(link.line);
+        }
+    }
+    for clip in seq.video_tracks.iter().flat_map(|track| &track.items) {
+        if let Some(link) = clip.graphic.as_ref().and_then(|meta| meta.script).filter(|link| link.script == item_id) {
+            present.insert(link.line);
+        }
+    }
+    let lines_without_output: Vec<u64> = expected.iter().filter(|line| !present.contains(line)).map(|line| line.0).collect();
+    let mut conflicts = markers.conflicts.clone();
+    conflicts.extend(captions.conflicts.iter().cloned());
+    conflicts.extend(clips.conflicts.iter().cloned());
+    let any_active = markers.active || captions.active || clips.active;
+    let pending = [&markers.report, &captions.report, &clips.report]
+        .iter()
+        .any(|report| report.missing > 0 || report.stale > 0 || report.removed > 0 || report.untracked > 0);
+    let status = if !any_active {
+        "missing"
+    } else if !conflicts.is_empty() {
+        "conflict"
+    } else if pending {
+        "stale"
+    } else {
+        "upToDate"
+    };
+    let locked = !markers.report.locked_tracks.is_empty() || !captions.report.locked_tracks.is_empty() || !clips.report.locked_tracks.is_empty();
+    Ok(SequenceAnalysis { sequence, name: item.name.clone(), markers, captions, clips, conflicts, lines_without_output, status, locked })
+}
+
+fn locked_sync_error(project: &Project, analysis: &SequenceAnalysis) -> Option<String> {
+    let seq = project.sequence(analysis.sequence)?;
+    for track in &seq.caption_tracks {
+        if !track.locked {
+            continue;
+        }
+        let affected = analysis.captions.updates.iter().any(|(track_id, ..)| *track_id == track.id)
+            || analysis.captions.removes.iter().any(|(track_id, _)| *track_id == track.id)
+            || (analysis.captions.first_track == Some(track.id) && !analysis.captions.adds.is_empty());
+        if affected {
+            return Some(format!("caption track {} is locked; unlock it before syncing", track.name));
+        }
+    }
+    for track in &seq.video_tracks {
+        if !track.locked {
+            continue;
+        }
+        let affected = analysis.clips.updates.iter().any(|(track_id, ..)| *track_id == track.id)
+            || analysis.clips.removes.iter().any(|(track_id, _)| *track_id == track.id)
+            || (analysis.clips.first_track == Some(track.id) && !analysis.clips.adds.is_empty());
+        if affected {
+            return Some(format!("video track {} is locked; unlock it before syncing", track.name));
+        }
+    }
+    None
+}
+
+fn create_missing_clips(s: &mut Session, item_id: ItemId, analysis: &SequenceAnalysis, cmd: &str) -> Result<Vec<ClipId>> {
+    if analysis.clips.adds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seq = s.project.sequence(analysis.sequence).ok_or(crate::EngineError::NoSequence)?;
+    let (w, h) = (f64::from(seq.settings.width), f64::from(seq.settings.height));
+    let plans = analysis.clips.adds.clone();
+    let mut created = Vec::with_capacity(plans.len());
+    for plan in &plans {
+        created.push(create_script_text_clip(s, analysis.sequence, cmd, &plan.text, plan.start, plan.seconds, (w, h))?);
+    }
+    let links: Vec<(ScriptLineId, ClipId)> = plans.iter().map(|plan| plan.line).zip(created.iter().copied()).collect();
+    s.edit("Link New Text Clips to Script", |project, _| {
+        let seq = project.sequence_mut(analysis.sequence).ok_or(crate::EngineError::NoSequence)?;
+        for (line, clip) in links {
+            if let Some((_, item)) = seq.find_item_mut(clip) {
+                let actual_text = clip_current_text(item).to_owned();
+                let stamp = output_stamp(clip_fingerprint(&item.name, &actual_text), item.start, item.duration);
+                item.graphic.get_or_insert_with(Default::default).script = Some(link_with_stamp(item_id, line, stamp));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(created)
+}
+
+fn apply_sequence_sync(s: &mut Session, item_id: ItemId, analysis: &SequenceAnalysis, cmd: &str) -> Result<(KindCounts, KindCounts, KindCounts)> {
+    let markers = analysis.markers.counts.clone();
+    let captions = analysis.captions.counts.clone();
+    let mut clips = analysis.clips.counts.clone();
+    if !analysis.markers.adds.is_empty() || !analysis.markers.updates.is_empty() || !analysis.markers.removes.is_empty() {
+        s.edit("Sync Script Markers", |project, _| apply_markers(project, analysis.sequence, item_id, &analysis.markers))?;
+    }
+    if !analysis.captions.adds.is_empty() || !analysis.captions.updates.is_empty() || !analysis.captions.removes.is_empty() {
+        s.edit("Sync Script Captions", |project, _| apply_captions(project, analysis.sequence, item_id, &analysis.captions, cmd))?;
+    }
+    if !analysis.clips.updates.is_empty() || !analysis.clips.removes.is_empty() {
+        s.edit("Sync Script Text Clips", |project, _| apply_clip_edits(project, analysis.sequence, item_id, &analysis.clips, cmd))?;
+    }
+    if !analysis.clips.adds.is_empty() {
+        let new_ids = create_missing_clips(s, item_id, analysis, cmd)?;
+        clips.added = new_ids.len();
+        clips.new_ids = new_ids.iter().map(|id| id.0).collect();
+    }
+    Ok((markers, captions, clips))
+}
+
+fn conflict_policy_error(cmd: &str, conflicts: &[ScriptConflict]) -> crate::EngineError {
+    bad(
+        cmd,
+        format!(
+            "{} generated output(s) have manual edits or no change stamp; pass `onConflict`: `overwrite` to replace them or `skip` to keep them",
+            conflicts.len()
+        ),
+    )
+}
+
+fn targets_all(p: &Value, cmd: &str) -> Result<bool> {
+    match p.get("targets").filter(|value| !value.is_null()) {
+        None => Ok(false),
+        Some(value) => match value.as_str() {
+            Some("active") => Ok(false),
+            Some("all") => Ok(true),
+            _ => Err(bad(cmd, "`targets` must be `active` or `all`")),
+        },
+    }
+}
+
+fn sequence_has_script_output(seq: &Sequence, item_id: ItemId) -> bool {
+    seq.markers.iter().any(|marker| marker.script.is_some_and(|link| link.script == item_id))
+        || seq.caption_tracks.iter().any(|track| track.captions.iter().any(|caption| caption.script.is_some_and(|link| link.script == item_id)))
+        || seq
+            .video_tracks
+            .iter()
+            .any(|track| track.items.iter().any(|clip| clip.graphic.as_ref().and_then(|meta| meta.script).is_some_and(|link| link.script == item_id)))
+}
+
+fn target_sequences(s: &Session, p: &Value, item_id: ItemId, cmd: &str, all: bool) -> Result<Vec<ItemId>> {
+    if all {
+        if p.get("sequence").is_some_and(|value| !value.is_null()) {
+            return Err(bad(cmd, "`sequence` cannot be combined with `targets: `all``"));
+        }
+        Ok(s.project.sequences().filter(|item| item.as_sequence().is_some_and(|seq| sequence_has_script_output(seq, item_id))).map(|item| item.id).collect())
+    } else {
+        Ok(vec![sequence_param(s, p, cmd)?])
+    }
+}
+
+fn create_markers(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.createMarkers";
+    let item_id = item(p, cmd)?;
+    let doc = script(&s.project, item_id, cmd)?.clone();
+    let override_seconds = optional_seconds_per_line(p, cmd)?;
+    let rows = paced_rows(&doc, override_seconds);
+    if rows.is_empty() {
+        return Err(bad(cmd, "the script has no non-empty lines to mark"));
+    }
+    let sequence = sequence_param(s, p, cmd)?;
+    let policy = ConflictPolicy::parse(p, cmd)?;
+    let plans = marker_plans(&doc, override_seconds);
+    let seq = s.project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
+    let decision = analyze_markers(item_id, seq, &plans, policy, true);
+    if policy == ConflictPolicy::Error && !decision.conflicts.is_empty() {
+        return Err(conflict_policy_error(cmd, &decision.conflicts));
+    }
+    let count = plans.len();
+    let total_seconds: f64 = rows.iter().map(|(_, _, _, seconds)| *seconds).sum();
+    let updated = decision.counts.updated;
+    let added = decision.counts.added;
+    let removed = decision.counts.removed;
+    let skipped = decision.counts.skipped;
+    let conflicts = decision.conflicts.clone();
+    s.edit("Create Markers From Script", |project, _| apply_markers(project, sequence, item_id, &decision))?;
+    Ok(json!({
+        "sequence": sequence.0,
+        "markers": count,
+        "totalSeconds": total_seconds,
+        "updated": updated,
+        "added": added,
+        "removed": removed,
+        "skipped": skipped,
+        "conflicts": conflicts,
+    }))
+}
+
 fn sync_generated(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "script.syncGenerated";
     let item_id = item(p, cmd)?;
@@ -1085,237 +1838,136 @@ fn sync_generated(s: &mut Session, p: &Value) -> Result<Value> {
     if rows.len() > MAX_SCRIPT_GENERATED_CLIPS {
         return Err(bad(cmd, format!("a script can generate at most {MAX_SCRIPT_GENERATED_CLIPS} outputs at once")));
     }
-    let sequence = s.state.active_sequence.ok_or(crate::EngineError::NoSequence)?;
-    let seq = s.project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
-    let rate = seq.settings.frame_rate;
-    let frame = rate.frame_duration();
-    let (w, h) = (f64::from(seq.settings.width), f64::from(seq.settings.height));
-    let mut plans = Vec::with_capacity(rows.len());
-    let mut at = Tick::ZERO;
-    for (line_id, text, _, seconds) in &rows {
-        let start = rate.snap(at);
-        let duration = rate.snap_nearest(Tick::from_seconds_f64(*seconds)).max(frame);
-        plans.push((*line_id, text.clone(), start, duration, *seconds));
-        at = start + duration;
+    let policy = ConflictPolicy::parse(p, cmd)?;
+    let dry_run = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+    let all = targets_all(p, cmd)?;
+    let targets = target_sequences(s, p, item_id, cmd, all)?;
+    if all && targets.is_empty() {
+        return Err(bad(cmd, "no sequence has markers, captions or text clips generated from this script"));
     }
-    let total_seconds: f64 = rows.iter().map(|(_, _, _, seconds)| *seconds).sum();
-    let timing: std::collections::BTreeMap<ScriptLineId, (String, Tick, Tick)> =
-        plans.iter().map(|(line, text, start, duration, _)| (*line, (text.clone(), *start, *duration))).collect();
-    let has_captions = seq.caption_tracks.iter().any(|track| track.captions.iter().any(|caption| caption.script.is_some_and(|s| s.script == item_id)));
-    let has_clips = seq
-        .video_tracks
-        .iter()
-        .any(|track| track.items.iter().any(|clip| clip.graphic.as_ref().and_then(|meta| meta.script).is_some_and(|s| s.script == item_id)));
-    if !has_captions && !has_clips {
-        return Err(bad(cmd, "the active sequence has no captions or text clips generated from this script"));
+    if !all && !s.project.sequence(targets[0]).is_some_and(|seq| sequence_has_script_output(seq, item_id)) {
+        return Err(bad(cmd, "the sequence has no markers, captions or text clips generated from this script"));
     }
-    let existing_lines: std::collections::BTreeSet<ScriptLineId> = seq
-        .video_tracks
-        .iter()
-        .flat_map(|track| &track.items)
-        .filter_map(|clip| {
-            let link = clip.graphic.as_ref()?.script?;
-            (link.script == item_id).then_some(link.line)
-        })
-        .collect();
-    let missing: Vec<(ScriptLineId, String, Tick, f64)> = plans
-        .iter()
-        .filter(|(line, ..)| has_clips && !existing_lines.contains(line))
-        .map(|(line, text, start, _, seconds)| (*line, text.clone(), *start, *seconds))
-        .collect();
-    let existing_caption_lines: std::collections::BTreeSet<ScriptLineId> = seq
-        .caption_tracks
-        .iter()
-        .flat_map(|track| &track.captions)
-        .filter_map(|caption| {
-            let link = caption.script?;
-            (link.script == item_id).then_some(link.line)
-        })
-        .collect();
-    let missing_captions: Vec<(ScriptLineId, String, Tick, Tick)> = plans
-        .iter()
-        .filter(|(line, ..)| has_captions && !existing_caption_lines.contains(line))
-        .map(|(line, text, start, duration, _)| (*line, text.clone(), *start, *duration))
-        .collect();
-    let captions_changed = !missing_captions.is_empty()
-        || seq.caption_tracks.iter().any(|track| {
-            let mut seen = std::collections::BTreeSet::new();
-            for caption in &track.captions {
-                let Some(link) = caption.script.filter(|link| link.script == item_id) else {
-                    continue;
-                };
-                match timing.get(&link.line) {
-                    Some((text, start, duration)) if caption.text == *text && caption.start == *start && caption.duration == *duration => {}
-                    _ => return true,
-                }
-                if !seen.insert(link.line) {
-                    return true;
-                }
+    let smart_quotes = s.prefs.graphics.smart_quotes;
+    let mut analyses = Vec::with_capacity(targets.len());
+    for sequence in &targets {
+        analyses.push(analyze_sequence(&s.project, item_id, &doc, *sequence, policy, smart_quotes)?);
+    }
+    if !dry_run {
+        for analysis in &analyses {
+            if let Some(error) = locked_sync_error(&s.project, analysis) {
+                return Err(bad(cmd, error));
             }
-            false
-        });
-    let clips_changed = !missing.is_empty()
-        || seq.video_tracks.iter().any(|track| {
-            let mut seen = std::collections::BTreeSet::new();
-            for clip in &track.items {
-                let Some(link) = clip.graphic.as_ref().and_then(|meta| meta.script).filter(|link| link.script == item_id) else {
-                    continue;
-                };
-                let Some((text, start, duration)) = timing.get(&link.line) else {
-                    return true;
-                };
-                if clip.start != *start || clip.duration != *duration || clip.name != *text || !seen.insert(link.line) {
-                    return true;
-                }
-            }
-            false
-        });
-    let (captions, clips, new_ids) = s.edit_group("Sync Script Outputs", |s| {
-        let captions = if !has_captions || !captions_changed {
-            SyncCounts::default()
-        } else {
-            s.edit("Sync Script Captions", |project, _| {
-                let mut counts = SyncCounts::default();
-                let mut next = project.next_id;
-                let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
-                let mut added_missing = false;
-                for track in &mut seq.caption_tracks {
-                    if !track.captions.iter().any(|caption| caption.script.is_some_and(|s| s.script == item_id)) {
-                        continue;
-                    }
-                    if track.locked {
-                        return Err(bad(cmd, format!("caption track {} is locked; unlock it before syncing", track.name)));
-                    }
-                    let mut seen = std::collections::BTreeSet::new();
-                    let mut kept = Vec::with_capacity(track.captions.len());
-                    for mut caption in std::mem::take(&mut track.captions) {
-                        let Some(link) = caption.script.filter(|link| link.script == item_id) else {
-                            kept.push(caption);
-                            continue;
-                        };
-                        let Some((text, start, duration)) = timing.get(&link.line) else {
-                            counts.removed += 1;
-                            continue;
-                        };
-                        if !seen.insert(link.line) {
-                            counts.removed += 1;
-                            continue;
-                        }
-                        if caption.text != *text || caption.start != *start || caption.duration != *duration {
-                            counts.updated += 1;
-                        }
-                        caption.text = text.clone();
-                        caption.start = *start;
-                        caption.duration = *duration;
-                        kept.push(caption);
-                    }
-                    if !added_missing {
-                        for (line, text, start, duration) in &missing_captions {
-                            kept.push(Caption {
-                                id: ClipId(next),
-                                start: *start,
-                                duration: *duration,
-                                text: text.clone(),
-                                speaker: None,
-                                cue_id: None,
-                                settings: String::new(),
-                                script: Some(ScriptClipLink { script: item_id, line: *line }),
-                            });
-                            next += 1;
-                            counts.added += 1;
-                        }
-                        added_missing = true;
-                    }
-                    track.captions = kept;
-                    track.sort();
-                    track.check().map_err(|error| bad(cmd, error))?;
-                }
-                project.next_id = next;
-                Ok(counts)
-            })?
-        };
-        let mut clips = if !has_clips || !clips_changed {
-            SyncCounts::default()
-        } else {
-            s.edit("Sync Script Text Clips", |project, _| {
-                let mut counts = SyncCounts::default();
-                let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
-                for track in &mut seq.video_tracks {
-                    if !track.items.iter().any(|clip| clip.graphic.as_ref().and_then(|meta| meta.script).is_some_and(|s| s.script == item_id)) {
-                        continue;
-                    }
-                    if track.locked {
-                        return Err(bad(cmd, format!("video track {} is locked; unlock it before syncing", track.name)));
-                    }
-                    let mut seen = std::collections::BTreeSet::new();
-                    let mut kept = Vec::with_capacity(track.items.len());
-                    for mut clip in std::mem::take(&mut track.items) {
-                        let Some(link) = clip.graphic.as_ref().and_then(|meta| meta.script).filter(|link| link.script == item_id) else {
-                            kept.push(clip);
-                            continue;
-                        };
-                        let Some((text, start, duration)) = timing.get(&link.line) else {
-                            counts.removed += 1;
-                            continue;
-                        };
-                        if !seen.insert(link.line) {
-                            counts.removed += 1;
-                            continue;
-                        }
-                        if clip.start != *start || clip.duration != *duration || clip.name != *text {
-                            counts.updated += 1;
-                        }
-                        clip.start = *start;
-                        clip.duration = *duration;
-                        set_generated_clip_text(&mut clip, text);
-                        kept.push(clip);
-                    }
-                    track.items = kept;
-                    track.sort();
-                    track.check().map_err(|error| bad(cmd, error))?;
-                }
-                Ok(counts)
-            })?
-        };
-        let mut new_ids = Vec::with_capacity(missing.len());
-        if !missing.is_empty() {
-            let mut created = Vec::with_capacity(missing.len());
-            for (line, text, start, seconds) in &missing {
-                let made = s.execute(
-                    "graphics.newText",
-                    json!({
-                        "text": text,
-                        "position": [w * 0.1, h * 0.35],
-                        "box": [w * 0.8, h * 0.3],
-                        "size": 64.0,
-                        "seconds": *seconds,
-                        "time": start.0,
-                        "newClip": true,
-                    }),
-                )?;
-                let clip = made["clip"].as_u64().map(ClipId).ok_or_else(|| bad(cmd, "graphics.newText did not return a clip id"))?;
-                created.push((*line, clip));
-                new_ids.push(clip.0);
-            }
-            s.edit("Link New Text Clips to Script", |project, _| {
-                let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
-                for (line, clip) in &created {
-                    if let Some((_, item)) = seq.find_item_mut(*clip) {
-                        item.graphic.get_or_insert_with(Default::default).script = Some(ScriptClipLink { script: item_id, line: *line });
-                    }
-                }
-                Ok(())
-            })?;
         }
-        clips.added += new_ids.len();
-        Ok((captions, clips, new_ids))
-    })?;
-    Ok(json!({
-        "sequence": sequence.0,
-        "captions": sync_count_json(&captions, &[]),
-        "clips": sync_count_json(&clips, &new_ids),
+        if policy == ConflictPolicy::Error {
+            let conflicts: Vec<ScriptConflict> = analyses.iter().flat_map(|analysis| analysis.conflicts.iter().cloned()).collect();
+            if !conflicts.is_empty() {
+                return Err(conflict_policy_error(cmd, &conflicts));
+            }
+        }
+    }
+    let applied: Vec<(KindCounts, KindCounts, KindCounts)> = if dry_run {
+        analyses.iter().map(|analysis| (analysis.markers.counts.clone(), analysis.captions.counts.clone(), analysis.clips.counts.clone())).collect()
+    } else {
+        s.edit_group("Sync Script Outputs", |s| {
+            let mut out = Vec::with_capacity(analyses.len());
+            for analysis in &analyses {
+                out.push(apply_sequence_sync(s, item_id, analysis, cmd)?);
+            }
+            Ok(out)
+        })?
+    };
+    let (mut markers_total, mut captions_total, mut clips_total) = (KindCounts::default(), KindCounts::default(), KindCounts::default());
+    let mut sequences_json = Vec::with_capacity(analyses.len());
+    for (index, analysis) in analyses.iter().enumerate() {
+        let (markers, captions, clips) = &applied[index];
+        markers_total.merge(markers);
+        captions_total.merge(captions);
+        clips_total.merge(clips);
+        sequences_json.push(json!({
+            "sequence": analysis.sequence.0,
+            "name": analysis.name,
+            "status": analysis.status,
+            "markers": markers.report(),
+            "captions": captions.report(),
+            "clips": clips.report(),
+            "conflicts": analysis.conflicts,
+        }));
+    }
+    let conflicts: Vec<&ScriptConflict> = analyses.iter().flat_map(|analysis| analysis.conflicts.iter()).collect();
+    let total_seconds: f64 = rows.iter().map(|(_, _, _, seconds)| *seconds).sum();
+    let mut root = json!({
+        "item": item_id.0,
+        "dryRun": dry_run,
+        "markers": markers_total.report(),
+        "captions": captions_total.report(),
+        "clips": clips_total.report(),
         "totalSeconds": total_seconds,
-    }))
+        "conflicts": conflicts,
+        "sequences": sequences_json,
+    });
+    if !all {
+        root["sequence"] = json!(analyses[0].sequence.0);
+    } else {
+        root["targets"] = json!("all");
+    }
+    Ok(root)
+}
+
+fn kind_report_json(report: &KindReport) -> Value {
+    json!({
+        "active": report.active,
+        "present": report.present,
+        "missing": report.missing,
+        "upToDate": report.up_to_date,
+        "stale": report.stale,
+        "edited": report.edited,
+        "untracked": report.untracked,
+        "removed": report.removed,
+        "lockedTracks": report.locked_tracks,
+    })
+}
+
+fn generated_status(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.generatedStatus";
+    let item_id = item(p, cmd)?;
+    let doc = script(&s.project, item_id, cmd)?.clone();
+    let all = targets_all(p, cmd)?;
+    let targets = target_sequences(s, p, item_id, cmd, all)?;
+    let smart_quotes = s.prefs.graphics.smart_quotes;
+    let mut sequences = Vec::with_capacity(targets.len());
+    let mut statuses = Vec::with_capacity(targets.len());
+    for sequence in &targets {
+        let analysis = analyze_sequence(&s.project, item_id, &doc, *sequence, ConflictPolicy::Overwrite, smart_quotes)?;
+        statuses.push(analysis.status);
+        sequences.push(json!({
+            "sequence": analysis.sequence.0,
+            "name": analysis.name,
+            "status": analysis.status,
+            "locked": analysis.locked,
+            "markers": kind_report_json(&analysis.markers.report),
+            "captions": kind_report_json(&analysis.captions.report),
+            "clips": kind_report_json(&analysis.clips.report),
+            "conflicts": analysis.conflicts,
+            "linesWithoutOutput": analysis.lines_without_output,
+        }));
+    }
+    let overall = if statuses.is_empty() {
+        "missing"
+    } else if statuses.contains(&"conflict") {
+        "conflict"
+    } else if statuses.iter().any(|status| *status != "upToDate") {
+        if statuses.iter().all(|status| *status == "missing") { "missing" } else { "stale" }
+    } else {
+        "upToDate"
+    };
+    let mut root = json!({"item": item_id.0, "status": overall, "sequences": sequences});
+    if !all && !targets.is_empty() {
+        root["sequence"] = json!(targets[0].0);
+    } else if all {
+        root["targets"] = json!("all");
+    }
+    Ok(root)
 }
 
 fn add_slate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1793,7 +2445,13 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("script.setRole", "Set Script Line Role", r#"{"item":id,"line":id,"endLine":id?,"role":str|null}"#, set_role, true),
         spec("script.setLineDuration", "Set Script Line Target Duration", r#"{"item":id,"line":id,"endLine":id?,"seconds":f|null}"#, set_line_duration, true),
         spec("script.setPacing", "Set Script Pacing", r#"{"item":id,"defaultSeconds":f|null?,"roleSeconds":{role:f|null}|null?}"#, set_pacing, true),
-        spec("script.createMarkers", "Create Markers From Script", r#"{"item":id,"sequence":id?,"secondsPerLine":f|null?}"#, create_markers, true),
+        spec(
+            "script.createMarkers",
+            "Create Markers From Script",
+            r#"{"item":id,"sequence":id?,"secondsPerLine":f|null?,"onConflict":"overwrite"|"skip"|"error"?}"#,
+            create_markers,
+            true,
+        ),
         spec(
             "script.createCaptions",
             "Create Captions From Script",
@@ -1801,8 +2459,15 @@ pub fn commands() -> Vec<CommandSpec> {
             create_captions,
             true,
         ),
-        spec("script.createClips", "Create Text Clips From Script", r#"{"item":id,"secondsPerLine":f|null?}"#, create_clips, true),
-        spec("script.syncGenerated", "Sync Generated Script Captions and Clips", r#"{"item":id}"#, sync_generated, true),
+        spec("script.createClips", "Create Text Clips From Script", r#"{"item":id,"sequence":id?,"secondsPerLine":f|null?}"#, create_clips, true),
+        spec(
+            "script.syncGenerated",
+            "Sync Generated Script Outputs",
+            r#"{"item":id,"sequence":id?,"targets":"active"|"all"?,"dryRun":bool?,"onConflict":"overwrite"|"skip"|"error"?}"#,
+            sync_generated,
+            true,
+        ),
+        spec("script.generatedStatus", "Inspect Generated Script Outputs", r#"{"item":id,"sequence":id?,"targets":"active"|"all"?}"#, generated_status, false),
         spec("script.addSlate", "Add Script Slate", r#"{"item":id,"name":str}"#, add_slate, true),
         spec("script.deleteSlate", "Delete Script Setup", r#"{"item":id,"slate":id}"#, delete_slate, true),
         spec("script.addTake", "Add Script Take", r#"{"item":id,"slate":id?,"source":id,"startLine":id,"endLine":id,"x":number?}"#, add_take, true),
@@ -2834,6 +3499,327 @@ mod tests {
         s.execute("edit.undo", json!({})).unwrap();
         let empty = s.execute("script.importText", json!({"name":"None","text":"A"})).unwrap()["item"].as_u64().unwrap();
         assert!(s.execute("script.syncGenerated", json!({"item":empty})).is_err(), "nothing generated yet");
+    }
+
+    #[test]
+    fn script_markers_upsert_without_duplicates_and_leave_manual_markers() {
+        let mut s = Session::default();
+        let item = s.execute("script.importText", json!({"name":"Markers","text":"[Hook] Open\n- B-roll\n[CTA] Close","format":"markdown"})).unwrap()["item"]
+            .as_u64()
+            .unwrap();
+        s.execute("file.newSequence", json!({"name":"Markers Cut","width":64,"height":36,"fps":24})).unwrap();
+        let sequence = s.state.active_sequence.unwrap();
+        let manual_id = MarkerId(s.project.next_id);
+        Arc::make_mut(&mut s.project).next_id += 1;
+        Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().markers.push(Marker {
+            url: String::new(),
+            author: "Me".into(),
+            custom_color: None,
+            id: manual_id,
+            start: Tick(123_456_789),
+            duration: Tick(42),
+            name: "Manual".into(),
+            comment: "Keep".into(),
+            kind: MarkerKind::Comment,
+            color: Label::Mango,
+            script: None,
+        });
+        let first = s.execute("script.createMarkers", json!({"item":item})).unwrap();
+        assert_eq!(
+            (first["markers"].as_u64(), first["added"].as_u64(), first["updated"].as_u64(), first["removed"].as_u64()),
+            (Some(3), Some(3), Some(0), Some(0)),
+            "{first}"
+        );
+        let seq = s.project.sequence(sequence).unwrap();
+        assert_eq!(seq.markers.len(), 4, "three script markers are added beside the manual marker");
+        let manual = seq.markers.iter().find(|marker| marker.id == manual_id).unwrap();
+        assert_eq!((manual.name.as_str(), manual.comment.as_str(), manual.script), ("Manual", "Keep", None));
+        let linked: Vec<_> = seq.markers.iter().filter(|marker| marker.script.is_some_and(|link| link.script == ItemId(item))).collect();
+        assert_eq!(linked.len(), 3);
+        assert!(linked.iter().all(|marker| marker.script.unwrap().generated.is_some()), "script markers carry a change stamp");
+        let linked_ids: Vec<_> = linked.iter().map(|marker| marker.id).collect();
+
+        let rows: Vec<u64> = s.project.item(ItemId(item)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        s.execute("script.setRole", json!({"item":item,"line":rows[0],"role":"Intro"})).unwrap();
+        s.execute("script.setLineDuration", json!({"item":item,"line":rows[0],"seconds":2.5})).unwrap();
+        s.execute("script.editLine", json!({"item":item,"line":rows[1],"text":"New B-roll text"})).unwrap();
+        let second = s.execute("script.createMarkers", json!({"item":item})).unwrap();
+        assert_eq!(
+            (second["markers"].as_u64(), second["added"].as_u64(), second["updated"].as_u64(), second["removed"].as_u64()),
+            (Some(3), Some(0), Some(3), Some(0)),
+            "{second}"
+        );
+        let seq = s.project.sequence(sequence).unwrap();
+        assert_eq!(seq.markers.iter().filter(|marker| marker.script.is_some_and(|link| link.script == ItemId(item))).count(), 3, "no duplicate markers");
+        assert_eq!(seq.markers.iter().filter(|marker| marker.id == manual_id).count(), 1);
+        let after_ids: Vec<_> =
+            seq.markers.iter().filter(|marker| marker.script.is_some_and(|link| link.script == ItemId(item))).map(|marker| marker.id).collect();
+        assert_eq!(after_ids, linked_ids, "linked marker IDs stay across updates");
+        let first_line = seq.markers.iter().find(|marker| marker.script.is_some_and(|link| link.line.0 == rows[0])).unwrap();
+        assert_eq!((first_line.name.as_str(), first_line.duration), ("Intro: Open", Tick::from_seconds_f64(2.5)));
+        assert_eq!(seq.markers.iter().find(|marker| marker.id == manual_id).unwrap().name, "Manual", "manual markers stay untouched");
+
+        s.execute("script.deleteLine", json!({"item":item,"line":rows[2]})).unwrap();
+        let third = s.execute("script.createMarkers", json!({"item":item})).unwrap();
+        assert_eq!((third["markers"].as_u64(), third["removed"].as_u64()), (Some(2), Some(1)), "{third}");
+        let seq = s.project.sequence(sequence).unwrap();
+        assert_eq!(seq.markers.len(), 3, "the deleted line's marker is removed and the manual marker stays");
+        assert!(seq.markers.iter().any(|marker| marker.id == manual_id));
+    }
+
+    #[test]
+    fn script_markers_report_hand_edits_and_respect_conflict_policy() {
+        let mut s = Session::default();
+        let item = s.execute("script.importText", json!({"name":"Marker Conflicts","text":"One\nTwo","format":"markdown"})).unwrap()["item"].as_u64().unwrap();
+        let rows: Vec<u64> = s.project.item(ItemId(item)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        s.execute("file.newSequence", json!({"name":"Marker Cut","width":64,"height":36,"fps":24})).unwrap();
+        let sequence = s.state.active_sequence.unwrap();
+        s.execute("script.createMarkers", json!({"item":item})).unwrap();
+        let marker_id = s.project.sequence(sequence).unwrap().markers[0].id;
+        {
+            let seq = Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap();
+            let marker = seq.markers.iter_mut().find(|marker| marker.id == marker_id).unwrap();
+            marker.name = "Hand marker".into();
+            marker.comment = "Edited by hand".into();
+        }
+        let status = s.execute("script.generatedStatus", json!({"item":item})).unwrap();
+        assert_eq!(status["status"], "conflict", "{status}");
+        assert_eq!(status["sequences"][0]["markers"]["edited"], 1, "{status}");
+        assert_eq!(status["sequences"][0]["conflicts"][0]["reason"], "edited", "{status}");
+        let before = s.project.clone();
+        let err = s.execute("script.syncGenerated", json!({"item":item,"onConflict":"error"})).unwrap_err();
+        assert!(err.to_string().contains("onConflict"), "{err}");
+        assert_eq!(s.project.as_ref(), before.as_ref(), "error policy changes nothing");
+        let skipped = s.execute("script.syncGenerated", json!({"item":item,"onConflict":"skip"})).unwrap();
+        assert_eq!(skipped["markers"]["skipped"], 1, "{skipped}");
+        let marker = s.project.sequence(sequence).unwrap().markers.iter().find(|m| m.id == marker_id).unwrap();
+        assert_eq!((marker.name.as_str(), marker.comment.as_str()), ("Hand marker", "Edited by hand"));
+        assert_eq!(skipped["sequences"][0]["conflicts"][0]["reason"], "edited", "{skipped}");
+        let overwritten = s.execute("script.syncGenerated", json!({"item":item,"onConflict":"overwrite"})).unwrap();
+        assert_eq!(overwritten["markers"]["updated"], 1, "{overwritten}");
+        assert_eq!(overwritten["conflicts"][0]["reason"], "edited", "an overwritten conflict is still reported: {overwritten}");
+        let marker = s.project.sequence(sequence).unwrap().markers.iter().find(|m| m.id == marker_id).unwrap();
+        assert_eq!(marker.comment, "One");
+        assert_eq!(s.execute("script.generatedStatus", json!({"item":item})).unwrap()["status"], "upToDate");
+        s.execute("script.editLine", json!({"item":item,"line":rows[0],"text":"One edited"})).unwrap();
+        let preview = s.execute("script.syncGenerated", json!({"item":item,"dryRun":true})).unwrap();
+        assert_eq!((preview["markers"]["updated"].as_u64(), preview["markers"]["skipped"].as_u64().unwrap_or(0)), (Some(1), 0), "{preview}");
+        let sequence = s.project.sequence(sequence).unwrap();
+        assert_eq!(sequence.markers.iter().find(|m| m.id == marker_id).unwrap().comment, "One", "dry run leaves markers unchanged");
+    }
+
+    /// A session with a two-line script and its generated markers, captions and text clips on a sequence.
+    fn sync_fixture() -> (Session, u64, Vec<u64>, ItemId, TrackId) {
+        let mut s = Session::default();
+        let item =
+            s.execute("script.importText", json!({"name":"Sync Conflicts","text":"Hello\nWorld","format":"markdown"})).unwrap()["item"].as_u64().unwrap();
+        let rows: Vec<u64> = s.project.item(ItemId(item)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        s.execute("file.newSequence", json!({"name":"Conflicts Cut","width":64,"height":36,"fps":24})).unwrap();
+        let sequence = s.state.active_sequence.unwrap();
+        s.execute("script.createMarkers", json!({"item":item})).unwrap();
+        let captions = s.execute("script.createCaptions", json!({"item":item})).unwrap();
+        let track_id = TrackId(captions["track"].as_u64().unwrap());
+        s.execute("script.createClips", json!({"item":item})).unwrap();
+        (s, item, rows, sequence, track_id)
+    }
+
+    #[test]
+    fn script_sync_previews_without_editing_and_syncs_once() {
+        let (mut s, item, rows, _sequence, _track_id) = sync_fixture();
+
+        s.execute("script.editLine", json!({"item":item,"line":rows[0],"text":"Hello script"})).unwrap();
+        let status = s.execute("script.generatedStatus", json!({"item":item})).unwrap();
+        assert_eq!(status["status"], "stale", "{status}");
+        let seq_status = &status["sequences"][0];
+        assert_eq!(
+            (seq_status["markers"]["stale"].as_u64(), seq_status["captions"]["stale"].as_u64(), seq_status["clips"]["stale"].as_u64()),
+            (Some(1), Some(1), Some(1)),
+            "{status}"
+        );
+        let before = s.project.clone();
+        let preview = s.execute("script.syncGenerated", json!({"item":item,"dryRun":true})).unwrap();
+        assert_eq!(preview["dryRun"], true);
+        assert_eq!(
+            (preview["markers"]["updated"].as_u64(), preview["captions"]["updated"].as_u64(), preview["clips"]["updated"].as_u64()),
+            (Some(1), Some(1), Some(1)),
+            "{preview}"
+        );
+        assert!(preview["conflicts"].as_array().unwrap().is_empty(), "{preview}");
+        assert_eq!(s.project.as_ref(), before.as_ref(), "dry run changes nothing");
+        let synced = s.execute("script.syncGenerated", json!({"item":item})).unwrap();
+        assert_eq!(
+            (synced["markers"]["updated"].as_u64(), synced["captions"]["updated"].as_u64(), synced["clips"]["updated"].as_u64()),
+            (Some(1), Some(1), Some(1)),
+            "{synced}"
+        );
+        assert_eq!(s.execute("script.generatedStatus", json!({"item":item})).unwrap()["status"], "upToDate");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.as_ref(), before.as_ref(), "syncing markers, captions and clips is one undo step");
+    }
+
+    #[test]
+    fn script_sync_conflict_policies_keep_or_replace_manual_edits() {
+        let (mut s, item, rows, sequence, track_id) = sync_fixture();
+        s.execute("script.editLine", json!({"item":item,"line":rows[0],"text":"Hello script"})).unwrap();
+        s.execute("script.syncGenerated", json!({"item":item})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+
+        // A hand-edited generated caption is a conflict; skip keeps it while the rest syncs.
+        Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().caption_track_mut(track_id).unwrap().captions[0].text = "Hand caption".into();
+        s.execute("script.editLine", json!({"item":item,"line":rows[1],"text":"World script"})).unwrap();
+        let status = s.execute("script.generatedStatus", json!({"item":item})).unwrap();
+        assert_eq!(status["status"], "conflict", "{status}");
+        let conflicts = status["sequences"][0]["conflicts"].as_array().unwrap();
+        assert!(conflicts.iter().any(|conflict| conflict["kind"] == "caption" && conflict["reason"] == "edited"), "{status}");
+        let before_error = s.project.clone();
+        let err = s.execute("script.syncGenerated", json!({"item":item,"onConflict":"error"})).unwrap_err();
+        assert!(err.to_string().contains("onConflict"), "{err}");
+        assert_eq!(s.project.as_ref(), before_error.as_ref(), "error policy changes nothing");
+        let skipped = s.execute("script.syncGenerated", json!({"item":item,"onConflict":"skip"})).unwrap();
+        assert_eq!((skipped["captions"]["updated"].as_u64(), skipped["captions"]["skipped"].as_u64()), (Some(1), Some(1)), "{skipped}");
+        assert_eq!(skipped["markers"]["updated"], 2, "{skipped}");
+        assert_eq!(skipped["clips"]["updated"], 2, "{skipped}");
+        let seq = s.project.sequence(sequence).unwrap();
+        let track = seq.caption_track(track_id).unwrap();
+        assert_eq!(track.captions[0].text, "Hand caption", "skip preserves the hand edit");
+        assert_eq!(track.captions[1].text, "World script");
+        let overwritten = s.execute("script.syncGenerated", json!({"item":item,"onConflict":"overwrite"})).unwrap();
+        assert_eq!(overwritten["captions"]["updated"], 1, "{overwritten}");
+        assert_eq!(overwritten["conflicts"][0]["reason"], "edited", "an overwritten conflict is still reported: {overwritten}");
+        let seq = s.project.sequence(sequence).unwrap();
+        assert_eq!(seq.caption_track(track_id).unwrap().captions[0].text, "Hello script", "overwrite replaces the hand edit");
+        assert_eq!(s.execute("script.generatedStatus", json!({"item":item})).unwrap()["status"], "upToDate");
+    }
+
+    #[test]
+    fn script_sync_claims_matching_old_outputs_and_flags_changed_ones() {
+        let (mut s, item, _rows, sequence, track_id) = sync_fixture();
+
+        // An old output without a stamp is untracked until rewritten; mismatching content is a conflict.
+        {
+            let track = Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().caption_track_mut(track_id).unwrap();
+            track.captions[0].script.as_mut().unwrap().generated = None;
+        }
+        let status = s.execute("script.generatedStatus", json!({"item":item})).unwrap();
+        assert_eq!(status["sequences"][0]["captions"]["untracked"], 1, "{status}");
+        assert!(status["sequences"][0]["conflicts"].as_array().unwrap().is_empty(), "{status}");
+        assert_eq!(status["status"], "stale", "{status}");
+        assert_eq!(s.execute("script.syncGenerated", json!({"item":item})).unwrap()["conflicts"].as_array().unwrap().len(), 0);
+        let stamped = s.project.sequence(sequence).unwrap().caption_track(track_id).unwrap().captions[0].script.unwrap();
+        assert!(stamped.generated.is_some(), "a matching untracked output is claimed with a stamp");
+        assert_eq!(s.execute("script.generatedStatus", json!({"item":item})).unwrap()["status"], "upToDate");
+
+        {
+            let track = Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().caption_track_mut(track_id).unwrap();
+            track.captions[0].text = "Old caption".into();
+            track.captions[0].script.as_mut().unwrap().generated = None;
+        }
+        let status = s.execute("script.generatedStatus", json!({"item":item})).unwrap();
+        assert_eq!(status["status"], "conflict", "{status}");
+        assert!(status["sequences"][0]["conflicts"].as_array().unwrap().iter().any(|conflict| conflict["reason"] == "untracked"), "{status}");
+        let skipped = s.execute("script.syncGenerated", json!({"item":item,"onConflict":"skip"})).unwrap();
+        assert_eq!(skipped["captions"]["skipped"], 1, "{skipped}");
+        assert_eq!(s.project.sequence(sequence).unwrap().caption_track(track_id).unwrap().captions[0].text, "Old caption");
+    }
+
+    #[test]
+    fn script_sync_targets_named_sequence_outputs_and_all_sequences() {
+        let mut s = Session::default();
+        let item = s.execute("script.importText", json!({"name":"Multi","text":"One\nTwo","format":"markdown"})).unwrap()["item"].as_u64().unwrap();
+        let rows: Vec<u64> = s.project.item(ItemId(item)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        s.execute("file.newSequence", json!({"name":"Sequence A","width":64,"height":36,"fps":24})).unwrap();
+        let seq_a = s.state.active_sequence.unwrap();
+        s.execute("script.createMarkers", json!({"item":item})).unwrap();
+        s.execute("script.createCaptions", json!({"item":item})).unwrap();
+        s.execute("file.newSequence", json!({"name":"Sequence B","width":64,"height":36,"fps":24})).unwrap();
+        let seq_b = s.state.active_sequence.unwrap();
+        s.execute("script.createMarkers", json!({"item":item})).unwrap();
+        s.execute("script.createCaptions", json!({"item":item})).unwrap();
+
+        let clips_a = s.execute("script.createClips", json!({"item":item,"sequence":seq_a.0})).unwrap();
+        assert_eq!(clips_a["sequence"], seq_a.0, "{clips_a}");
+        assert_eq!(s.state.active_sequence, Some(seq_b), "clips on a named sequence keep the open sequence active");
+        let script_clips = |s: &Session, sequence: ItemId| {
+            s.project
+                .sequence(sequence)
+                .unwrap()
+                .video_tracks
+                .iter()
+                .flat_map(|track| &track.items)
+                .filter(|clip| clip.graphic.as_ref().and_then(|meta| meta.script).is_some_and(|link| link.script == ItemId(item)))
+                .count()
+        };
+        assert_eq!(script_clips(&s, seq_a), 2);
+        assert_eq!(script_clips(&s, seq_b), 0);
+        let clips_b = s.execute("script.createClips", json!({"item":item})).unwrap();
+        assert_eq!(clips_b["sequence"], seq_b.0, "{clips_b}");
+
+        s.execute("script.editLine", json!({"item":item,"line":rows[0],"text":"One edited"})).unwrap();
+        let status = s.execute("script.generatedStatus", json!({"item":item,"targets":"all"})).unwrap();
+        assert_eq!((status["targets"].as_str(), status["status"].as_str()), (Some("all"), Some("stale")), "{status}");
+        assert_eq!(status["sequences"].as_array().unwrap().len(), 2, "{status}");
+        let before = s.project.clone();
+        let preview = s.execute("script.syncGenerated", json!({"item":item,"targets":"all","dryRun":true})).unwrap();
+        assert_eq!(
+            (preview["markers"]["updated"].as_u64(), preview["captions"]["updated"].as_u64(), preview["clips"]["updated"].as_u64()),
+            (Some(2), Some(2), Some(2)),
+            "{preview}"
+        );
+        assert_eq!(s.project.as_ref(), before.as_ref(), "dry run across sequences changes nothing");
+        assert!(s.execute("script.syncGenerated", json!({"item":item,"sequence":seq_a.0,"targets":"all"})).is_err());
+
+        let synced_a = s.execute("script.syncGenerated", json!({"item":item,"sequence":seq_a.0})).unwrap();
+        assert_eq!(synced_a["sequence"], seq_a.0, "{synced_a}");
+        assert_eq!(
+            (synced_a["markers"]["updated"].as_u64(), synced_a["captions"]["updated"].as_u64(), synced_a["clips"]["updated"].as_u64()),
+            (Some(1), Some(1), Some(1)),
+            "{synced_a}"
+        );
+        assert_eq!(s.state.active_sequence, Some(seq_b), "a named sync keeps the open sequence active");
+        let caption_text = |s: &Session, sequence: ItemId| s.project.sequence(sequence).unwrap().caption_tracks[0].captions[0].text.clone();
+        assert_eq!(caption_text(&s, seq_a), "One edited");
+        assert_eq!(caption_text(&s, seq_b), "One", "the unnamed sequence is untouched");
+        let synced_all = s.execute("script.syncGenerated", json!({"item":item,"targets":"all"})).unwrap();
+        assert_eq!(
+            (synced_all["markers"]["updated"].as_u64(), synced_all["captions"]["updated"].as_u64(), synced_all["clips"]["updated"].as_u64()),
+            (Some(1), Some(1), Some(1)),
+            "{synced_all}"
+        );
+        assert_eq!(synced_all["sequences"].as_array().unwrap().len(), 2, "{synced_all}");
+        assert_eq!(caption_text(&s, seq_b), "One edited");
+        assert_eq!(s.execute("script.generatedStatus", json!({"item":item,"targets":"all"})).unwrap()["status"], "upToDate");
+    }
+
+    #[test]
+    fn script_sync_refuses_locked_tracks_without_changes() {
+        let mut s = Session::default();
+        let item = s.execute("script.importText", json!({"name":"Locked","text":"One","format":"markdown"})).unwrap()["item"].as_u64().unwrap();
+        let rows: Vec<u64> = s.project.item(ItemId(item)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        s.execute("file.newSequence", json!({"name":"Locked Cut","width":64,"height":36,"fps":24})).unwrap();
+        let sequence = s.state.active_sequence.unwrap();
+        s.execute("script.createMarkers", json!({"item":item})).unwrap();
+        let captions = s.execute("script.createCaptions", json!({"item":item})).unwrap();
+        let track_id = TrackId(captions["track"].as_u64().unwrap());
+        s.execute("script.createClips", json!({"item":item})).unwrap();
+        s.execute("script.editLine", json!({"item":item,"line":rows[0],"text":"One edited"})).unwrap();
+        Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().caption_track_mut(track_id).unwrap().locked = true;
+        let before = s.project.clone();
+        let err = s.execute("script.syncGenerated", json!({"item":item})).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+        assert_eq!(s.project.as_ref(), before.as_ref(), "a locked caption track refuses the whole sync");
+        Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().caption_track_mut(track_id).unwrap().locked = false;
+        Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().video_tracks[0].locked = true;
+        let before_video = s.project.clone();
+        let err = s.execute("script.syncGenerated", json!({"item":item})).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+        assert_eq!(s.project.as_ref(), before_video.as_ref(), "a locked video track refuses the whole sync");
+        Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().video_tracks[0].locked = false;
+        let synced = s.execute("script.syncGenerated", json!({"item":item})).unwrap();
+        assert_eq!(
+            (synced["markers"]["updated"].as_u64(), synced["captions"]["updated"].as_u64(), synced["clips"]["updated"].as_u64()),
+            (Some(1), Some(1), Some(1)),
+            "{synced}"
+        );
     }
 
     #[test]

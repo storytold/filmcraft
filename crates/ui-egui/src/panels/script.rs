@@ -167,11 +167,31 @@ pub struct ScriptUi {
     /// Teleprompter timer, line and pacing state; never saved.
     #[serde(skip)]
     prompter: teleprompter::TeleprompterState,
+    /// Target sequence for generated script outputs: `None` uses the active sequence,
+    /// `Some(u64::MAX)` targets every sequence with outputs for the script, and another id names
+    /// one sequence. Optional for old saved UI state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_sequence: Option<u64>,
+    /// The open preview prompt of a sync that found manual edits.
+    #[serde(skip)]
+    sync_prompt: Option<DialogId>,
+    /// The previewed sync awaiting an overwrite or keep choice.
+    #[serde(skip)]
+    pending_sync: Option<PendingSync>,
+}
+
+/// A sync preview waiting for the overwrite or keep answer.
+#[derive(Clone, Debug, PartialEq)]
+struct PendingSync {
+    params: Value,
+    preview: Value,
 }
 
 #[derive(Clone, Debug)]
 enum Action {
     Command(&'static str, Value),
+    /// Preview a generated-output sync, then run it or ask how to handle manual edits.
+    PreviewSync(Value),
     Create,
     Import,
     FindInProject(ItemId),
@@ -548,24 +568,114 @@ fn open_editor(state: &mut ScriptUi, line: u64, text: String, caret: Option<usiz
     state.focus_editor = true;
 }
 
+/// The status line count summary for a sync result, covering markers, captions and text clips.
+fn sync_status(value: &Value) -> String {
+    let count = |section: &str, key: &str| value[section][key].as_u64().unwrap_or(0);
+    tlf!(
+        "Synced script outputs: markers {markers_updated} updated, {markers_added} added, {markers_removed} removed; captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed",
+        markers_updated = count("markers", "updated"),
+        markers_added = count("markers", "added"),
+        markers_removed = count("markers", "removed"),
+        captions_updated = count("captions", "updated"),
+        captions_added = count("captions", "added"),
+        captions_removed = count("captions", "removed"),
+        clips_updated = count("clips", "updated"),
+        clips_added = count("clips", "added"),
+        clips_removed = count("clips", "removed"),
+    )
+}
+
+fn sync_preview_status(preview: &Value, conflicts: usize) -> String {
+    let count = |section: &str, key: &str| preview[section][key].as_u64().unwrap_or(0);
+    let updated = count("markers", "updated") + count("captions", "updated") + count("clips", "updated");
+    let added = count("markers", "added") + count("captions", "added") + count("clips", "added");
+    let removed = count("markers", "removed") + count("captions", "removed") + count("clips", "removed");
+    tlf!(
+        "Sync preview: {conflicts} generated output(s) were edited by hand or have no change stamp; {updated} to update, {added} to add, {removed} to remove",
+        conflicts = conflicts,
+        updated = updated,
+        added = added,
+        removed = removed,
+    )
+}
+
+fn sync_conflict_prompt(preview: &Value, conflicts: usize) -> StandardPrompt {
+    let count = |section: &str, key: &str| preview[section][key].as_u64().unwrap_or(0);
+    StandardPrompt::custom(tlf!("{conflicts} generated output(s) were edited by hand or have no change stamp.", conflicts = conflicts))
+        .title(tl!("Update generated outputs?"))
+        .paragraph(tl!("Overwriting replaces their text and timing from the script. Keeping manual edits syncs only the other outputs."))
+        .paragraph(tlf!(
+            "Markers: {markers_updated} to update, {markers_added} to add, {markers_removed} to remove; captions: {captions_updated} to update, {captions_added} to add, {captions_removed} to remove; text clips: {clips_updated} to update, {clips_added} to add, {clips_removed} to remove.",
+            markers_updated = count("markers", "updated"),
+            markers_added = count("markers", "added"),
+            markers_removed = count("markers", "removed"),
+            captions_updated = count("captions", "updated"),
+            captions_added = count("captions", "added"),
+            captions_removed = count("captions", "removed"),
+            clips_updated = count("clips", "updated"),
+            clips_added = count("clips", "added"),
+            clips_removed = count("clips", "removed"),
+        ))
+        .button(PromptChoice::Proceed, tl!("Overwrite manual edits"))
+        .button(PromptChoice::Alternate, tl!("Keep manual edits"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .answer_key(PromptChoice::Proceed, "overwrite")
+        .answer_key(PromptChoice::Alternate, "keep")
+        .automation_key("script.syncConflict")
+        .instance("script.syncConflict")
+}
+
+/// Applies the sync preview's answer: overwrite or keep manual edits runs the sync; cancel keeps
+/// the preview status and changes nothing.
+fn sync_answer(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(id) = app.ui.script.sync_prompt else { return };
+    let host = crate::panels::dialogs::host(ctx);
+    let Some(answer) = host.with(|host| host.take_by_id::<StandardPrompt>(id)) else { return };
+    app.ui.script.sync_prompt = None;
+    let pending = app.ui.script.pending_sync.take();
+    let (DialogResult::Ok(answer), Some(pending)) = (answer, pending) else { return };
+    let policy = match answer.choice {
+        PromptChoice::Proceed => Some("overwrite"),
+        PromptChoice::Alternate => Some("skip"),
+        _ => None,
+    };
+    if let Some(policy) = policy {
+        let mut params = pending.params;
+        params["dryRun"] = json!(false);
+        params["onConflict"] = json!(policy);
+        if let Some(value) = command(app, "script.syncGenerated", params) {
+            app.ui.status = sync_status(&value);
+        }
+    } else {
+        let conflicts = pending.preview["conflicts"].as_array().map_or(0, Vec::len);
+        app.ui.status = sync_preview_status(&pending.preview, conflicts);
+    }
+}
+
 fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>) {
     for action in actions {
         match action {
             Action::Command(id, params) => {
-                let value = command(app, id, params);
-                if id == "script.syncGenerated"
-                    && let Some(value) = value
-                {
-                    let count = |section: &str, key: &str| value[section][key].as_u64().unwrap_or(0);
-                    app.ui.status = tlf!(
-                        "Synced script outputs: captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed",
-                        captions_updated = count("captions", "updated"),
-                        captions_added = count("captions", "added"),
-                        captions_removed = count("captions", "removed"),
-                        clips_updated = count("clips", "updated"),
-                        clips_added = count("clips", "added"),
-                        clips_removed = count("clips", "removed"),
-                    );
+                command(app, id, params);
+            }
+            Action::PreviewSync(mut params) => {
+                params["dryRun"] = json!(true);
+                params["onConflict"] = json!("overwrite");
+                if let Some(preview) = command(app, "script.syncGenerated", params.clone()) {
+                    let conflicts = preview["conflicts"].as_array().map_or(0, Vec::len);
+                    if conflicts == 0 {
+                        params["dryRun"] = json!(false);
+                        if let Some(value) = command(app, "script.syncGenerated", params) {
+                            app.ui.status = sync_status(&value);
+                        }
+                    } else {
+                        app.ui.status = sync_preview_status(&preview, conflicts);
+                        let prompt = sync_conflict_prompt(&preview, conflicts);
+                        if let Some(id) = crate::panels::dialogs::host(ctx).with(|host| host.open_unless_open(prompt).ok()) {
+                            app.ui.script.sync_prompt = Some(id);
+                            app.ui.script.pending_sync = Some(PendingSync { params, preview });
+                        }
+                    }
                 }
             }
             Action::Create => {
@@ -833,6 +943,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     });
     run_actions(app, ui.ctx(), actions);
     rebind_answer(app, ui.ctx());
+    sync_answer(app, ui.ctx());
 }
 
 /// The empty state: the guide in the middle of the panel, its lines at a readable length.

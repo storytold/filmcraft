@@ -226,6 +226,7 @@ fn build_demo(pool: &MediaPool) -> Option<(Project, ItemId)> {
             comment: String::new(),
             kind: MarkerKind::Comment,
             color: *color,
+            script: None,
         });
     }
     // Music on A2 (under the whole edit), ducked -14 dB.

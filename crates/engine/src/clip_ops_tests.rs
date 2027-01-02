@@ -301,6 +301,7 @@ fn paste_attributes_takes_the_label_and_markers_when_asked() {
         comment: String::new(),
         kind: Default::default(),
         color: Label::Rose,
+        script: None,
     });
     s.project = std::sync::Arc::new(p);
     s.execute("edit.copy", json!({})).unwrap();
@@ -342,6 +343,7 @@ fn paste_attributes_keeps_markers_that_share_a_name_and_a_time() {
             comment: comment.into(),
             kind: Default::default(),
             color: Label::Rose,
+            script: None,
         });
     }
     s.project = std::sync::Arc::new(p);
@@ -1351,6 +1353,7 @@ fn subclip_source_monitor_trims_and_markers() {
                 comment: String::new(),
                 kind: filmcraft_project::MarkerKind::Comment,
                 color: Label::Green,
+                script: None,
             });
         }
     }

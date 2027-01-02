@@ -145,6 +145,7 @@ mod tests {
             comment: "First line\r\nSecond, \"quoted\"".into(),
             kind: MarkerKind::Chapter,
             color: Label::Iris,
+            script: None,
         }
     }
     fn set_markers(s: &mut Session, markers: Vec<Marker>) {

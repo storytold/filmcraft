@@ -68,6 +68,7 @@ fn point_roundtrips_through_the_one_frame_convention() {
             comment: String::new(),
             kind: MarkerKind::Comment,
             color: Label::Blue,
+            script: None,
         });
         q.markers.push(Marker {
             url: String::new(),
@@ -80,6 +81,7 @@ fn point_roundtrips_through_the_one_frame_convention() {
             comment: "span".into(),
             kind: MarkerKind::Comment,
             color: Label::Blue,
+            script: None,
         });
     }
     let (imp, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());

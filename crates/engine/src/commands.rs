@@ -3350,6 +3350,7 @@ fn build() -> Vec<CommandSpec> {
                         comment,
                         kind: MarkerKind::Comment,
                         color,
+                        script: None,
                     });
                     q.markers.sort_by_key(|m| m.start);
                     Ok(id)

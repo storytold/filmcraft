@@ -314,6 +314,7 @@ fn rich_project() -> (Project, filmcraft_project::ItemId) {
             comment: "c".into(),
             kind: MarkerKind::Comment,
             color: Label::Yellow,
+            script: None,
         });
         let (_, ni) = q.find_item_mut(n).unwrap();
         ni.enabled = false;
@@ -331,6 +332,7 @@ fn rich_project() -> (Project, filmcraft_project::ItemId) {
             comment: String::new(),
             kind: MarkerKind::Comment,
             color: Label::Blue,
+            script: None,
         });
         q.video_tracks[1].locked = true;
     }

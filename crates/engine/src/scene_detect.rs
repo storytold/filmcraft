@@ -360,6 +360,7 @@ fn apply_results(s: &mut Session, seq_id: ItemId, apply: SceneApply, results: Ve
                             comment: String::new(),
                             kind: MarkerKind::Comment,
                             color: Label::Green,
+                            script: None,
                         });
                     }
                     m.markers.sort_by_key(|x| x.start);

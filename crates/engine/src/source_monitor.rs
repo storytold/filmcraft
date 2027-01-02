@@ -218,6 +218,7 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
                     comment,
                     color,
                     kind: MarkerKind::Comment,
+                    script: None,
                 });
                 list.sort_by_key(|m| m.start);
                 Ok(marker)

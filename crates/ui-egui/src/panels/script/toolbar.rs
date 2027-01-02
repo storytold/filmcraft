@@ -26,6 +26,7 @@ use super::{
     ScriptLine, ScriptMode, ScriptUi, candle_color_params, candle_distance, candle_width, current_line, guide, json, row_spacing, script_color, search_matches,
     select_line, select_source_match, selected_range, selected_take_lines, source_matches, take_by_id, thumbnail_width,
 };
+use serde_json::Value;
 
 /// The toolbar: a first row of the document and candle controls with the help button at its end, and a second row of
 /// the search group; a pick in the document chooser opens that script in this pass.
@@ -134,6 +135,27 @@ fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, Strin
     }
 }
 
+/// The value of `ScriptUi::target_sequence` that targets every sequence holding outputs for the
+/// script instead of the active or a named sequence.
+const ALL_SEQUENCES: u64 = u64::MAX;
+
+/// The project sequence the social controls target, when one is named and still exists.
+fn target_sequence_id(app: &FilmcraftApp) -> Option<u64> {
+    app.ui.script.target_sequence.filter(|id| *id != ALL_SEQUENCES && app.session.project.sequence(ItemId(*id)).is_some())
+}
+
+/// Command parameters naming the script and, unless the active sequence is targeted, the chosen
+/// sequence or `targets: "all"` when the command supports it.
+fn output_params(app: &FilmcraftApp, item: Option<u64>, all_targets: bool) -> Value {
+    let mut params = json!({"item": item});
+    if all_targets && app.ui.script.target_sequence == Some(ALL_SEQUENCES) {
+        params["targets"] = json!("all");
+    } else if let Some(id) = target_sequence_id(app) {
+        params["sequence"] = json!(id);
+    }
+    params
+}
+
 /// The role presets of a social-media script, shown in the toolbar selector and translated for display.
 const ROLE_PRESETS: [&str; 7] = ["Hook", "Intro", "Chapter", "Key point", "B-roll", "CTA", "Outro"];
 
@@ -174,6 +196,38 @@ fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocume
     {
         let role = picked.checked_sub(1).and_then(|index| ROLE_PRESETS.get(usize::try_from(index).ok()?)).copied();
         actions.push(Action::Command("script.setRole", json!({"item": app.ui.script.item, "line": first.0, "endLine": last.0, "role": role})));
+    }
+
+    // Target sequence for generated markers, captions and text clips (and multi-sequence sync).
+    let mut sequences: Vec<(u64, String)> =
+        app.session.project.sequences().filter_map(|item| item.as_sequence().map(|_| (item.id.0, item.name.clone()))).collect();
+    sequences.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
+    let mut target_entries = vec![
+        Entry::new(0u64, tl!("Active sequence").to_string()).full_key("script.targetSequence.option.active"),
+        Entry::new(1u64, tl!("All generated sequences").to_string()).full_key("script.targetSequence.option.all"),
+    ];
+    for (id, name) in &sequences {
+        target_entries.push(Entry::new(id.saturating_add(2), name.clone()).full_key(format!("script.targetSequence.option.sequence.{id}")));
+    }
+    let target_current = match app.ui.script.target_sequence {
+        None => 0,
+        Some(ALL_SEQUENCES) => 1,
+        Some(id) if app.session.project.sequence(ItemId(id)).is_some() => id.saturating_add(2),
+        Some(_) => 0,
+    };
+    if let Some(picked) = Select::new(tl!("Target sequence"), Bind::given(target_current), &target_entries)
+        .placeholder(tl!("Active sequence"))
+        .automation_key("script.targetSequence")
+        .show(ui)
+        .value()
+        .copied()
+        && picked != target_current
+    {
+        app.ui.script.target_sequence = match picked {
+            0 => None,
+            1 => Some(ALL_SEQUENCES),
+            value => value.checked_sub(2),
+        };
     }
 
     // Per-line target duration (an override over the role or default duration).
@@ -220,50 +274,60 @@ fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocume
     }
 
     Text::new(tlf!("Estimated runtime {seconds} s", seconds = format!("{:.1}", doc.total_seconds()))).automation_key("script.runtime").show(ui);
-    let has_sequence = app.session.state.active_sequence.is_some();
+    let target_all = app.ui.script.target_sequence == Some(ALL_SEQUENCES);
+    let has_sequence = !target_all && (target_sequence_id(app).is_some() || app.session.state.active_sequence.is_some());
+    let can_sync = target_all || has_sequence;
+    let create_hint = if target_all { tl!("Choose Active sequence or one sequence to create outputs") } else { tl!("Open a timeline sequence first") };
     let markers = Button::new(tl!("Create markers"))
         .tooltip(if has_sequence {
-            tl!("Create a timeline marker for each non-empty script line at its target timing")
+            tl!("Create or update one timeline marker per non-empty script line at its target timing; manual markers stay")
         } else {
-            tl!("Open a timeline sequence first")
+            create_hint
         })
         .enabled(has_sequence)
         .automation_key("script.createMarkers")
         .show(ui);
     if markers.clicked() {
-        actions.push(Action::Command("script.createMarkers", json!({"item": app.ui.script.item})));
+        actions.push(Action::Command("script.createMarkers", output_params(app, app.ui.script.item, false)));
     }
     let captions = Button::new(tl!("Create captions"))
-        .tooltip(if has_sequence {
-            tl!("Create one caption per non-empty line on the Script Captions track, timed by the line targets")
-        } else {
-            tl!("Open a timeline sequence first")
-        })
+        .tooltip(if has_sequence { tl!("Create one caption per non-empty line on the Script Captions track, timed by the line targets") } else { create_hint })
         .enabled(has_sequence)
         .automation_key("script.createCaptions")
         .show(ui);
     if captions.clicked() {
-        actions.push(Action::Command("script.createCaptions", json!({"item": app.ui.script.item})));
+        actions.push(Action::Command("script.createCaptions", output_params(app, app.ui.script.item, false)));
     }
     let clips = Button::new(tl!("Create text clips"))
-        .tooltip(if has_sequence { tl!("Create a text graphic clip per non-empty line at its target timing") } else { tl!("Open a timeline sequence first") })
+        .tooltip(if has_sequence { tl!("Create a text graphic clip per non-empty line at its target timing") } else { create_hint })
         .enabled(has_sequence)
         .automation_key("script.createClips")
         .show(ui);
     if clips.clicked() {
-        actions.push(Action::Command("script.createClips", json!({"item": app.ui.script.item})));
+        actions.push(Action::Command("script.createClips", output_params(app, app.ui.script.item, false)));
     }
     let sync = Button::new(tl!("Sync generated"))
-        .tooltip(if has_sequence {
-            tl!("Update captions and text clips generated from this script in place; manual edits to timing and text are replaced")
+        .tooltip(if can_sync {
+            tl!("Preview and update markers, captions and text clips generated from this script; edited outputs need a choice")
         } else {
             tl!("Open a timeline sequence first")
         })
-        .enabled(has_sequence)
+        .enabled(can_sync)
         .automation_key("script.syncGenerated")
         .show(ui);
     if sync.clicked() {
-        actions.push(Action::Command("script.syncGenerated", json!({"item": app.ui.script.item})));
+        actions.push(Action::PreviewSync(output_params(app, app.ui.script.item, true)));
+    }
+
+    // The generated-output badge from the engine's status command.
+    if can_sync && let Ok(status) = app.session.execute("script.generatedStatus", output_params(app, app.ui.script.item, true)) {
+        let label = match status["status"].as_str() {
+            Some("upToDate") => tl!("Generated outputs up to date"),
+            Some("stale") => tl!("Generated outputs need syncing"),
+            Some("conflict") => tl!("Generated outputs have manual edits"),
+            _ => tl!("No generated outputs yet"),
+        };
+        Text::new(label).automation_key("script.generatedStatus").show(ui);
     }
 }
 

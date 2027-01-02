@@ -394,6 +394,7 @@ fn project() -> (Project, filmcraft_project::ItemId) {
             comment: String::new(),
             kind: MarkerKind::Comment,
             color: Label::Blue,
+            script: None,
         });
         q.markers.push(Marker {
             url: String::new(),
@@ -406,6 +407,7 @@ fn project() -> (Project, filmcraft_project::ItemId) {
             comment: "c".into(),
             kind: MarkerKind::Chapter,
             color: Label::Mango,
+            script: None,
         });
         let (_, ai) = q.find_item_mut(a1).unwrap();
         ai.effect_mut("volume").unwrap().params.insert("level".into(), Param::new(ParamValue::Float(-3.5)));

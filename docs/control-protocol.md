@@ -322,18 +322,29 @@ the document default; `script.inspect` returns these fields in `document`. `scri
 {item, sequence?, secondsPerLine?}` creates one timeline marker per non-empty script line (named
 from the role and line, starting where the previous line ends and spanning that line's target
 duration; `secondsPerLine` overrides pacing with one uniform duration) in one undo step, returning
-`markers` and `totalSeconds`. `script.createCaptions {item, sequence?, track?: id|name,
-format?, name?, replace?: bool, secondsPerLine?}` creates or reuses the **Script Captions** caption
-track and inserts one frame-snapped caption per non-empty line at the cumulative target timings
-(`replace` defaults to true, one undo step). `script.createClips {item, secondsPerLine?}` places
-one wrapped text graphic clip per non-empty line on the active sequence at those timings and
-durations (one undo step, up to 1000 clips). Generated captions and text clips carry a link to
-their script item and line; `script.syncGenerated {item}` updates them in place on the active
-sequence in one undo step after line, order or target-duration changes: existing outputs keep
-their IDs and caption settings/graphic design, new lines get new outputs, removed lines lose
-theirs, and manual outputs are untouched. It returns `{sequence, captions: {updated, added,
-removed}, clips: {updated, added, removed, ids?}, totalSeconds}` and refuses when nothing was
-generated from the script, a generated track is locked or retimed outputs would overlap.
+`markers` and `totalSeconds`, plus `updated`/`added`/`removed`; script markers are linked
+(`Marker::script`) and upserted per line without duplicates, while manual markers are untouched
+(`onConflict?: "overwrite"|"skip"|"error"` applies to hand-edited or untracked linked markers).
+`script.createCaptions {item, sequence?, track?: id|name, format?, name?, replace?: bool,
+secondsPerLine?}` creates or reuses the **Script Captions** caption track and inserts one
+frame-snapped caption per non-empty line at the cumulative target timings (`replace` defaults to
+true, one undo step). `script.createClips {item, sequence?, secondsPerLine?}` places one wrapped
+text graphic clip per non-empty line on the active or named sequence at those timings and
+durations (one undo step, up to 1000 clips). Generated markers, captions and text clips carry a
+link to their script item and line plus an optional `generated` stamp (`fingerprint`, `start`,
+`duration`). `script.syncGenerated {item, sequence?, targets?: "active"|"all", dryRun?: bool,
+onConflict?: "overwrite"|"skip"|"error"}` updates generated markers, captions and text clips in
+place in one undo step after line, order or target-duration changes: existing outputs keep their
+IDs and caption settings/graphic design, new lines get new outputs, removed lines lose theirs,
+and manual outputs are untouched. `dryRun: true` returns the preview without editing;
+`onConflict` chooses whether hand-edited or untracked outputs are overwritten (default), skipped
+or refused; `targets: "all"` targets every sequence holding generated outputs for the script.
+It returns `{item, dryRun, sequence | targets: "all", markers/captions/clips: {updated, added,
+removed, skipped?, ids?}, conflicts: [{kind, id, line, reason}], totalSeconds, sequences}` and
+refuses when nothing was generated for the script on the target, a generated track is locked or
+retimed outputs would overlap. `script.generatedStatus {item, sequence?, targets?}` reports the
+same outputs' state (`upToDate`, `stale`, `conflict`, `missing`), counts per kind, conflicts,
+locked tracks and lines without output without changing anything.
 `script.teleprompter {open?, play?, reset?, next?,
 prev?, follow?, fullscreen?, secondDisplay?}` opens/closes the Script panel's teleprompter,
 starts or pauses its target timer, resets it, steps lines manually, resumes target following,

@@ -868,6 +868,7 @@ mod tests {
             comment: "note".into(),
             kind: film::MarkerKind::Comment,
             color: Label::Green,
+            script: None,
         });
         project.custom_colors.push(film::HexColor([10, 11, 12]));
         project.custom_color_names.insert(film::HexColor([10, 11, 12]), "Palette".into());

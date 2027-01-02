@@ -3838,7 +3838,7 @@
 	Sync generated	Synchroniser les éléments générés
 	Update captions and text clips generated from this script in place; manual edits to timing and text are replaced	Mettre à jour sur place les sous-titres et clips texte générés depuis ce script ; les retouches manuelles du timing et du texte sont remplacées
 	Open a timeline sequence first	Ouvrir d'abord une séquence sur la timeline
-	Synced script outputs: captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed	Sorties du script synchronisées : sous-titres {captions_updated} mis à jour, {captions_added} ajoutés, {captions_removed} supprimés ; clips texte {clips_updated} mis à jour, {clips_added} ajoutés, {clips_removed} supprimés
+	Synced script outputs: markers {markers_updated} updated, {markers_added} added, {markers_removed} removed; captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed	Sorties du script synchronisées : marqueurs {markers_updated} mis à jour, {markers_added} ajoutés, {markers_removed} supprimés ; sous-titres {captions_updated} mis à jour, {captions_added} ajoutés, {captions_removed} supprimés ; clips texte {clips_updated} mis à jour, {clips_added} ajoutés, {clips_removed} supprimés
 	Render linked frame	Rendre l’image liée
 	Render the current frame from the linked source or its cache, falling back to the local compositor	Rendre l’image courante depuis la source liée ou son cache, avec repli sur le compositeur local
 	Rendered linked frame from EffectCraft	Image liée rendue depuis EffectCraft
@@ -4174,3 +4174,20 @@
 	Renamed expression preset to {name}	Préréglage d’expression renommé en {name}
 	Moved expression preset {name}	Préréglage d’expression déplacé : {name}
 	Presets pasted	Préréglages collés
+	Sync preview: {conflicts} generated output(s) were edited by hand or have no change stamp; {updated} to update, {added} to add, {removed} to remove	Aperçu de synchronisation : {conflicts} sortie(s) générée(s) ont été modifiées à la main ou n'ont pas de signature ; {updated} à mettre à jour, {added} à ajouter, {removed} à supprimer
+	{conflicts} generated output(s) were edited by hand or have no change stamp.	{conflicts} sortie(s) générée(s) ont été modifiées à la main ou n'ont pas de signature.
+	Update generated outputs?	Mettre à jour les sorties générées ?
+	Overwriting replaces their text and timing from the script. Keeping manual edits syncs only the other outputs.	Écraser remplace leur texte et leur timing depuis le script. Conserver les retouches ne synchronise que les autres sorties.
+	Markers: {markers_updated} to update, {markers_added} to add, {markers_removed} to remove; captions: {captions_updated} to update, {captions_added} to add, {captions_removed} to remove; text clips: {clips_updated} to update, {clips_added} to add, {clips_removed} to remove.	Marqueurs : {markers_updated} à mettre à jour, {markers_added} à ajouter, {markers_removed} à supprimer ; sous-titres : {captions_updated} à mettre à jour, {captions_added} à ajouter, {captions_removed} à supprimer ; clips texte : {clips_updated} à mettre à jour, {clips_added} à ajouter, {clips_removed} à supprimer.
+	Overwrite manual edits	Écraser les retouches
+	Keep manual edits	Conserver les retouches
+	Target sequence	Séquence cible
+	Active sequence	Séquence active
+	All generated sequences	Toutes les séquences générées
+	Generated outputs up to date	Sorties générées à jour
+	Generated outputs need syncing	Sorties générées à synchroniser
+	Generated outputs have manual edits	Sorties générées avec retouches manuelles
+	No generated outputs yet	Aucune sortie générée
+	Create or update one timeline marker per non-empty script line at its target timing; manual markers stay	Créer ou mettre à jour un marqueur de timeline par ligne non vide du script à son timing cible ; les marqueurs manuels restent
+	Choose Active sequence or one sequence to create outputs	Choisir la séquence active ou une séquence pour créer des sorties
+	Preview and update markers, captions and text clips generated from this script; edited outputs need a choice	Aperçu puis mise à jour des marqueurs, sous-titres et clips texte générés depuis ce script ; les sorties retouchées demandent un choix

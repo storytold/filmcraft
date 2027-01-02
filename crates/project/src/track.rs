@@ -37,6 +37,9 @@ pub struct Marker {
     pub comment: String,
     pub kind: MarkerKind,
     pub color: Label,
+    /// When generated from a script line, the script item, line and last generated text/timing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<crate::ScriptClipLink>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

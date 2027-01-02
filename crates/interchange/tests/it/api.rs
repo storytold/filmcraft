@@ -151,6 +151,7 @@ fn filmcraft_extensions_survive_aaf_and_omf_conversions() {
             comment: "note".into(),
             kind: MarkerKind::Comment,
             color: Label::Green,
+            script: None,
         });
         let (_, clip) = q.find_item_mut(v1).unwrap();
         clip.name = "Shot A".into();
@@ -271,6 +272,7 @@ fn filmcraft_extensions_survive_lossy_interchange_conversions() {
             comment: "note".into(),
             kind: MarkerKind::Comment,
             color: Label::Green,
+            script: None,
         });
         let (_, clip) = q.find_item_mut(v1).unwrap();
         clip.name = "Shot A".into();

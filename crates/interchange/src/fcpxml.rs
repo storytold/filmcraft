@@ -642,6 +642,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 comment: m.attribute("note").unwrap_or("").to_string(),
                 kind: if m.has_tag_name("chapter-marker") { MarkerKind::Chapter } else { MarkerKind::Comment },
                 color: if m.has_tag_name("chapter-marker") { Label::Mango } else { Label::Blue },
+                script: None,
             });
         }
         out

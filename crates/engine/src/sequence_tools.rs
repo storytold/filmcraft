@@ -1143,7 +1143,7 @@ fn add_marker(s: &mut Session, input: MarkerInput<'_>) -> Result<MarkerId> {
     let author = crate::commands::marker_author_p(params, cmd)?.unwrap_or_default();
     s.edit_sequence(label, |q, ctx, _| {
         let id = MarkerId(ctx.alloc());
-        q.markers.push(Marker { url: String::new(), author, custom_color, id, start, duration, name, comment, kind, color });
+        q.markers.push(Marker { url: String::new(), author, custom_color, id, start, duration, name, comment, kind, color, script: None });
         q.markers.sort_by_key(|m| m.start);
         Ok(id)
     })

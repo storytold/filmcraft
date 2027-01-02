@@ -182,7 +182,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         id: "social-media-script",
         category: ForkCategory::Script,
         title: "Social Media Script workspace and pacing",
-        description: "Script-led workspace with roles, Markdown import, target durations and generated markers, captions and text clips.",
+        description: "Script-led workspace with roles, Markdown import, target durations and generated markers, captions and text clips, with a target-sequence picker, linked-marker upsert, hand-edit detection by output stamps, sync preview with overwrite or keep choice, dry-run conflicts and multi-sequence sync.",
         commands: &[
             "script.setMode",
             "script.setRole",
@@ -193,6 +193,7 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
             "script.createCaptions",
             "script.createClips",
             "script.syncGenerated",
+            "script.generatedStatus",
             "window.workspace.socialmediascript",
         ],
         workspaces: &["Social Media Script"],

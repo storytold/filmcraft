@@ -653,6 +653,7 @@ fn marker_in(b: &mut Builder, m: &CMarker) -> Marker {
         comment: m.comment.clone(),
         kind: MarkerKind::Comment,
         color: m.color.as_deref().and_then(Label::from_name).unwrap_or(Label::Forest),
+        script: None,
     }
 }
 

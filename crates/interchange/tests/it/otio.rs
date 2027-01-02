@@ -189,6 +189,7 @@ fn project() -> (Project, filmcraft_project::ItemId) {
             comment: "c".into(),
             kind: MarkerKind::Comment,
             color: Label::Yellow,
+            script: None,
         });
         let (_, n) = q.find_item_mut(v2).unwrap();
         n.reverse = true;
@@ -206,6 +207,7 @@ fn project() -> (Project, filmcraft_project::ItemId) {
             comment: String::new(),
             kind: MarkerKind::Chapter,
             color: Label::Mango,
+            script: None,
         });
     }
     (p, s)

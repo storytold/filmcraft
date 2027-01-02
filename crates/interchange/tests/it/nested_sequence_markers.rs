@@ -30,6 +30,7 @@ fn nest_project(clip_has_marker: bool) -> (filmcraft_project::Project, filmcraft
             comment: String::new(),
             kind: MarkerKind::Comment,
             color: Label::Green,
+            script: None,
         });
     }
     let s = sequence(&mut p, "Outer", r, false);
@@ -48,6 +49,7 @@ fn nest_project(clip_has_marker: bool) -> (filmcraft_project::Project, filmcraft
             comment: String::new(),
             kind: MarkerKind::Comment,
             color: Label::Yellow,
+            script: None,
         });
     }
     (p, s, nest)

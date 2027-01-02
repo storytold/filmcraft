@@ -23,6 +23,7 @@ fn marker(start: i64, name: &str, rgb: Option<[u8; 3]>) -> Marker {
         comment: "note".into(),
         kind: MarkerKind::Comment,
         color: Label::Mango,
+        script: None,
     }
 }
 

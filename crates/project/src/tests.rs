@@ -488,6 +488,7 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
         comment: String::new(),
         kind: MarkerKind::Comment,
         color: Label::Iris,
+        script: None,
     };
     let mut v = Vec::new();
     for at in [0, 48] {
@@ -637,4 +638,39 @@ fn transition_progress_range_serializes_defaults_and_remaps_progress() {
     assert_eq!(tr.progress_at_fraction(f64::NAN), 0.2);
     tr.duration = Tick(0);
     assert_eq!(tr.progress(tr.start), 0.7);
+}
+
+#[test]
+fn script_generated_stamps_and_marker_links_stay_backward_compatible() {
+    let old_link: ScriptClipLink = serde_json::from_value(serde_json::json!({"script": 3, "line": 4})).unwrap();
+    assert_eq!(old_link, ScriptClipLink { script: ItemId(3), line: ScriptLineId(4), generated: None });
+    let link_json = serde_json::to_value(old_link).unwrap();
+    assert!(link_json.get("generated").is_none(), "an unstamped link omits the optional stamp: {link_json}");
+    let stamped =
+        ScriptClipLink { script: ItemId(3), line: ScriptLineId(4), generated: Some(ScriptOutputStamp { fingerprint: 7, start: Tick(10), duration: Tick(20) }) };
+    let round: ScriptClipLink = serde_json::from_value(serde_json::to_value(stamped).unwrap()).unwrap();
+    assert_eq!(round, stamped);
+
+    let marker = Marker {
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+        id: MarkerId(1),
+        start: Tick::ZERO,
+        duration: Tick::ZERO,
+        name: "M".into(),
+        comment: "C".into(),
+        kind: MarkerKind::Comment,
+        color: Label::Green,
+        script: Some(stamped),
+    };
+    let mut old_marker = serde_json::to_value(&marker).unwrap();
+    assert!(old_marker.get("script").is_some());
+    old_marker.as_object_mut().unwrap().remove("script");
+    let loaded: Marker = serde_json::from_value(old_marker).unwrap();
+    assert_eq!(loaded.script, None, "a marker saved before script links reads without a link");
+    let mut plain = loaded;
+    plain.script = None;
+    let saved = serde_json::to_value(&plain).unwrap();
+    assert!(saved.get("script").is_none(), "a manual marker omits the optional script link: {saved}");
 }

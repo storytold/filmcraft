@@ -4580,6 +4580,7 @@ fn append_capture_markers(pr: &mut filmcraft_project::Project, seq_id: filmcraft
             comment: String::new(),
             kind: MarkerKind::Comment,
             color: Label::Green,
+            script: None,
         });
     }
     if let Some(seq) = pr.sequence_mut(seq_id) {

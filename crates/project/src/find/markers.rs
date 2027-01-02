@@ -160,6 +160,7 @@ mod tests {
             comment: String::new(),
             kind: MarkerKind::Comment,
             color: Label::Green,
+            script: None,
         }
     }
 

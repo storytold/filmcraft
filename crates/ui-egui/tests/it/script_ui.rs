@@ -2458,6 +2458,122 @@ fn social_media_script_roles_and_markers_work_from_the_toolbar() {
     let _ = driver.rect("script.scene.combo");
 }
 
+#[test]
+fn social_media_script_sync_previews_conflicts_and_targets_sequences() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let script = driver.exec("script.importText", json!({"name":"Sync Flow","text":"[Hook] Alpha\n[Hook] Beta","format":"markdown"}))["item"].as_u64().unwrap();
+    let lines: Vec<_> = driver.exec("script.inspect", json!({"item":script}))["document"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["id"].as_u64().unwrap())
+        .collect();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(3);
+    let _ = driver.rect("script.targetSequence");
+    let badge_idle = driver.element("script.generatedStatus")["label"].clone();
+    assert!(badge_idle.as_str().is_some_and(|label| !label.is_empty()), "{badge_idle}");
+    let original = driver.harness.state().session.state.active_sequence.unwrap().0;
+
+    // Generate markers, captions and text clips on the active sequence, then the badge is up to date.
+    driver.ok("ui.click", json!({"id":"script.createMarkers"}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.createCaptions"}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.createClips"}));
+    driver.frames(4);
+    let badge_clean = driver.element("script.generatedStatus")["label"].clone();
+    assert_ne!(badge_clean, badge_idle, "the badge reflects that generated outputs now exist");
+
+    // A hand-edited generated caption and a script edit: the badge reports conflicts and Sync asks first.
+    {
+        let project = std::sync::Arc::make_mut(&mut driver.harness.state_mut().session.project);
+        let sequence = project.sequence_mut(filmcraft_project::ItemId(original)).unwrap();
+        let track = sequence.caption_tracks.iter_mut().find(|track| track.name == "Script Captions").unwrap();
+        track.captions[0].text = "Hand caption".into();
+    }
+    driver.exec("script.editLine", json!({"item":script,"line":lines[0],"text":"Alpha script"}));
+    driver.frames(3);
+    let badge_conflict = driver.element("script.generatedStatus")["label"].clone();
+    assert_ne!(badge_conflict, badge_clean, "the badge reports the hand edit");
+    driver.ok("ui.click", json!({"id":"script.syncGenerated"}));
+    driver.frames(4);
+    let inspect = driver.ok("ui.inspect", json!({}));
+    assert!(
+        inspect["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "script.syncConflict"),
+        "the sync preview opened its conflict prompt: {inspect}"
+    );
+    driver.ok("ui.click", json!({"id":"script.syncConflict.keep"}));
+    driver.frames(5);
+    let sequence = driver.harness.state().session.project.sequence(filmcraft_project::ItemId(original)).unwrap().clone();
+    let caption_track = sequence.caption_tracks.iter().find(|track| track.name == "Script Captions").unwrap();
+    assert_eq!(caption_track.captions[0].text, "Hand caption", "keeping manual edits preserves the hand-edited caption");
+    assert!(sequence.markers.iter().any(|marker| marker.comment == "Alpha script"), "the other generated outputs still sync");
+    assert!(sequence.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Alpha script"));
+    assert!(driver.harness.state().ui.status.chars().any(|c| c.is_ascii_digit()), "the sync counts are shown: {}", driver.harness.state().ui.status);
+    assert_eq!(driver.element("script.generatedStatus")["label"], badge_conflict, "keeping the hand edit leaves the conflict state");
+
+    // Choosing overwrite on the next preview replaces the hand edit and clears the conflict badge.
+    driver.ok("ui.click", json!({"id":"script.syncGenerated"}));
+    driver.frames(4);
+    driver.ok("ui.click", json!({"id":"script.syncConflict.overwrite"}));
+    driver.frames(5);
+    let sequence = driver.harness.state().session.project.sequence(filmcraft_project::ItemId(original)).unwrap();
+    let caption_track = sequence.caption_tracks.iter().find(|track| track.name == "Script Captions").unwrap();
+    assert_eq!(caption_track.captions[0].text, "Alpha script", "overwriting replaces the hand-edited caption");
+    assert_eq!(driver.element("script.generatedStatus")["label"], badge_clean, "overwriting clears the conflict and returns to up to date");
+
+    // Pick a named sequence as target while another sequence stays open.
+    let second = driver.exec("file.newSequence", json!({"name":"Second Cut","width":64,"height":36,"fps":24}))["sequence"].as_u64().unwrap();
+    driver.exec("sequence.open", json!({"item": original}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.targetSequence"}));
+    driver.ok("ui.click", json!({"id":format!("script.targetSequence.option.sequence.{second}")}));
+    driver.frames(3);
+    let original_markers = driver.harness.state().session.project.sequence(filmcraft_project::ItemId(original)).unwrap().markers.len();
+    driver.ok("ui.click", json!({"id":"script.createMarkers"}));
+    driver.frames(4);
+    assert_eq!(driver.harness.state().session.state.active_sequence.unwrap().0, original, "creating on a named sequence keeps the open sequence active");
+    assert_eq!(
+        driver.harness.state().session.project.sequence(filmcraft_project::ItemId(second)).unwrap().markers.len(),
+        2,
+        "markers are created on the chosen target sequence"
+    );
+    assert_eq!(
+        driver.harness.state().session.project.sequence(filmcraft_project::ItemId(original)).unwrap().markers.len(),
+        original_markers,
+        "the other sequence is untouched"
+    );
+
+    // All generated sequences disables creation and syncs every sequence holding outputs for the script.
+    driver.ok("ui.click", json!({"id":"script.targetSequence"}));
+    driver.ok("ui.click", json!({"id":"script.targetSequence.option.all"}));
+    driver.frames(3);
+    assert_eq!(driver.element("script.createMarkers")["enabled"], false, "creation needs one sequence");
+    driver.exec("script.editLine", json!({"item":script,"line":lines[0],"text":"Alpha all"}));
+    driver.frames(3);
+    driver.ok("ui.click", json!({"id":"script.syncGenerated"}));
+    driver.frames(6);
+    let second_markers: Vec<String> = driver
+        .harness
+        .state()
+        .session
+        .project
+        .sequence(filmcraft_project::ItemId(second))
+        .unwrap()
+        .markers
+        .iter()
+        .map(|marker| marker.comment.clone())
+        .collect();
+    assert!(second_markers.iter().any(|comment| comment == "Alpha all"), "all generated sequences sync markers: {second_markers:?}");
+    let original_sequence = driver.harness.state().session.project.sequence(filmcraft_project::ItemId(original)).unwrap();
+    let original_captions = original_sequence.caption_tracks.iter().find(|track| track.name == "Script Captions").unwrap();
+    assert_eq!(original_captions.captions[0].text, "Alpha all");
+    assert!(driver.harness.state().ui.status.chars().any(|c| c.is_ascii_digit()), "the sync counts are shown: {}", driver.harness.state().ui.status);
+    assert_eq!(driver.element("script.generatedStatus")["label"], badge_clean, "both sequences are up to date after syncing all");
+}
+
 /// The Script panel's teleprompter: target-paced scrolling, a timer against the target runtime,
 /// ahead/behind/over-target pacing, line stepping, follow mode and fullscreen.
 #[test]

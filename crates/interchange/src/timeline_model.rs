@@ -165,6 +165,7 @@ fn from_marker(marker: &shared::Marker) -> Result<film::Marker, serde_json::Erro
         url: marker.url.clone(),
         author: marker.author.clone(),
         custom_color: ext.get("custom_color").and_then(serde_json::Value::as_str).and_then(film::HexColor::parse).or(premiere),
+        script: None,
     })
 }
 

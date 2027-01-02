@@ -229,6 +229,7 @@ fn timecode_marker_and_in_point_sync_within_one_frame() {
             comment: String::new(),
             kind: MarkerKind::Comment,
             color: filmcraft_project::Label::Rose,
+            script: None,
         });
     }
     s.project = std::sync::Arc::new(p);

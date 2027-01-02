@@ -33,6 +33,7 @@ fn sample(rate: FrameRate, df: bool) -> (Project, ItemId) {
             comment: "take 3".into(),
             kind: MarkerKind::Comment,
             color: Label::Rose,
+            script: None,
         });
     }
     let s = sequence(&mut p, "Edit 1", rate, df);
@@ -65,6 +66,7 @@ fn sample(rate: FrameRate, df: bool) -> (Project, ItemId) {
             comment: "colour".into(),
             kind: MarkerKind::Comment,
             color: Label::Mango,
+            script: None,
         });
         let (_, c) = q.find_item_mut(a2).unwrap();
         c.effect_mut("volume").unwrap().params.insert("level".into(), Param::new(ParamValue::Float(-6.0)));

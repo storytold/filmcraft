@@ -239,6 +239,7 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
                 comment: String::new(),
                 kind: MarkerKind::Comment,
                 color: marker_color(color).unwrap_or(Label::Green),
+                script: None,
             });
         }
     }

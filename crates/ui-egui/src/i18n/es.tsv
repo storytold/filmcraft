@@ -3835,7 +3835,7 @@
 	Sync generated	Sincronizar elementos generados
 	Update captions and text clips generated from this script in place; manual edits to timing and text are replaced	Actualizar en el lugar los subtítulos y clips de texto generados desde este guion; las ediciones manuales de tiempo y texto se reemplazan
 	Open a timeline sequence first	Abre primero una secuencia en la línea de tiempo
-	Synced script outputs: captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed	Salidas del guion sincronizadas: subtítulos {captions_updated} actualizados, {captions_added} añadidos, {captions_removed} eliminados; clips de texto {clips_updated} actualizados, {clips_added} añadidos, {clips_removed} eliminados
+	Synced script outputs: markers {markers_updated} updated, {markers_added} added, {markers_removed} removed; captions {captions_updated} updated, {captions_added} added, {captions_removed} removed; text clips {clips_updated} updated, {clips_added} added, {clips_removed} removed	Salidas del guion sincronizadas: marcadores {markers_updated} actualizados, {markers_added} añadidos, {markers_removed} eliminados; subtítulos {captions_updated} actualizados, {captions_added} añadidos, {captions_removed} eliminados; clips de texto {clips_updated} actualizados, {clips_added} añadidos, {clips_removed} eliminados
 	Render linked frame	Renderizar fotograma vinculado
 	Render the current frame from the linked source or its cache, falling back to the local compositor	Renderizar el fotograma actual desde la fuente vinculada o su caché, con respaldo en el compositor local
 	Rendered linked frame from EffectCraft	Fotograma vinculado renderizado desde EffectCraft
@@ -4173,3 +4173,20 @@
 	Renamed expression preset to {name}	Ajuste preestablecido de expresión renombrado a {name}
 	Moved expression preset {name}	Ajuste preestablecido de expresión movido: {name}
 	Presets pasted	Ajustes preestablecidos pegados
+	Sync preview: {conflicts} generated output(s) were edited by hand or have no change stamp; {updated} to update, {added} to add, {removed} to remove	Vista previa de sincronización: {conflicts} salida(s) generada(s) se editaron a mano o no tienen marca de cambios; {updated} por actualizar, {added} por añadir, {removed} por eliminar
+	{conflicts} generated output(s) were edited by hand or have no change stamp.	{conflicts} salida(s) generada(s) se editaron a mano o no tienen marca de cambios.
+	Update generated outputs?	¿Actualizar las salidas generadas?
+	Overwriting replaces their text and timing from the script. Keeping manual edits syncs only the other outputs.	Sobrescribir reemplaza su texto y tiempos con los del guion. Conservar las ediciones manuales solo sincroniza las demás salidas.
+	Markers: {markers_updated} to update, {markers_added} to add, {markers_removed} to remove; captions: {captions_updated} to update, {captions_added} to add, {captions_removed} to remove; text clips: {clips_updated} to update, {clips_added} to add, {clips_removed} to remove.	Marcadores: {markers_updated} por actualizar, {markers_added} por añadir, {markers_removed} por eliminar; subtítulos: {captions_updated} por actualizar, {captions_added} por añadir, {captions_removed} por eliminar; clips de texto: {clips_updated} por actualizar, {clips_added} por añadir, {clips_removed} por eliminar.
+	Overwrite manual edits	Sobrescribir ediciones manuales
+	Keep manual edits	Conservar ediciones manuales
+	Target sequence	Secuencia de destino
+	Active sequence	Secuencia activa
+	All generated sequences	Todas las secuencias generadas
+	Generated outputs up to date	Salidas generadas al día
+	Generated outputs need syncing	Salidas generadas por sincronizar
+	Generated outputs have manual edits	Salidas generadas con ediciones manuales
+	No generated outputs yet	Aún no hay salidas generadas
+	Create or update one timeline marker per non-empty script line at its target timing; manual markers stay	Crear o actualizar un marcador de línea de tiempo por cada línea no vacía del guion en su tiempo objetivo; los marcadores manuales se conservan
+	Choose Active sequence or one sequence to create outputs	Elegir la secuencia activa o una secuencia para crear salidas
+	Preview and update markers, captions and text clips generated from this script; edited outputs need a choice	Vista previa y actualización de marcadores, subtítulos y clips de texto generados por este guion; las salidas editadas requieren una elección

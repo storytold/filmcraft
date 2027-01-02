@@ -122,12 +122,28 @@ script_id!(ScriptSlateId);
 script_id!(ScriptTakeId);
 script_id!(ScriptMarkId);
 
-/// Link from generated output (a caption or text graphic clip) back to its script item and line.
+/// Snapshot of the text and timing a script generation last wrote to an output. Comparing it
+/// with the current output tells a script sync whether the user edited the output by hand.
+/// Older projects have links without a stamp; those outputs are reported as untracked instead of
+/// being mistaken for clean outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptOutputStamp {
+    /// Stable fingerprint of the generated text (the marker name and comment for a marker).
+    pub fingerprint: u64,
+    pub start: Tick,
+    pub duration: Tick,
+}
+
+/// Link from generated output (a marker, caption or text graphic clip) back to its script item,
+/// line and last generated text/timing stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptClipLink {
     pub script: ItemId,
     pub line: ScriptLineId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<ScriptOutputStamp>,
 }
 
 /// How a script row is labelled and used: a lined screenplay with setups, takes and candles, or a

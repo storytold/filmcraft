@@ -22,6 +22,7 @@ fn project_with_media_marker(rate: FrameRate) -> (filmcraft_project::Project, fi
             comment: "on source".into(),
             kind: MarkerKind::Comment,
             color: Label::Green,
+            script: None,
         });
     }
     let s = sequence(&mut p, "Cut", rate, false);
