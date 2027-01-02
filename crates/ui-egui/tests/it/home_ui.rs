@@ -653,7 +653,7 @@ fn tab_goes_from_the_sidebar_buttons_to_the_page_before_the_community_links() {
 }
 
 /// In a window too short for the sidebar's buttons and the community links together, the links never cover New Project
-/// or Open Project…, which stay whole and clickable; in a tall one the links stand under them.
+/// or Open Project…, which stay whole and take a pointer press; in a tall one the links stand under them.
 #[test]
 fn the_community_links_never_cover_the_sidebar_buttons() {
     for height in [200.0, 360.0, 900.0] {
@@ -673,8 +673,16 @@ fn the_community_links_never_cover_the_sidebar_buttons() {
                 assert!(height < 900.0, "a tall window shows {link}");
             }
         }
+        // Pointer presses at each button's centre, so a link or anything else drawn over it would take the press.
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+        craft::host::Host::try_of_ctx(&d.harness.ctx).expect("host installed").with_files(files.clone()).install(&d.harness.ctx);
+        d.ok("ui.click", json!({"id": "home.file.open", "fx": 0.5, "fy": 0.5}));
+        d.frames(3);
+        assert_eq!(files.open(), 1, "at height {height} Open Project… asks for a file");
+        files.answer(craft::host::Picked::Cancelled);
+        d.frames(3);
         assert!(d.find_element("newProject.create").is_none(), "at height {height} the New Project dialog starts closed");
-        d.click("home.file.newProject");
+        d.ok("ui.click", json!({"id": "home.file.newProject", "fx": 0.5, "fy": 0.5}));
         d.frames(3);
         assert!(d.find_element("newProject.create").is_some(), "at height {height} New Project opens its dialog");
     }
