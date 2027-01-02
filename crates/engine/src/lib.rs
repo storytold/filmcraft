@@ -16,6 +16,7 @@ pub mod captions;
 pub mod clip_ops;
 pub mod color;
 pub mod commands;
+pub mod custom_actions;
 pub mod demo;
 pub mod doc_path;
 pub mod dolby_vision;
@@ -727,6 +728,10 @@ pub struct Session {
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
+    /// Set while a custom action runs, which may still be taken back: auto-save and playback are not
+    /// told of the project, and the analyses its steps would stop (job ids) are noted here, to be
+    /// stopped only if the run is kept.
+    pub(crate) uncommitted: Option<Vec<u64>>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
     /// ([`Session::read_anew`]).
     pub(crate) pending_reads: media_watch::PendingReads,
@@ -747,6 +752,8 @@ pub struct Session {
     pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
+    /// The action files of the data directory (`customActions.*`).
+    pub custom_actions: custom_actions::CustomActions,
     /// Cached graphics template library, invalidated when its directory changes.
     pub(crate) template_library: Option<Arc<Vec<graphic_templates::LibraryEntry>>>,
     /// Revision of the cached graphics template library.
@@ -913,6 +920,7 @@ impl Session {
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             stabilizer_jobs: Vec::new(),
+            uncommitted: None,
             pending_reads: Default::default(),
             transcribe_jobs: Vec::new(),
             media_revisions: Default::default(),
@@ -921,6 +929,7 @@ impl Session {
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
             export_presets: Default::default(),
+            custom_actions: Default::default(),
             template_library: None,
             template_library_revision: 0,
             export_queue: Default::default(),
@@ -978,6 +987,7 @@ impl Session {
         self.presets.set_dir(&cfg.data_dir);
         self.caption_style_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
+        self.custom_actions.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
@@ -1001,6 +1011,10 @@ impl Session {
     /// Tell the worker about the current project state if it changed (cheap: an `Arc` clone and a
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
+        // the outermost command tells the worker once the run is kept or taken back
+        if self.uncommitted.is_some() {
+            return;
+        }
         let dirty = self.is_dirty();
         let Some(p) = self.persistence.as_mut() else { return };
         let cur = autosave::Sent { revision: self.revision, saved_revision: self.saved_revision, path: self.path.clone() };
@@ -1220,8 +1234,11 @@ impl Session {
             self.log.push(panels::Level::Error, id, e.to_string());
         }
         self.sync_persistence();
-        // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
-        self.previews.live.publish_project(self.project.clone());
+        // playback reads the newest snapshot (mixer moves, mutes… are heard while playing); not the steps of a run
+        // that may still be taken back, which the command that started the run publishes once it is kept or undone
+        if self.uncommitted.is_none() {
+            self.previews.live.publish_project(self.project.clone());
+        }
         if r.is_ok() && journal {
             self.journal.push((id.to_string(), params));
             if self.journal.len() > 10_000 {
@@ -1907,6 +1924,8 @@ mod clip_mismatch_tests;
 mod clip_ops_tests;
 #[cfg(test)]
 mod color_tests;
+#[cfg(test)]
+mod custom_actions_tests;
 #[cfg(test)]
 mod dolby_vision_tests;
 #[cfg(test)]

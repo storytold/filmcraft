@@ -168,12 +168,12 @@ fn stop_pending(s: &Session, pj: &PendingStabilizer) {
 /// A job whose effect already lost its flag (the caller cleared it first) is found by its last
 /// known index.
 pub fn cancel(s: &mut Session, clip: ClipId, effect: usize) {
-    for pj in s.stabilizer_jobs.iter().filter(|j| j.clip == clip) {
-        match resolve(s, pj) {
-            Some(i) if i == effect => stop_pending(s, pj),
-            None if pj.effect == effect => stop_pending(s, pj),
-            _ => {}
-        }
+    let found: Vec<u64> =
+        s.stabilizer_jobs.iter().filter(|pj| pj.clip == clip && resolve(s, pj).map_or(pj.effect == effect, |i| i == effect)).map(|pj| pj.job).collect();
+    // a worker that was told to stop cannot be started again: not before the change is kept
+    match &mut s.uncommitted {
+        Some(held) => held.extend(found),
+        None => found.into_iter().for_each(|job| cancel_job(s, job)),
     }
 }
 
