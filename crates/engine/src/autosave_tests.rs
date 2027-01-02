@@ -376,6 +376,42 @@ fn auto_save_ring_rotates_and_can_save_the_project() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The number of auto-saves to keep is in a preferences file that cannot be read: the default number deletes none of
+/// them, also after another setting is saved. A number the user sets counts again.
+#[test]
+fn unread_preferences_delete_no_auto_saves() {
+    let unusable = json!({"autoSave": {"maxVersions": "fifty"}}).to_string();
+    let read = json!({"autoSave": {"maxVersions": 20}}).to_string();
+    for (file, kept) in [("{not json", 26), (unusable.as_str(), 26), (r#"{"autoSave": 5}"#, 26), (read.as_str(), 20)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        std::fs::write(dir.join("preferences.json"), file).unwrap();
+        let mut s = demo();
+        let saves = dir.join(filmcraft_format::autosave::AUTO_SAVE_DIR);
+        std::fs::create_dir_all(&saves).unwrap();
+        for n in 0..25 {
+            std::fs::write(saves.join(filmcraft_format::autosave::auto_save_name(&s.project.name, 1_700_000_000 + n * 60, 0)), b"older").unwrap();
+        }
+        start(&mut s, dir);
+        s.execute("prefs.set", json!({"key": "timeline.playAfterRendering", "value": false})).unwrap();
+        let auto_save = |s: &mut Session, seconds: f64| {
+            s.execute("sequence.addEdit", json!({"seconds": seconds})).unwrap();
+            s.execute("file.autoSaveNow", json!({})).unwrap();
+            std::fs::read_dir(&saves).unwrap().count()
+        };
+        assert_eq!(auto_save(&mut s, 1.0), kept, "{file}");
+        // nor does the copy made of unsaved changes before another project replaces them
+        s.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+        assert!(s.execute("file.openDemoProject", json!({})).unwrap()["snapshot"].is_string());
+        assert_eq!(std::fs::read_dir(&saves).unwrap().count(), if kept == 26 { 27 } else { kept }, "{file}");
+        for value in [3, 20] {
+            s.execute("prefs.set", json!({"key": "autoSave.maxVersions", "value": value})).unwrap();
+        }
+        assert_eq!(auto_save(&mut s, 3.0), 20, "{file}: a number the user sets counts again");
+        s.shutdown();
+    }
+}
+
 #[test]
 fn scan_keeps_snapshot_when_session_metadata_is_unreadable() {
     // #894: a stale session with a snapshot must not be deleted because session.json is missing

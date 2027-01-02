@@ -418,6 +418,12 @@ inside the project's own folder or was chosen in Scratch Disks on this computer 
 project opens. Folders on another computer or a device are never used.
 
 Preferences are stored in `<data dir>/preferences.json`. The `prefs.*` commands read and change them.
+A value this version cannot use goes back to its default and leaves the others as they are. The file is
+kept in a copy like [the preset files](#preset-files-that-cannot-be-read-whole), and you are told once
+when a value could not be used or a newer version wrote it. When the file cannot be opened or copied,
+changes last for the session only. That is also so when there are 100 different copies already: move the
+old copies away and start FilmCraft again. While the Maximum Project Versions of the file cannot be read,
+no auto-save is deleted until you set another number or start FilmCraft again with preferences it can read.
 
 ## Crash recovery
 
@@ -468,6 +474,26 @@ without asking; the changes stay available through File ▸ Recover Unsaved Chan
 Support/FilmCraft` on macOS, `%APPDATA%\FilmCraft` on Windows, and `$XDG_DATA_HOME/filmcraft` or
 `~/.local/share/filmcraft` elsewhere. A `portable.txt` file next to the executable (the Windows
 portable zip ships one) makes it `data` next to the executable instead.
+
+### Preset files that cannot be read whole
+
+When the user's export presets (`<data dir>/export-presets.json`), their effect presets
+(`effect-presets.json`) or the index of the preset folder (`effect-preset-library.json`) cannot be read
+whole at the start, FilmCraft keeps the file as it was in `<file>.unreadable` (then `.unreadable.1`, …
+up to 100 copies) before it saves over it, and tells you once. On Unix only you can read the copy; on
+Windows it has the permissions its folder gives. The presets it can read stay in the list. None of them
+can be read from a file that is neither valid JSON nor a Premiere preset file, or whose `version` this
+version does not know: the list is then empty, and the presets are in the copy only.
+
+A file that reads but has settings this version does not have is copied the same way without a message;
+when there are 100 copies already, it is saved over without another one. Any other file that cannot be
+opened or copied is left as it is, and changes to those presets are not saved, until FilmCraft starts
+again and can read it; each start says so. The preset folder is not scanned while its index is left as it
+is. The check is made at the start only: a save does not look at what another window or program wrote to
+the file since.
+
+To go back to such a copy by hand, with a FilmCraft version that can read it: quit FilmCraft, move the
+current file elsewhere, and rename the copy to the file's name without `.unreadable`.
 
 ### Effect Presets
 
