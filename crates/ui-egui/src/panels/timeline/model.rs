@@ -275,9 +275,12 @@ impl<'a> SequenceModel<'a> {
         (preview.item(it.id).unwrap_or(it), start, dur, track)
     }
 
-    /// The whole media under `it`, on the timeline, when it is shown at `start`.
+    /// The whole media under `it`, on the timeline, when it is shown at `start`. None when the engine gives the media no
+    /// end (`media_duration`): a still, a matte, Transparent Video or an adjustment layer trims as far as the track lets it.
     fn media_span(&self, it: &TrackItem, start: Tick) -> Option<TimeRange> {
-        media_span(it, self.app.session.project.item(it.item)?.duration(), start)
+        let session = &self.app.session;
+        filmcraft_engine::media_duration(&session.project, &session.media, it.item)?;
+        media_span(it, session.project.item(it.item)?.duration(), start)
     }
 
     /// `it` as `track` shows it; `copy`: the ghost of the copy a copying drag makes of it, where the copy lands. While
