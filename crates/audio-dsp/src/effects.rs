@@ -16,7 +16,7 @@ mod stft;
 pub(crate) mod time;
 pub(crate) mod util;
 
-pub(crate) use channel::{Amplify, Balance, ChannelVolume, Invert, Route, Routing};
+pub(crate) use channel::{Amplify, Balance, Bleep, ChannelVolume, Invert, Route, Routing};
 pub(crate) use declick::ClickRemover;
 pub(crate) use dynamics::Gate;
 pub use dynamics::{Compressor, Limiter};
@@ -87,6 +87,7 @@ static REGISTRY: &[EffectInfo] = &[
     entry!("delay", "Delay", Time, Delay),
     entry!("reverb", "Reverb", Time, Reverb),
     entry!("amplify", "Amplify", Channel, Amplify),
+    entry!("bleep", "Bleep", Channel, Bleep),
     entry!("channel_volume", "Channel Volume", Channel, ChannelVolume),
     entry!("balance", "Balance / Pan", Channel, Balance),
     entry!("invert", "Invert", Channel, Invert),
@@ -169,6 +170,40 @@ mod tests {
     use super::*;
     use crate::Unit;
     use crate::testutil::*;
+
+    #[test]
+    fn bleep_replaces_both_channels_and_keeps_phase_across_blocks() {
+        let mut tone = create_effect("bleep", 48_000.0, 2).unwrap();
+        let mut left = [f32::NAN; 49];
+        let mut right = [1.0; 49];
+        tone.process_at(-48, &mut [&mut left[..13], &mut right[..13]]);
+        tone.process(&mut [&mut left[13..], &mut right[13..]]);
+        assert_eq!(left, right);
+        assert_eq!(left[0], left[48]);
+        assert!((left[12] - crate::db_to_gain(-18.0)).abs() < 1e-6);
+        assert!((left[36] + left[12]).abs() < 1e-6);
+        tone.set_param("level", -96.0);
+        tone.reset();
+        tone.process_at(i64::MIN, &mut [&mut left]);
+        assert_eq!(left, [0.0; 49]);
+        for rate in [0.0, f32::NAN, f32::INFINITY, f32::MAX] {
+            create_effect("bleep", rate, 1).unwrap().process_at(i64::MAX, &mut [&mut left]);
+            assert!(left.iter().all(|v| v.is_finite()));
+        }
+    }
+
+    #[test]
+    fn bleep_in_51_sounds_in_the_centre_only() {
+        let mut tone = create_effect("bleep", 48_000.0, 6).unwrap();
+        let mut buf = vec![vec![0.5f32; 480]; 6];
+        let mut channels: Vec<&mut [f32]> = buf.iter_mut().map(|c| &mut c[..]).collect();
+        tone.process_at(0, &mut channels);
+        for (c, samples) in buf.iter().enumerate() {
+            let peak = samples.iter().fold(0f32, |m, v| m.max(v.abs()));
+            let want = if c == 2 { crate::db_to_gain(-18.0) } else { 0.0 };
+            assert!((peak - want).abs() < 1e-6, "channel {c}: {peak}");
+        }
+    }
 
     const SR: f32 = 48000.0;
 

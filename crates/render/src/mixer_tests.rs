@@ -225,6 +225,22 @@ fn effect_and_pan_automation_on_the_block_grid() {
     assert!(whole[1][0].abs() < 1e-6 && whole[0][4799].abs() < 1e-3);
 }
 
+/// Bleep as an insert of a track or the Mix: a seek lands on the same tone, at any sample.
+#[test]
+fn bleep_on_a_track_or_the_mix_keeps_its_phase_after_a_seek() {
+    for on_mix in [false, true] {
+        let mut r = Rig::new(&[noise]);
+        let bleep = filmcraft_project::find_effect("bleep").unwrap().instance();
+        if on_mix {
+            r.p.sequence_mut(r.seq).unwrap().master_effects.push(bleep)
+        } else {
+            r.track(0).effects.push(bleep)
+        }
+        let all = mix_all(&r, 24_013, 4096);
+        assert_eq!(mix_all(&r, 24_714, 813)[0], all[0][701..1514], "on the Mix: {on_mix}");
+    }
+}
+
 #[test]
 fn clip_volume_and_track_automation_both_apply() {
     let mut r = Rig::new(&[dc]);

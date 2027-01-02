@@ -339,6 +339,24 @@ fn mix(p: &Project, seq: ItemId, map: &SourceMap, start: i64, n: usize) -> Vec<f
 }
 
 #[test]
+fn dialogue_bleep_replaces_the_signal_even_after_a_seek() {
+    let (mut p, seq, map) = tone_with(&[("bleep", &[])]);
+    let start = 24_013;
+    let all = mix(&p, seq, &map, start, 4096);
+    let part = mix(&p, seq, &map, start + 701, 813);
+    assert_eq!(part, all[701..1514]);
+    let peak = all.iter().fold(0f32, |m, s| m.max(s.abs()));
+    assert!(peak > 0.1 && peak < 0.14, "{peak}");
+    // Changing what enters Bleep must not change what can be heard.
+    let (loud, other, sources) = tone_with(&[("amplify", &[("gain", 18.0)]), ("bleep", &[])]);
+    assert_eq!(all, mix(&loud, other, &sources, start, 4096));
+    let clip = &mut p.sequence_mut(seq).unwrap().audio_tracks[0].items[0];
+    clip.effects.iter_mut().find(|e| e.effect == "bleep").unwrap().enabled = false;
+    let (clean, other, sources) = tone_with(&[]);
+    assert_eq!(mix(&p, seq, &map, start, 4096), mix(&clean, other, &sources, start, 4096));
+}
+
+#[test]
 fn audio_fx_limiter_holds_ceiling() {
     // +30 dB boost via Amplify (tone at +10 dBFS), then a −6 dB hard limiter.
     let (p, seq, map) = tone_with(&[("amplify", &[("gain", 30.0)]), ("hard_limiter", &[("max", -6.0)])]);

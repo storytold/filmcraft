@@ -703,7 +703,7 @@ fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus
         }
         let mut ch: Vec<&mut [f32]> = buf.iter_mut().map(|c| &mut c[i..end]).collect();
         for d in chain.iter_mut() {
-            d.process(&mut ch);
+            d.process_at(pos, &mut ch);
         }
         i = end;
     }

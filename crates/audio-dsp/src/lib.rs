@@ -136,6 +136,11 @@ pub trait AudioEffect: Send {
     /// Process one block in place. All channel slices must have the same length (the shortest
     /// length is used otherwise). Zero-length blocks are allowed.
     fn process(&mut self, channels: &mut [&mut [f32]]);
+    /// Process a block at a particular sample position. Tone generators use the position to
+    /// recover their phase after seeking. Ordinary processors only need the samples.
+    fn process_at(&mut self, _start_sample: i64, channels: &mut [&mut [f32]]) {
+        self.process(channels);
+    }
     /// Processing latency in samples (look-ahead / STFT delay) for delay compensation.
     fn latency(&self) -> usize {
         0
