@@ -1220,6 +1220,40 @@ fn vr_gradient_count_preserves_saved_points_and_ignores_hidden_ones() {
 }
 
 #[test]
+fn vr_fractal_noise_changes_seed_and_rotates_the_same_pattern_in_both_eyes() {
+    let id = "vr_fractal_noise";
+    let view = picture(64, 32);
+    let mut e = inst(id);
+    let original = run(id, &e, &view, &cx());
+    let mut saved = e.clone();
+    for key in ["seed", "pan", "tilt", "roll"] {
+        saved.params.remove(key);
+    }
+    assert!(run(id, &saved, &view, &cx()) == original);
+    setf(&mut e, "seed", 17.);
+    let seeded = run(id, &e, &view, &cx());
+    assert!(max_diff(&seeded, &original) > 0.1);
+    assert!(run(id, &e, &view, &cx()) == seeded);
+
+    // These rotations land on pixel centres, including across the panorama join.
+    for (axis, degrees) in [("pan", 90.), ("tilt", 180.), ("roll", 180.)] {
+        let mut sphere = inst("vr_rotate_sphere");
+        setf(&mut sphere, axis, degrees);
+        let expected = run("vr_rotate_sphere", &sphere, &seeded, &cx());
+        let mut turned = e.clone();
+        setf(&mut turned, axis, degrees);
+        set(&mut turned, "frame_layout", ParamValue::Choice(2));
+        let pair = run(id, &turned, &picture(view.w * 2, view.h), &cx());
+        for y in 0..view.h {
+            for x in 0..view.w {
+                assert!((pair.get(x, y)[0] - expected.get(x, y)[0]).abs() < 1e-4, "{axis} at ({x}, {y})");
+                assert_eq!(pair.get(x, y), pair.get(x + view.w, y));
+            }
+        }
+    }
+}
+
+#[test]
 fn vr_rotate_sphere_pans_exactly() {
     let img = picture(64, 32);
     let mut e = inst("vr_rotate_sphere");
