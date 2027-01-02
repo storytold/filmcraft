@@ -4,7 +4,7 @@
 
 use std::sync::mpsc::{Sender, channel};
 
-use crate::support::demo_session;
+use crate::support::{demo_session, in_browser_dir};
 use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
@@ -102,8 +102,11 @@ impl Driver {
 
     /// [`Driver::new`] with `files` answering the file dialogs.
     fn with_files(source: u64, files: std::sync::Arc<dyn craft::host::Files>) -> Self {
+        Self::with_session(demo_session(), source, files)
+    }
+
+    fn with_session(mut s: Session, source: u64, files: std::sync::Arc<dyn craft::host::Files>) -> Self {
         native_host();
-        let mut s = demo_session();
         s.execute("file.newSequence", json!({"name": "Native", "width": 1280, "height": 720, "fps": 24})).unwrap();
         s.prefs.timeline.clip_mismatch_warning = false;
         s.execute("source.open", json!({"item": source})).unwrap();
@@ -430,6 +433,79 @@ fn drag_from_a_native_window_to_the_main_timeline(panel: &str, from: &str) {
     window_frame(&mut d, vec![button(to, false)]);
     d.frames(3);
     assert_eq!(clips(&d), 1, "status: {}", d.app().ui.status);
+}
+
+/// Shift+8 from an OS child window makes the docked Media Browser the next keyboard target.
+#[test]
+fn a_floating_source_shortcut_focuses_the_docked_media_browser() {
+    use filmcraft_ui_egui::dock::{LayoutExt as _, PanelKind};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("native-browser.wav");
+    std::fs::write(&media, filmcraft_media::wav::write_wav16(&[0.0; 9_600], 2, 48_000)).unwrap();
+    let media = media.to_string_lossy().into_owned();
+    let mut d = Driver::with_session(in_browser_dir(demo_session(), dir.path()), 5, filmcraft_ui_egui::framework::HostServices::headless().files);
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.ok("engine.execute", json!({"command": "mediaBrowser.select", "params": {"paths": [&media]}}));
+    d.float("Source", [900.0, 120.0, 680.0, 420.0]);
+    assert!(d.element("panel.Source")["window"].is_u64(), "Source is a native child");
+    assert!(d.app().ui.dock.is_docked(PanelKind::MediaBrowser));
+    d.ok("ui.set", json!({"focused": "Source"}));
+    assert_eq!(d.app().ui.focused, PanelKind::Source);
+
+    let root = egui::ViewportId::ROOT;
+    let raw = d.harness.input_mut();
+    raw.focused = false;
+    raw.viewports.get_mut(&root).unwrap().focused = Some(false);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+
+    // The harness schedules its own root frames. Observe the dock's separate
+    // repaint request, which is what would wake an idle native root window.
+    let dock_repaint = Arc::new(AtomicBool::new(false));
+    let observed_repaint = Arc::clone(&dock_repaint);
+    d.harness.ctx.on_begin_pass(
+        "native shortcut root repaint",
+        Arc::new(move |ui| {
+            let ctx = ui.ctx();
+            if ctx.viewport_id() == root && ctx.repaint_causes().iter().any(|cause| cause.file.ends_with("dock_ui.rs")) {
+                observed_repaint.store(true, Ordering::Relaxed);
+            }
+        }),
+    );
+    d.frames(2);
+    assert!(!dock_repaint.load(Ordering::Relaxed), "the idle child sends no dock repaint request");
+
+    let shift = egui::Modifiers { shift: true, ..egui::Modifiers::NONE };
+    window_frame(&mut d, vec![key_event(egui::Key::Num8, true, shift)]);
+    assert_eq!(d.app().ui.focused, PanelKind::Source, "forwarded keys wait for root input");
+
+    d.frames(1);
+    assert!(dock_repaint.load(Ordering::Relaxed), "the forwarded child shortcut requests a root repaint");
+    assert_eq!(d.app().ui.focused, PanelKind::MediaBrowser);
+    assert!(
+        d.harness.output().viewport_output.get(&root).unwrap().commands.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::Focus)),
+        "the docked browser requests OS keyboard focus for the root"
+    );
+    assert_eq!(d.app().session.browser.selection.as_slice(), std::slice::from_ref(&media));
+    assert!(filmcraft_engine::media_browser::item_for_path(&d.app().session, &media).is_none(), "selecting the file has not imported it");
+    let item_count = d.app().session.project.items.len();
+
+    // The stand-in reports the OS focus transfer before the next physical key.
+    WINDOW.with(|w| w.borrow_mut().focused = false);
+    let raw = d.harness.input_mut();
+    raw.focused = true;
+    raw.viewports.get_mut(&root).unwrap().focused = Some(true);
+    raw.events.push(key_event(egui::Key::O, true, shift));
+    d.frames(2);
+
+    let session = &d.app().session;
+    let item = filmcraft_engine::media_browser::item_for_path(session, &media).expect("the root shortcut opens the selected browser file");
+    assert_eq!(session.state.source_item, Some(item));
+    assert_eq!(session.project.items.len(), item_count + 1);
 }
 
 /// The window's events for its next frame, and that frame.
