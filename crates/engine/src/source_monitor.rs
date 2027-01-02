@@ -401,6 +401,48 @@ mod tests {
         assert_eq!(s.state.source_playhead, view.rate.snap(it.source_in));
         assert!(s.execute("source.open", json!({"clip": u64::MAX})).is_err());
     }
+    /// Mark In past the Source Out drops the Out, so the range runs from the new In to the end of
+    /// the clip; Mark Out before the In drops the In, so it runs from the start to the new Out.
+    /// Each is one undo step, and neither touches the sequence's own marks.
+    #[test]
+    fn a_source_mark_past_the_other_one_clears_it() {
+        let view = |s: &Session| source_view(s, ItemId(5)).unwrap();
+        for (is_in, at, cleared) in [(true, 120, "out"), (false, 10, "in")] {
+            let mut s = fixture();
+            let rate = view(&s).rate;
+            s.execute("project.setMarks", json!({"item":5,"in":rate.tick_of(48).0,"out":rate.tick_of(95).0})).unwrap();
+            let before = s.project.to_json();
+            let sequence = s.active_sequence().cloned();
+            let t = rate.tick_of(at);
+            s.execute(if is_in { "markers.markIn" } else { "markers.markOut" }, json!({"target":"source","time":t.0})).unwrap();
+            let v = view(&s);
+            let range = v.selected_range();
+            if is_in {
+                assert_eq!((v.mark_in, v.mark_out), (Some(t), None), "Mark In past the Out clears the Out");
+                assert_eq!((range.start, range.end()), (t, v.end), "the range runs from the new In to the end of the clip");
+            } else {
+                assert_eq!((v.mark_in, v.mark_out), (None, Some(t)), "Mark Out before the In clears the In");
+                assert_eq!((range.start, range.end()), (v.start, t + rate.frame_duration()), "the range runs from the start to the new Out");
+            }
+            assert_eq!(s.active_sequence().cloned(), sequence, "{cleared}: the sequence's marks stay");
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.project.to_json(), before, "{cleared}: one undo brings both marks back");
+        }
+    }
+    /// A Source mark on the near side of the other one, or on its frame, keeps both marks.
+    #[test]
+    fn a_source_mark_inside_the_range_keeps_the_other_one() {
+        for (is_in, at) in [(true, 60), (true, 95), (false, 80), (false, 48)] {
+            let mut s = fixture();
+            let rate = source_view(&s, ItemId(5)).unwrap().rate;
+            s.execute("project.setMarks", json!({"item":5,"in":rate.tick_of(48).0,"out":rate.tick_of(95).0})).unwrap();
+            let t = rate.tick_of(at);
+            s.execute(if is_in { "markers.markIn" } else { "markers.markOut" }, json!({"target":"source","time":t.0})).unwrap();
+            let v = source_view(&s, ItemId(5)).unwrap();
+            let expected = if is_in { (Some(t), Some(rate.tick_of(95))) } else { (Some(rate.tick_of(48)), Some(t)) };
+            assert_eq!((v.mark_in, v.mark_out), expected, "mark {} at frame {at}", if is_in { "In" } else { "Out" });
+        }
+    }
     #[test]
     fn invalid_marker_parameters_do_not_edit_the_project() {
         let mut s = fixture();
