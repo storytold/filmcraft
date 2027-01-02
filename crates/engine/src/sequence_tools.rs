@@ -806,6 +806,13 @@ fn placement(p: &Value, key: &str, letter: char, len: usize) -> Result<usize> {
     after.filter(|n| *n <= len).ok_or_else(|| bad(cmd, format!("`{key}` must be \"first\", a track ({letter}1–{letter}{len}) or how many tracks come before")))
 }
 
+/// Number the tracks of `q` again after some were deleted, as [`renumber`] does.
+pub(crate) fn renumber_tracks(q: &mut Sequence) {
+    renumber(&mut q.video_tracks, "Video");
+    renumber(&mut q.audio_tracks, "Audio");
+    renumber(&mut q.submix_tracks, "Submix");
+}
+
 /// Give the tracks that still carry a default name (`<prefix> <number>`) the number of their
 /// place, as Premiere numbers its tracks; a track the user named keeps its name.
 fn renumber(tracks: &mut [filmcraft_project::Track], prefix: &str) {
@@ -968,6 +975,7 @@ fn delete_tracks(s: &mut Session, p: &Value) -> Result<Value> {
         q.video_tracks.retain(|t| !doomed.contains(&t.id));
         q.audio_tracks.retain(|t| !doomed.contains(&t.id));
         q.caption_tracks.retain(|t| !doomed.contains(&t.id));
+        renumber_tracks(q);
         st.selection.retain(|c| q.find_item(*c).is_some());
         st.caption_selection.retain(|c| q.find_caption(*c).is_some());
         if let Some(tg) = st.targeting.get_mut(&seq_id) {

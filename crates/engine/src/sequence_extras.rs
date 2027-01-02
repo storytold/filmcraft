@@ -459,6 +459,7 @@ pub fn simplify_sequence(proj: &filmcraft_project::Project, q: &mut Sequence, o:
             removed_tracks += n - tracks.len();
         }
     }
+    crate::sequence_tools::renumber_tracks(q);
     json!({"removedClips": removed_clips, "removedEffects": removed_effects, "movedClips": moved, "closedGaps": closed.0, "removedTracks": removed_tracks})
 }
 

@@ -3164,6 +3164,7 @@ fn build() -> Vec<CommandSpec> {
             s.edit_sequence("Delete Track", |q, _, _| {
                 q.video_tracks.retain(|t| t.id != tr);
                 q.audio_tracks.retain(|t| t.id != tr);
+                crate::sequence_tools::renumber_tracks(q);
                 Ok(())
             })?;
             Ok(Value::Null)

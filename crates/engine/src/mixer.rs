@@ -825,6 +825,7 @@ fn delete_submix(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.edit_sequence("Delete Submix Track", move |q, _, _| {
         q.submix_tracks.retain(|t| t.id != id);
+        crate::sequence_tools::renumber_tracks(q);
         // re-route everything that fed it to the Mix and drop sends to it
         for sid in q.strip_ids() {
             q.with_strip_mut(sid, |t| {

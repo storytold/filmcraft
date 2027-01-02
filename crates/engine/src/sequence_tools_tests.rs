@@ -551,6 +551,47 @@ fn delete_tracks_removes_caption_tracks() {
     assert_eq!(s.active_sequence().unwrap().caption_tracks.len(), n0 + 3);
 }
 
+/// A track that still has its default name is called by its place after tracks below it go, as it
+/// is after tracks are added. A name the user gave stays.
+#[test]
+fn tracks_are_numbered_again_when_one_is_deleted() {
+    let mut s = Session::default();
+    let new_sequence = |s: &mut Session| {
+        s.execute("file.newSequence", json!({"name": "Test", "video": 3, "audio": 3})).unwrap();
+        s.edit_sequence("Rename Track", |q, _, _| {
+            q.audio_tracks[1].name = "Music".into();
+            Ok(())
+        })
+        .unwrap();
+    };
+    let names = |s: &Session, tracks: fn(&filmcraft_project::Sequence) -> &Vec<filmcraft_project::Track>| {
+        tracks(s.active_sequence().unwrap()).iter().map(|t| t.name.clone()).collect::<Vec<_>>()
+    };
+    for commands in [
+        vec![("sequence.deleteTracks", json!({"video": "V1", "audio": "A1"}))],
+        vec![("sequence.deleteTrack", json!({"track": "V1"})), ("sequence.deleteTrack", json!({"track": "A1"}))],
+    ] {
+        new_sequence(&mut s);
+        for (command, params) in commands {
+            s.execute(command, params).unwrap();
+        }
+        assert_eq!(names(&s, |q| &q.video_tracks), ["Video 1", "Video 2"]);
+        assert_eq!(names(&s, |q| &q.audio_tracks), ["Music", "Audio 2"]);
+    }
+    // Simplify Sequence deletes the empty tracks of its copy
+    let (mut s, bars) = fresh();
+    place(&mut s, bars, "V2", 0, 0, 24);
+    s.execute("sequence.simplify", json!({})).unwrap();
+    assert_eq!((names(&s, |q| &q.video_tracks), names(&s, |q| &q.audio_tracks)), (vec!["Video 1".to_string()], vec!["Audio 1".to_string()]));
+    // a submix added after another was deleted does not get the name of one that is there
+    for _ in 0..3 {
+        s.execute("mixer.addSubmix", json!({})).unwrap();
+    }
+    s.execute("mixer.deleteSubmix", json!({"strip": "S2"})).unwrap();
+    s.execute("mixer.addSubmix", json!({})).unwrap();
+    assert_eq!(names(&s, |q| &q.submix_tracks), ["Submix 1", "Submix 2", "Submix 3"]);
+}
+
 #[test]
 fn split_points_on_the_sequence() {
     let (mut s, bars) = fresh();
