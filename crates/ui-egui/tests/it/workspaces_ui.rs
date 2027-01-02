@@ -366,6 +366,83 @@ fn a_projects_own_track_heights_win_over_the_kept_setup() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// What the Timeline lets the user set comes back as it was set: a pane dragged shut (the line between video and
+/// audio at an end) and headers wider than most.
+#[test]
+fn a_timeline_pane_dragged_shut_and_wide_headers_come_back() {
+    let data = data_dir("timeline-ends");
+    for (split, header) in [(1.0, 900.0), (0.0, 260.0)] {
+        let mut d = Driver::launch(&data);
+        d.frames(2);
+        {
+            let tv = &mut d.app().ui.timeline;
+            (tv.split, tv.header_w) = (split, header);
+        }
+        d.frames(3);
+        let kept = (d.app().ui.timeline.split, d.app().ui.timeline.header_w);
+        assert_eq!(kept, (split, header), "premise: the Timeline itself takes this set-up");
+        eframe::App::on_exit(d.app());
+        drop(d);
+        let mut d = Driver::launch(&data);
+        d.frames(3);
+        assert_eq!((d.app().ui.timeline.split, d.app().ui.timeline.header_w), (split, header));
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Headers kept from a wide window leave the clips room in a narrow one, and are as wide as before back in the wide one.
+#[test]
+fn wide_headers_leave_the_lanes_room_in_a_narrow_window() {
+    let data = data_dir("timeline-narrow");
+    std::fs::write(data.join("timeline.json"), r#"{"headerWidth": 1200.0}"#).unwrap();
+    let open = |width: f32| {
+        let mut session = demo_session();
+        session.prefs_path = Some(data.join("preferences.json"));
+        let mut d = Driver::open(session, builder().with_size(egui::vec2(width, 800.0)));
+        d.frames(4);
+        d
+    };
+    let mut d = open(1000.0);
+    let [panel_x, _, panel_w, _] = d.element("panel.Timeline").unwrap();
+    let [lanes_x, _, lanes_w, _] = d.element("timeline.tracks").unwrap();
+    assert!(lanes_w > 0.0 && lanes_x + lanes_w <= panel_x + panel_w, "lanes {lanes_x}+{lanes_w} in panel {panel_x}+{panel_w}");
+    eframe::App::on_exit(d.app());
+    drop(d);
+    let mut d = open(2400.0);
+    let [panel_x, _, panel_w, _] = d.element("panel.Timeline").unwrap();
+    let [lanes_x, _, lanes_w, _] = d.element("timeline.tracks").unwrap();
+    assert_eq!(d.app().ui.timeline.header_w, 1200.0, "the narrow window did not overwrite it");
+    assert!(panel_w > 1200.0 && lanes_w > 0.0, "premise: room for the headers as set: {panel_w}");
+    assert!(lanes_x - panel_x >= 1199.0, "as wide as it was set: lanes at {lanes_x}, panel at {panel_x}");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A set-up that changes in every frame (the wheel over the headers, a held key) is not written to its file in every
+/// frame: the first change is written at once, the ones right after it wait, and the last one is written in the end.
+#[test]
+fn a_timeline_setup_that_keeps_changing_is_not_written_in_every_frame() {
+    let data = data_dir("timeline-wheel");
+    let mut session = demo_session();
+    session.prefs_path = Some(data.join("preferences.json"));
+    let mut d = Driver::open(session, builder().with_step_dt(1.0 / 60.0));
+    d.frames(2);
+    let written = |data: &Path| serde_json::from_slice::<Value>(&std::fs::read(data.join("timeline.json")).unwrap()).unwrap()["split"].as_f64().unwrap();
+    d.app().ui.timeline.split = 0.25;
+    d.frames(1);
+    assert!((written(&data) - 0.25).abs() < 1e-6, "the first change is written at once");
+    const FRAMES: usize = 12;
+    let mut writes = std::collections::BTreeSet::new();
+    for step in 1..=FRAMES {
+        d.app().ui.timeline.split = 0.25 + step as f32 * 0.01;
+        d.frames(1);
+        writes.insert((written(&data) * 1000.0).round() as i64);
+    }
+    assert!(writes.len() < FRAMES / 2, "{} frames of changes wrote the file {} times", FRAMES, writes.len());
+    let last = f64::from(d.app().ui.timeline.split);
+    d.wait_until("the last change to be written once the changes stop", |_| (written(&data) - last).abs() < 1e-6);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A setup that could not be written is not written again in every frame, but once more when the app closes.
 #[test]
 fn a_timeline_setup_that_could_not_be_saved_is_saved_at_exit() {
@@ -654,5 +731,107 @@ fn new_workspace_does_not_replace_a_workspace_saved_after_it_opened() {
     d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
     d.frames(3);
     assert_ne!(saved_file(&data)["saved"], before, "OK in the dialog that knows of it replaces it");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A click on the headers' edge leaves the set width alone, and Escape during a drag of it puts back the width set before
+/// it, also where a narrow panel draws the headers narrower than that; a drag that is let go sets the width it reached.
+#[test]
+fn escape_during_a_header_drag_keeps_the_set_header_width() {
+    let data = data_dir("timeline-escape");
+    std::fs::write(data.join("timeline.json"), r#"{"headerWidth": 1200.0}"#).unwrap();
+    let mut session = demo_session();
+    session.prefs_path = Some(data.join("preferences.json"));
+    // tall, so that the video pane has room above its top track: the grip is free of the rows there
+    let mut d = Driver::open(session, builder().with_size(egui::vec2(1000.0, 1600.0)));
+    d.frames(4);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let escape = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+    for cancel in [true, false] {
+        let [lanes_x, _, _, _] = d.element("timeline.tracks").unwrap();
+        let [_, top, _, _] = d.element("timeline.tracks").unwrap();
+        let [_, first, _, _] = d.element("timeline.track.V2").unwrap();
+        assert!(first - top > 20.0, "premise: empty room above V2: {top}..{first}");
+        let from = egui::pos2(lanes_x - 4.0, (top + first) / 2.0);
+        let send = |d: &mut Driver, event| {
+            d.harness.input_mut().events.push(event);
+            d.harness.step();
+        };
+        send(&mut d, egui::Event::PointerMoved(from));
+        send(&mut d, button(from, true));
+        send(&mut d, button(from, false));
+        d.frames(30);
+        assert_eq!(d.app().ui.timeline.header_w, 1200.0, "clicked");
+        send(&mut d, button(from, true));
+        for step in 1..=6 {
+            send(&mut d, egui::Event::PointerMoved(from - egui::vec2(step as f32 * 10.0, 0.0)));
+        }
+        let to = from - egui::vec2(60.0, 0.0);
+        let dragged = d.app().ui.timeline.header_w;
+        assert!(dragged < 500.0, "premise: the drag narrows the headers: {dragged}");
+        if cancel {
+            send(&mut d, escape(true));
+            send(&mut d, escape(false));
+        }
+        send(&mut d, button(to, false));
+        d.frames(3);
+        let kept = d.app().ui.timeline.header_w;
+        if cancel {
+            assert_eq!(kept, 1200.0, "cancelled");
+        } else {
+            assert_eq!(kept, dragged, "let go");
+        }
+    }
+    // the next drag, back to where the last one began, sets the width it reached: nothing is kept from that one
+    let [lanes_x, top, _, _] = d.element("timeline.tracks").unwrap();
+    let [_, first, _, _] = d.element("timeline.track.V2").unwrap();
+    let from = egui::pos2(lanes_x - 4.0, (top + first) / 2.0);
+    let mut send = |event| {
+        d.harness.input_mut().events.push(event);
+        d.harness.step();
+    };
+    send(egui::Event::PointerMoved(from));
+    send(button(from, true));
+    for step in 1..=6 {
+        send(egui::Event::PointerMoved(from + egui::vec2(step as f32 * 10.0, 0.0)));
+    }
+    send(button(from + egui::vec2(60.0, 0.0), false));
+    d.frames(3);
+    let back = d.app().ui.timeline.header_w;
+    assert!((400.0..500.0).contains(&back), "dragged back: {back}");
+    // a cancelled drag keeps nothing either: in a wider window, where the headers stand as set, a drag to the width the
+    // narrow one drew sets that width
+    d.app().ui.timeline.header_w = 1200.0;
+    d.frames(3);
+    let grip = |d: &mut Driver| {
+        let [lanes_x, top, _, _] = d.element("timeline.tracks").unwrap();
+        let [_, first, _, _] = d.element("timeline.track.V2").unwrap();
+        egui::pos2(lanes_x - 4.0, (top + first) / 2.0)
+    };
+    let send = |d: &mut Driver, event| {
+        d.harness.input_mut().events.push(event);
+        d.harness.step();
+    };
+    let narrow = grip(&mut d);
+    send(&mut d, egui::Event::PointerMoved(narrow));
+    send(&mut d, button(narrow, true));
+    send(&mut d, egui::Event::PointerMoved(narrow - egui::vec2(40.0, 0.0)));
+    let drawn = d.app().ui.timeline.header_w + 40.0;
+    send(&mut d, escape(true));
+    send(&mut d, escape(false));
+    send(&mut d, button(narrow - egui::vec2(40.0, 0.0), false));
+    d.harness.set_size(egui::vec2(2400.0, 1600.0));
+    d.frames(4);
+    let wide = grip(&mut d);
+    assert_eq!(d.app().ui.timeline.header_w, 1200.0, "cancelled");
+    let to = wide - egui::vec2(1200.0 - drawn, 0.0);
+    send(&mut d, egui::Event::PointerMoved(wide));
+    send(&mut d, button(wide, true));
+    send(&mut d, egui::Event::PointerMoved(to + egui::vec2(30.0, 0.0)));
+    send(&mut d, egui::Event::PointerMoved(to));
+    send(&mut d, button(to, false));
+    d.frames(3);
+    let narrowed = d.app().ui.timeline.header_w;
+    assert!((narrowed - drawn).abs() < 1.0, "narrowed in the wide window to {drawn}: {narrowed}");
     let _ = std::fs::remove_dir_all(&data);
 }
