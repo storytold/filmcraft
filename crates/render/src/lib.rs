@@ -14,6 +14,7 @@ pub mod audio_fx;
 pub mod blend;
 pub mod color_match;
 pub mod colorman;
+pub mod cut;
 pub mod effects;
 mod exact;
 pub mod flow;
@@ -920,6 +921,8 @@ mod adjustment_tests;
 #[path = "mixer_tests.rs"]
 mod mixer_tests;
 
+#[cfg(test)]
+mod interpolation_film_tests;
 #[cfg(test)]
 mod nest_tests;
 

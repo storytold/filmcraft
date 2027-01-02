@@ -3,6 +3,8 @@
 //! - [`oracle`]: find `ffmpeg` / `ffprobe` (env vars, `PATH`, well-known dirs) and skip — or, with
 //!   `FILMCRAFT_REQUIRE_ORACLES=1`, fail — when they are missing ([`require_ffmpeg!`] & co.).
 //! - [`cuts`]: assert that audio reads do not depend on where requests start.
+//! - [`film`]: a made film drawn as a function of time, and measures of its pictures (frame rate
+//!   tests).
 //! - [`fixtures`]: the shared fixture directory (`<workspace>/target/fixtures/<crate>`) and
 //!   collision-free temporary names for concurrent generators.
 //! - [`golden`]: RGBA8 images, PNG I/O, image-difference metrics and golden-file checks
@@ -13,6 +15,7 @@
 
 pub mod cuts;
 pub mod deadline;
+pub mod film;
 pub mod fixtures;
 pub mod golden;
 pub mod oracle;
