@@ -36,9 +36,14 @@ impl Drop for Scratch {
 
 /// A `w`×`h` 24 fps sequence: a colour matte (1 s) and optionally a 440 Hz tone at `tone_db`.
 fn matte(color: [f32; 4], w: u32, h: u32, tone_db: Option<f32>) -> (Arc<Project>, ItemId, SourceMap) {
+    matte_of(color, w, h, tone_db, 1)
+}
+
+/// [`matte`] lasting `seconds` (its media is one second longer).
+fn matte_of(color: [f32; 4], w: u32, h: u32, tone_db: Option<f32>, seconds: i64) -> (Arc<Project>, ItemId, SourceMap) {
     let mut p = Project::new("m");
     let r = FrameRate::FPS_24;
-    let dur = Tick(2 * TICKS_PER_SECOND);
+    let dur = Tick((seconds + 1) * TICKS_PER_SECOND);
     let mut m = SourceMap::default();
     let mut add = |p: &mut Project, g: GeneratorSource| {
         let info = g.info().clone();
@@ -66,10 +71,10 @@ fn matte(color: [f32; 4], w: u32, h: u32, tone_db: Option<f32>) -> (Arc<Project>
     let v = add(&mut p, GeneratorSource::new(Generator::ColorMatte { color }, w, h, r, dur));
     let a = tone_db.map(|db| add(&mut p, GeneratorSource::new(Generator::Tone { hz: 440.0, db }, w, h, r, dur)));
     let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: r, ..Default::default() }, 1, 1, None);
-    let vi = p.make_track_item(v, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    let vi = p.make_track_item(v, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24 * seconds)), r).unwrap();
     p.sequence_mut(seq).unwrap().video_tracks[0].items.push(vi);
     if let Some(a) = a {
-        let ai = p.make_track_item(a, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+        let ai = p.make_track_item(a, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24 * seconds)), r).unwrap();
         p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(ai);
     }
     (Arc::new(p), seq, m)
@@ -2367,5 +2372,90 @@ fn uncompressed_quicktime_settings_and_names() {
             .find(|p| p.settings.format == Format::Uncompressed && p.settings.uncompressed_pixel_format == layout)
             .unwrap_or_else(|| panic!("no preset for {layout:?}"));
         assert!(preset.name.starts_with("Uncompressed"), "{}", preset.name);
+    }
+}
+
+/// At a very low frame rate one interleave group of frames is far more than ten seconds of
+/// sound: it is mixed and written in windows, and the file still holds all of it.
+#[test]
+fn a_group_of_frames_longer_than_the_audio_window_is_written_whole() {
+    let (p, seq, m) = matte_of([0.0, 0.0, 1.0, 1.0], 64, 36, Some(-12.0), 40);
+    let dir = Scratch::new("long-group");
+    let path = dir.path("slow.mp4");
+    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_rate: Some(FrameRate::new(1, 1)), ..Default::default() };
+    let r = export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    assert_eq!(r.frames, 40, "40 s at 1 fps");
+    let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+    let src = filmcraft_codecs::open_bytes("slow.mp4", bytes).unwrap();
+    assert!(src.info().audio().is_some(), "the sound was written");
+    for window in 0..4 {
+        let audio = src.audio(window * 480_000, 480_000, 48_000).unwrap();
+        assert!(audio.channels.iter().flatten().any(|v| v.abs() > 0.001), "missing tone in window {window}");
+    }
+    assert!((src.info().duration.seconds() - 40.0).abs() < 1.0, "all 40 s: {}", src.info().duration.seconds());
+}
+
+#[test]
+fn pending_audio_windows_resume_through_the_last_sample() {
+    let dir = Scratch::new("resume-audio");
+    // Web readers mark pending on the thread that runs the export.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    for (seconds, fps, windows) in [(2, 24, 3), (28, 1, 4)] {
+        let (p, seq, sources) = matte_of([0.0, 0.0, 1.0, 1.0], 32, 24, Some(-12.0), seconds);
+        let tone = p.sequence(seq).unwrap().audio_tracks[0].items[0].item;
+        let loading = |item| {
+            if item == tone {
+                filmcraft_media::pending::mark();
+                None
+            } else {
+                sources.source(item)
+            }
+        };
+        let mut s = ExportSettings {
+            format: Format::Mjpeg,
+            path: dir.path("ready.mov"),
+            frame_rate: Some(FrameRate::new(fps, 1)),
+            audio: AudioSettings { sample_rate: Some(8_000), ..Default::default() },
+            ..Default::default()
+        };
+        export(&p, seq, &s, &sources, &Progress::default()).unwrap();
+        let reference = std::fs::read(&s.path).unwrap();
+        s.path = dir.path("resumed.mov");
+        let frames = seconds * fps;
+        let waits = pool.install(|| {
+            let progress = Progress::default();
+            let mut job = Exporter::new(p, seq, &s, &progress).unwrap();
+            job.set_batch(frames);
+            let mut waits = 0;
+            for _ in 0..=frames + windows {
+                let before = progress.done.load(Ordering::Relaxed);
+                let step = match job.step(&loading, &progress).unwrap() {
+                    Step::Pending => {
+                        assert_eq!(progress.done.load(Ordering::Relaxed), before);
+                        waits += 1;
+                        job.step(&sources, &progress).unwrap()
+                    }
+                    step => step,
+                };
+                assert!(!matches!(step, Step::Pending), "the source is ready on the retry");
+                if let Step::Done(report) = step {
+                    assert_eq!(report.frames, frames as u64);
+                    return waits;
+                }
+            }
+            panic!("audio delivery did not finish");
+        });
+        assert_eq!(waits, windows);
+        let bytes = std::fs::read(&s.path).unwrap();
+        assert!(bytes == reference, "the resumed movie differs from the uninterrupted movie at {fps} fps");
+        let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+        let video = file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap();
+        let audio = file.track_of_kind(filmcraft_isobmff::TrackKind::Audio).unwrap();
+        assert_eq!(file.tracks[video].samples.len(), frames as usize);
+        let pcm_bytes: u64 = file.tracks[audio].samples.iter().map(|s| u64::from(s.size)).sum();
+        assert_eq!(pcm_bytes, seconds as u64 * 8_000 * 4, "16-bit stereo PCM");
+        let src = filmcraft_codecs::open_bytes("resumed.mov", bytes.into()).unwrap();
+        let tail = src.audio((seconds - 1) * 8_000, 8_000, 8_000).unwrap();
+        assert!(tail.channels[0].iter().any(|v| v.abs() > 0.01), "missing tone in the final second");
     }
 }
