@@ -291,15 +291,21 @@ impl VideoEncoder for ProResEncoder {
 
 /// The ProRes profile named by [`ExportSettings::prores_profile`].
 pub fn prores_profile(name: &str) -> craft_video::prores::Profile {
+    named_prores_profile(name).unwrap_or(craft_video::prores::Profile::Hq)
+}
+
+/// [`prores_profile`], or `None` for a name that is no profile.
+pub(crate) fn named_prores_profile(name: &str) -> Option<craft_video::prores::Profile> {
     use craft_video::prores::Profile;
-    match name.to_ascii_lowercase().as_str() {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "" | "hq" => Profile::Hq,
         "proxy" => Profile::Proxy,
         "lt" => Profile::Lt,
         "standard" | "422" => Profile::Standard,
         "4444" => Profile::P4444,
         "4444xq" | "4444 xq" | "4444-xq" | "xq" => Profile::P4444Xq,
-        _ => Profile::Hq,
-    }
+        _ => return None,
+    })
 }
 
 pub(crate) fn prores_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
@@ -318,13 +324,19 @@ pub(crate) fn prores_factory(format: Format, w: u32, h: u32, rate: FrameRate, s:
 
 /// The DNxHR profile named by [`ExportSettings::dnx_profile`].
 pub fn dnx_profile(name: &str) -> craft_video::dnx::Profile {
+    named_dnx_profile(name).unwrap_or(craft_video::dnx::Profile::Hq)
+}
+
+/// [`dnx_profile`], or `None` for a name that is no profile.
+pub(crate) fn named_dnx_profile(name: &str) -> Option<craft_video::dnx::Profile> {
     use craft_video::dnx::Profile;
-    match name.to_ascii_lowercase().as_str() {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "" | "hq" => Profile::Hq,
         "lb" => Profile::Lb,
         "sq" => Profile::Sq,
         "hqx" => Profile::Hqx,
-        _ => Profile::Hq,
-    }
+        _ => return None,
+    })
 }
 
 /// DNxHR encoder (RGBA8 or encoded floats → BT.709 / BT.2020 limited-range 4:2:2; 8-bit for
@@ -377,16 +389,22 @@ pub(crate) fn dnx_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
 
 /// The APV profile named by [`ExportSettings::apv_profile`].
 pub fn apv_profile(name: &str) -> craft_video::apv::Profile {
+    named_apv_profile(name).unwrap_or(craft_video::apv::Profile::P422_10)
+}
+
+/// [`apv_profile`], or `None` for a name that is no profile.
+pub(crate) fn named_apv_profile(name: &str) -> Option<craft_video::apv::Profile> {
     use craft_video::apv::Profile;
-    match name.to_ascii_lowercase().replace([' ', '_'], "-").trim_start_matches("apv-").trim_start_matches("apv") {
+    Some(match name.to_ascii_lowercase().replace([' ', '_'], "-").trim_start_matches("apv-").trim_start_matches("apv") {
+        "" | "422-10" | "42210" => Profile::P422_10,
         "422-12" | "42212" => Profile::P422_12,
         "444-10" | "44410" => Profile::P444_10,
         "444-12" | "44412" => Profile::P444_12,
         "4444-10" | "444410" => Profile::P4444_10,
         "4444-12" | "444412" => Profile::P4444_12,
         "400-10" | "40010" => Profile::P400_10,
-        _ => Profile::P422_10,
-    }
+        _ => return None,
+    })
 }
 
 /// APV encoder (RFC 9924: 10/12-bit 4:2:2 or 4:4:4 intra).

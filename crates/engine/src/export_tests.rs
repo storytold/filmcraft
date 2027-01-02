@@ -452,6 +452,26 @@ fn h264_profile_and_intra_parameters() {
     }
 }
 
+/// A ProRes, DNxHR or APV profile that does not exist is an error, as an H.264 one is: the export
+/// used the default profile and reported success. One the export does not use changes nothing.
+#[test]
+fn an_unknown_profile_of_the_exported_codec_is_an_error() {
+    let mut s = demo();
+    for (format, codec, key, bad) in [
+        ("prores", "dnxhr", "proresProfile", "prores_ks"),
+        ("dnxhr", "dnxhr", "dnxProfile", "dnxhr_hqx"),
+        ("apv", "dnxhr", "apvProfile", "422-8"),
+        ("mxf-op1a", "dnxhr", "dnxProfile", "dnxhr_hqx"),
+        ("mxf-opatom", "proRes", "proresProfile", "prores_ks"),
+    ] {
+        for p in [json!({"format": format, "mxfVideoCodec": codec, key: bad}), json!({"format": format, "mxfVideoCodec": codec, "settings": {key: bad}})] {
+            let error = s.execute("export.resolve", p.clone()).expect_err(&p.to_string()).to_string();
+            assert!(error.contains(bad), "{error}");
+        }
+    }
+    assert!(s.execute("export.resolve", json!({"format": "prores", "dnxProfile": "dnxhr_hqx"})).is_ok());
+}
+
 #[test]
 fn wav_resolve_honours_explicit_sample_rates() {
     let mut s = demo();

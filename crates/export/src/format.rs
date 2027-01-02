@@ -648,6 +648,29 @@ impl ExportSettings {
             return Err(ExportError::Unsupported("image overlay: no image file chosen".into()));
         }
         self.validate_bitrate_mode()?;
-        Ok(())
+        self.validate_profile()
+    }
+
+    /// Refuse a name that is no profile of the codec this export uses: it would quietly get the
+    /// default profile. The other codecs' names play no part (an MXF preset can hold one).
+    fn validate_profile(&self) -> Result<()> {
+        use crate::encoders::{named_apv_profile, named_dnx_profile, named_prores_profile};
+        let mxf = matches!(self.format, Format::MxfOp1a | Format::MxfOpAtom).then_some(self.mxf_video_codec);
+        let (known, key, name, names) = match (self.format, mxf) {
+            (Format::ProRes, _) | (_, Some(MxfVideoCodec::ProRes)) => {
+                (named_prores_profile(&self.prores_profile).is_some(), "proresProfile", &self.prores_profile, "proxy | lt | standard | hq | 4444 | 4444xq")
+            }
+            (Format::DnxHr, _) | (_, Some(MxfVideoCodec::Dnxhr)) => {
+                (named_dnx_profile(&self.dnx_profile).is_some(), "dnxProfile", &self.dnx_profile, "lb | sq | hq | hqx")
+            }
+            (Format::Apv, _) => (
+                named_apv_profile(&self.apv_profile).is_some(),
+                "apvProfile",
+                &self.apv_profile,
+                "422-10 | 422-12 | 444-10 | 444-12 | 4444-10 | 4444-12 | 400-10",
+            ),
+            _ => return Ok(()),
+        };
+        if known { Ok(()) } else { Err(ExportError::Unsupported(format!("{key} `{name}`: {names}"))) }
     }
 }
