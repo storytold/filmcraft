@@ -775,7 +775,7 @@ impl Shortcuts {
         unique
     }
 
-    /// Register overrides the app fixes (F6 and Shift+F6 left for the pane moves).
+    /// Register overrides the app fixes (framework commands left without the keys the app's own table uses).
     pub fn register_fixed(&mut self, fixed: Overrides) {
         self.fixed = fixed;
         self.refresh();
