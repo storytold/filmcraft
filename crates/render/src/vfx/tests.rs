@@ -1220,6 +1220,42 @@ fn vr_gradient_count_preserves_saved_points_and_ignores_hidden_ones() {
 }
 
 #[test]
+fn vr_source_rotation_pivots_on_the_plane_in_each_eye() {
+    let img = picture(129, 65);
+    let mut e = inst("vr_plane_to_sphere");
+    let draw = |e: &EffectInstance| run("vr", e, &img, &cx());
+    let front = draw(&e);
+    for id in ["source_pan", "source_tilt", "source_roll"] {
+        e.params.remove(id);
+    }
+    assert_eq!(draw(&e), front);
+    for id in ["source_pan", "source_tilt", "source_roll"] {
+        e.params.insert(id.into(), Param::new(ParamValue::Float(40.0)));
+        let turned = draw(&e);
+        assert!(max_diff(&turned, &front) > 0.1, "{id} had no effect");
+        assert_eq!(turned.get(64, 32), front.get(64, 32), "{id} moved the center");
+        e.params.remove(id);
+    }
+
+    let mut e = inst("vr_plane_to_sphere");
+    setf(&mut e, "source_pan", 90.0);
+    assert!(draw(&e).px.iter().all(|v| *v == 0.0), "edge-on plane should disappear");
+    setf(&mut e, "source_pan", 180.0);
+    let back = draw(&e);
+    assert_eq!(back.get(59, 32), front.get(69, 32));
+    setf(&mut e, "pan", 180.0);
+    let wrapped = draw(&e);
+    assert!(wrapped.get(0, 32)[3] > 0.99 && wrapped.get(64, 32)[3] == 0.0);
+
+    let mut stereo = Image::new(img.w, img.h * 2);
+    stereo.px[..img.px.len()].copy_from_slice(&img.px);
+    set(&mut e, "frame_layout", ParamValue::Choice(1));
+    let pair = run("vr", &e, &stereo, &cx());
+    assert_eq!(&pair.px[..img.px.len()], &wrapped.px);
+    assert!(pair.px[img.px.len()..].iter().all(|v| *v == 0.0));
+}
+
+#[test]
 fn vr_rotate_sphere_pans_exactly() {
     let img = picture(64, 32);
     let mut e = inst("vr_rotate_sphere");

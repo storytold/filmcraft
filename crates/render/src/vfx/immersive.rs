@@ -383,7 +383,13 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         }
         "vr_plane_to_sphere" => {
             let fov = (fv(e, "scale", cx) as f64).to_radians().clamp(1e-3, PI * 0.999);
-            let r = transpose(rotation(fv(e, "tilt", cx) as f64, fv(e, "pan", cx) as f64, fv(e, "roll", cx) as f64));
+            let projection = transpose(rotation(fv(e, "tilt", cx) as f64, fv(e, "pan", cx) as f64, fv(e, "roll", cx) as f64));
+            let source = transpose(rotation(fv(e, "source_tilt", cx) as f64, fv(e, "source_pan", cx) as f64, fv(e, "source_roll", cx) as f64));
+            // In source axes the plane is parallel to XY, with its center one unit
+            // along the projection axis. Rotate rays and center into those same axes.
+            let r = mmul(source, projection);
+            let center = mvec(&source, [0.0, 0.0, 1.0]);
+            let facing = if center[2].abs() < 1e-6 { 0.0 } else { center[2].signum() };
             let feather = fv(e, "feather", cx) / 100.0;
             per_view(img, layout, |v| {
                 let src = v.clone();
@@ -395,8 +401,11 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                         let (lon, lat) = px_to_lonlat(x as f64 + 0.5, y as f64 + 0.5, w, h);
                         let d = mvec(&r, dir(lon, lat));
                         let mut o = [0.0f32; 4];
-                        if d[2] > 1e-6 {
-                            let (u, vv) = (d[0] / d[2] / tx, -d[1] / d[2] / ty);
+                        // Only intersections in front of the viewer. An edge-on plane
+                        // has no area and its back shows the mirrored source.
+                        if d[2] * facing > 1e-6 {
+                            let u = (d[0] / d[2] * center[2] - center[0]) / tx;
+                            let vv = (center[1] - d[1] / d[2] * center[2]) / ty;
                             if u.abs() <= 1.0 && vv.abs() <= 1.0 {
                                 o = src.sample_bilinear_clamped(((u + 1.0) / 2.0 * w as f64) as f32, ((vv + 1.0) / 2.0 * h as f64) as f32);
                                 if feather > 0.0 {
