@@ -77,7 +77,51 @@ fn open_output_file(settings: &ExportSettings, path: &str) -> std::io::Result<st
     } else {
         options.create(true).truncate(true);
     }
+    // A published WAV excludes new raw jobs. Only creation needs a reservation.
+    let wav = std::path::Path::new(path);
+    if wav.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+        let video = wav.with_extension("");
+        if let Some(lock) = raw_lock_path(&video) {
+            if !settings.exclusive_output && wav.try_exists()? {
+                let file = options.create(false).truncate(false).open(path)?;
+                // Check the lock first: a job publishing this WAV may finish
+                // and remove its lock before we inspect the video.
+                for entry in [&lock, &video] {
+                    match entry.symlink_metadata() {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                        Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "WAV reserved by a raw export")),
+                    }
+                }
+                file.set_len(0)?;
+                return Ok(file);
+            }
+            // A WAV appearing after the existence check must never be truncated.
+            options.create_new(true);
+            std::fs::create_dir(&lock)?;
+            let opened = match video.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => options.open(path),
+                Err(e) => Err(e),
+                Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "WAV reserved by an existing raw video")),
+            };
+            std::fs::remove_dir(lock)?;
+            return opened;
+        }
+    }
     options.open(path)
+}
+
+/// A same-length reservation for a raw video and its WAV. Preserve case
+/// distinctions on case-sensitive volumes and let the filesystem resolve aliases.
+pub fn raw_lock_path(video: &std::path::Path) -> Option<std::path::PathBuf> {
+    let ext = video.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("ivf") {
+        Some(video.with_extension(ext.replace('f', "l").replace('F', "L")))
+    } else if ext == "266" {
+        Some(video.with_extension("26l"))
+    } else {
+        None
+    }
 }
 
 /// Whether `path` still names the open `file` (the same device and inode). Another process can
@@ -184,6 +228,34 @@ impl Write for SharedBuf {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_mix_requires_no_directory_write_but_respects_raw_ownership() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fc-mix-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["cut.ivf", "cut.266"] {
+            let video = dir.join(name);
+            let lock = raw_lock_path(&video).unwrap();
+            let wav = dir.join(format!("{name}.wav"));
+            let open = || open_output_file(&ExportSettings::default(), wav.to_str().unwrap());
+            std::fs::write(&wav, b"mix").unwrap();
+            std::fs::create_dir(&lock).unwrap();
+            assert!(open().is_err());
+            std::fs::write(&video, []).unwrap();
+            std::fs::remove_dir(lock).unwrap();
+            assert!(open().is_err());
+            assert_eq!(std::fs::read(&wav).unwrap(), b"mix");
+            std::fs::remove_file(video).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let result = open();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(result.unwrap().metadata().unwrap().len(), 0);
+            std::fs::remove_file(wav).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn a_displaced_reservation_is_an_error_and_the_replacement_is_kept() {

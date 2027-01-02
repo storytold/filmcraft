@@ -425,6 +425,47 @@ echo '{"id":"file.newBin","params":{"name":"Selects"}}' | filmcraft-cli --projec
 filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app
 ```
 
+For an optional local software encode, give trusted, independently installed programs by
+absolute path on the command line. FilmCraft does not search for, install or bundle them.
+These options are unavailable to projects, presets, the queue, the bridge and MCP.
+Without `--external-encoder`, the ordinary export path and its hardware choices are unchanged.
+
+```sh
+filmcraft-cli --project p.fcproj export out.ivf --format av1 --external-encoder /path/to/SvtAv1EncApp --settings '{"bitrateKbps":4000}'
+filmcraft-cli --project p.fcproj export out.266 --format vvc --external-encoder /path/to/vvencapp --start 0 --end 5
+filmcraft-cli --project p.fcproj export test.ivf --format av2 --external-encoder /path/to/svtav2 --no-audio
+filmcraft-cli --project p.fcproj export out.mkv --format vp9 --external-encoder /path/to/vpxenc --external-muxer /path/to/mkvmerge
+```
+
+The CLI streams opaque SDR pictures (8-bit 4:2:0) at the output rate to the encoder.
+Use `.ivf` for AV1, VP9 or experimental AV2 and `.266` for H.266/VVC. The mix goes to
+`<output>.wav` unless you pass `--no-audio` or set `includeAudio` to `false`. Use new
+paths in a trusted directory. On Unix, group- or world-writable output directories need
+the sticky bit to protect staging files. For a two-file export the CLI publishes the WAV
+first and the video last. An interruption or a late conflict can leave just the WAV.
+Choose a new output name or verify that the previous job has stopped before moving
+the mix aside and retrying. The CLI never replaces
+either destination. Even silent raw jobs refuse an existing WAV. All raw jobs reserve
+both names with a private directory (`cut.ivl` for `cut.ivf`, `cut.26l` for `cut.266`).
+Native WAV exports check the same reservation before opening a sidecar and refuse
+to write one while the corresponding video exists, including silent video.
+If a crash leaves that directory, choose a fresh name or first verify that no job is
+using the directory before moving it aside. The CLI stops the encoder process group
+if a pipe write blocks for five minutes or finalization exceeds 30 minutes after EOF.
+The Matroska muxer has its own 30-minute deadline. Wrappers must keep their children
+in the same process group (Windows job) for timeout cleanup.
+The encoder takes a one-pass target bitrate in kbit/s (100 to 100000). AV2 needs at least
+64 × 64 pixels. Range, scale, GPU rendering and offline reporting work as above.
+The accepted settings are `bitrateKbps`, `frameSize`, `frameRate`, `scale`, `scaling`,
+`effects`, `burnCaptions` and `includeAudio`.
+
+For one Matroska file with AAC, use `.mkv` and supply a muxer that accepts
+`--quiet -o OUTPUT --default-duration 0:NUM/DENfps VIDEO [AUDIO]`. It must support
+the elementary input and MPEG-4 audio. For example, mkvmerge 104 reads AV1 and VP9
+in IVF. Raw VVC needs a compatible muxer that assigns presentation times in display
+order. AV2 is restricted to IVF. A muxer failure fails the export and leaves no
+finished MKV.
+
 `key=value` values are parsed as JSON when they can be (`3.5`, `true`, `[1,2]`), otherwise taken as
 strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command
 (`{"line","id","ok","result"|"error"}`) and stops at the first failure unless `--keep-going`.

@@ -45,9 +45,33 @@ pub fn frame_span(rate: FrameRate, range: TimeRange) -> (i64, i64) {
 /// frame `range` starts in, which the first exported frame shows ([`frame_span`]), to the end of
 /// the range. Sound from `range.start` itself would lead the picture by up to a frame when the
 /// range does not start on a frame of the output `rate`.
-pub(crate) fn sound_span(rate: FrameRate, range: TimeRange) -> TimeRange {
+pub fn sound_span(rate: FrameRate, range: TimeRange) -> TimeRange {
     let start = rate.snap(range.start).clamp(Tick::ZERO, range.start);
     TimeRange::new(start, Tick(range.end().0.saturating_sub(start.0)))
+}
+
+/// Render the export range as continuous, headerless SDR pictures for a caller-owned encoder.
+/// Each picture has three tightly packed planes, Y, Cb, Cr, in 8-bit limited-range BT.709.
+/// The caller gets the frame size and rate from [`ExportSettings::resolve`].
+pub fn stream_i420(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, mut output: impl Write) -> Result<()> {
+    let range = export_range(project, seq, settings)?;
+    let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
+    if pipe.float_frames || settings.keeps_alpha() || !pipe.w.is_multiple_of(2) || !pipe.h.is_multiple_of(2) {
+        return Err(ExportError::Unsupported("I420 requires opaque 8-bit output and even dimensions".into()));
+    }
+    let (first, end) = frame_span(pipe.rate, range);
+    let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+    for f in first..end {
+        let (rgba, _) = pipe.frame(f, sources);
+        super::rgba_to_yuv420_8(&rgba, pipe.w as usize, pipe.h as usize, &mut y, &mut u, &mut v);
+        if y.is_empty() {
+            return Err(ExportError::Encode("incomplete rendered frame".into()));
+        }
+        for plane in [&y, &u, &v] {
+            output.write_all(plane).map_err(|e| ExportError::Io(e.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 /// The delay of the `i`th GIF frame (from the start of the export) in centiseconds, the unit GIF

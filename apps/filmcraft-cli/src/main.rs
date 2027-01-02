@@ -31,6 +31,7 @@ macro_rules! out {
 }
 
 mod args;
+mod external;
 mod probe;
 mod project_lock;
 
@@ -93,6 +94,11 @@ SUBCOMMANDS
                                 instead. Offline media (missing, made offline, unreadable) renders
                                 as placeholder frames: the export then lists it in `offlineMedia`,
                                 warns on stderr and exits 1, unless --allow-offline accepts it
+  export <out> --format av1|av2|vp9|vvc --external-encoder /absolute/path
+                                local export to IVF or raw VVC (.266) with a separate WAV unless
+                                --no-audio. Supply SvtAv1EncApp, svtav2, vpxenc or vvencapp.
+                                For .mkv with AAC add --external-muxer /absolute/path (except AV2).
+                                Accepts --range, --start/--end, --scale and --settings JSON.
   export --list-presets [query] list export presets (name, category, format) as JSON
   render --seconds S --out f.png [--scale 0.5] [--allow-offline]
                                 render one Program frame to PNG (offline media: as for export)
@@ -614,7 +620,10 @@ async fn cli_export(a: &Args) {
     }
     let mut b = Backend::open(a);
     let t0 = std::time::Instant::now();
-    let r = if a.flag("--queue") {
+    let r = if a.flag("--external-encoder") || a.flag("--external-muxer") {
+        let Backend::Local(s) = &b else { usage("--external-encoder requires a local project") };
+        external::export(s, a, p, out).map_err(|e| e.to_string())
+    } else if a.flag("--queue") {
         let mut q = p.clone();
         q["start"] = json!(true);
         b.exec("export.queue.add", q).await.and_then(|v| {
@@ -730,7 +739,7 @@ fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenApp
 /// queued item it added (the format may have changed the extension: `out.mp4` exported as APV is `out.mp4.mov`).
 /// `requested` when the result names none.
 fn written_paths(result: &Value, requested: &str) -> Vec<String> {
-    let paths: Vec<String> = match result.get("path").and_then(Value::as_str) {
+    let mut paths: Vec<String> = match result.get("path").and_then(Value::as_str) {
         // an image sequence: its first and last stills
         Some(p) => vec![match result.get("lastPath").and_then(Value::as_str) {
             Some(last) => format!("{p} to {last}"),
@@ -738,6 +747,9 @@ fn written_paths(result: &Value, requested: &str) -> Vec<String> {
         }],
         None => added_items(result).into_iter().filter_map(|i| i.get("path").and_then(Value::as_str)).map(str::to_string).collect(),
     };
+    if let Some(wav) = result["audioPath"].as_str() {
+        paths.push(wav.to_string());
+    }
     if paths.is_empty() { vec![requested.to_string()] } else { paths }
 }
 
