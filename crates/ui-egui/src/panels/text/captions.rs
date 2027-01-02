@@ -78,6 +78,10 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let track_idx = sel.first().and_then(|c| seq.caption_tracks.iter().position(|tr| tr.caption(*c).is_some())).unwrap_or(0);
     let track_idx = app.ui.caption_track.and_then(|id| seq.caption_tracks.iter().position(|track| track.id == id)).unwrap_or(track_idx);
     let track = &seq.caption_tracks[track_idx];
+    let selected = match sel.as_slice() {
+        [id] => track.caption(*id),
+        _ => None,
+    };
 
     let ph = app.session.playhead();
     let styles = StyleMenu {
@@ -94,7 +98,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 .fill_width()
                 .room_height(rect.height() * 0.5)
                 .scroll(craft::ui::contract::Scroll::vertical())
-                .show(ui, |ui, _| style_strip(ui, track, &styles, &mut footer_actions));
+                .show(ui, |ui, _| style_strip(ui, track, selected, &styles, &mut footer_actions));
         })
         .show(&mut child, |ui, _| {
             Bar::new(tl!("Caption tools"), BarKind::Tool).show(ui, |ui, _| {
@@ -349,19 +353,50 @@ fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &St
     });
 }
 
-/// The track style controls, wrapping at the width of the panel.
-fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &StyleMenu, actions: &mut Vec<(String, Value)>) {
-    let st = &tr.style;
+/// The style strip edits the track unless a single selected caption has its own style.
+fn style_strip(
+    ui: &mut egui::Ui,
+    tr: &filmcraft_project::CaptionTrack,
+    selected: Option<&filmcraft_project::Caption>,
+    menu: &StyleMenu,
+    actions: &mut Vec<(String, Value)>,
+) {
+    let own = selected.and_then(|c| c.style.as_deref().map(|style| (c.id, style)));
+    let st = own.map_or(&tr.style, |(_, style)| style);
     Bar::new(tl!("Caption style"), BarKind::Options).wrap().show(ui, |ui, _| {
-        style_menu(ui, tr, menu, actions);
+        if let Some(c) = selected {
+            let separate = craft::ui::choice::Checkbox::new(Bind::given(own.is_some()))
+                .label(tl!("Separate style"))
+                .tooltip(tl!("Edit only this caption. Turn off to use the track style again."))
+                .enabled(!tr.locked)
+                .automation_key("text.captions.style.separate")
+                .show(ui);
+            for event in &separate.events {
+                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                    actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "caption": c.id.0, "reset": !*after})));
+                }
+            }
+        }
+        if own.is_none() {
+            style_menu(ui, tr, menu, actions);
+        } else if tr.locked {
+            return;
+        }
+        let mut set = |mut params: Value| {
+            params["track"] = json!(tr.id.0);
+            if let Some((id, _)) = own {
+                params["caption"] = json!(id.0);
+            }
+            actions.push(("captions.setStyle".into(), params));
+        };
         if let Some(font) = font_picker(ui, &st.font) {
-            actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "font": font})));
+            set(json!({"font": font}));
         }
         let styles: Vec<Entry<String>> = Catalog::global().styles(&st.font).into_iter().map(|face| Entry::new(face.style.clone(), face.style)).collect();
         if let Some(style) =
             Select::new(tl!("Caption font style"), Bind::given(st.font_style.clone()), &styles).automation_key("text.captions.style.fontStyle").show(ui).value()
         {
-            actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "fontStyle": style})));
+            set(json!({"fontStyle": style}));
         }
         let size = craft::ui::text::NumberField::new(tl!("Caption size"), Bind::given(Some(f64::from(st.size))))
             .range(8.0..=200.0)
@@ -378,7 +413,7 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
                 && after.is_finite()
                 && *after != f64::from(st.size)
             {
-                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "size": after})));
+                set(json!({"size": after}));
             }
         }
         let [r, g, b, _] = st.color;
@@ -390,16 +425,16 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
         for event in &picked.events {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
                 let [r, g, b, _] = after.color.to_rgba().0;
-                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "color": [r, g, b, st.color[3]]})));
+                set(json!({"color": [r, g, b, st.color[3]]}));
             }
         }
         let bg = craft::ui::choice::Checkbox::new(Bind::given(st.background)).label(tl!("Box")).automation_key("text.captions.style.background").show(ui);
         for event in &bg.events {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
-                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "background": after})));
+                set(json!({"background": after}));
             }
         }
-        outline_controls(ui, tr, actions);
+        outline_controls(ui, st, &mut set);
         // Production's strip: a caption before each group, its segments by their letters, the full word as each
         // segment's hover text and description.
         let aligns = [
@@ -419,7 +454,7 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
                     CaptionAlign::Center => "center",
                     CaptionAlign::Right => "right",
                 };
-                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "align": name})));
+                set(json!({"align": name}));
             }
         }
         let anchors = [
@@ -437,26 +472,24 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
                     CaptionAnchor::Middle => "middle",
                     CaptionAnchor::Bottom => "bottom",
                 };
-                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "anchor": name})));
+                set(json!({"anchor": name}));
             }
         }
     });
 }
 
-/// The track's subtitle outline (#5479): a switch, its width and its colour. Off is an outline of 0; turning it on
+/// The subtitle outline (#5479): a switch, its width and its colour. Off is an outline of 0; turning it on
 /// takes the default width. The width and colour stay shown, greyed out, while the outline is off. A drag on the width
 /// is one edit, committed where it ends (the field's gesture: Escape cancels it).
-fn outline_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions: &mut Vec<(String, Value)>) {
+fn outline_controls(ui: &mut egui::Ui, st: &filmcraft_project::CaptionStyle, set: &mut impl FnMut(Value)) {
     const DEFAULT_WIDTH: f32 = 2.0;
-    let st = &tr.style;
-    let track = tr.id.0;
     let enabled = st.outline > 0.0;
     let width = if enabled { st.outline } else { DEFAULT_WIDTH };
     let on = craft::ui::choice::Checkbox::new(Bind::given(enabled)).label(tl!("Outline")).automation_key("text.captions.style.outline").show(ui);
     for event in &on.events {
         if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
             let outline = if *after { width } else { 0.0 };
-            actions.push(("captions.setStyle".into(), json!({"track": track, "outline": outline})));
+            set(json!({"outline": outline}));
         }
     }
     let field = craft::ui::text::NumberField::new(tl!("Outline Width"), Bind::given(Some(f64::from(width))))
@@ -473,7 +506,7 @@ fn outline_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, act
             && after.is_finite()
             && *after != f64::from(width)
         {
-            actions.push(("captions.setStyle".into(), json!({"track": track, "outline": after})));
+            set(json!({"outline": after}));
         }
     }
     let [r, g, b, a] = st.outline_color;
@@ -495,7 +528,7 @@ fn outline_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, act
         .inner;
     for event in picked.iter().flat_map(|out| &out.events) {
         if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
-            actions.push(("captions.setStyle".into(), json!({"track": track, "outlineColor": after.color.to_rgba().0})));
+            set(json!({"outlineColor": after.color.to_rgba().0}));
         }
     }
 }

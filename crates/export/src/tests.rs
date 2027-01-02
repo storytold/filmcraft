@@ -343,9 +343,8 @@ fn dnxhr_export_roundtrip() {
     }
 }
 
-/// Burn-in: an H.264 export of a dark-blue matte with a caption, decoded by ffmpeg (external test
-/// oracle only), has bright caption pixels in the lower part of the frame, and none without
-/// `burn_captions` or above the caption.
+/// Decode two frames of an H.264 export with ffmpeg. The first caption uses its own top
+/// position, the next uses the track's bottom position, and neither appears without burn-in.
 #[test]
 fn caption_burn_in_h264_ffmpeg_oracle() {
     let Some(ffmpeg) = filmcraft_testkit::ffmpeg_or_skip("H.264 caption burn-in export") else { return };
@@ -380,13 +379,19 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
     ct.style.background = false;
     ct.captions.push(filmcraft_project::Caption {
         id: cid,
-        start: Tick::ZERO,
-        duration: r.tick_of(24),
+        start: r.tick_of(12),
+        duration: r.tick_of(12),
         text: "BURNED IN".into(),
         speaker: None,
+        style: None,
         cue_id: None,
         settings: String::new(),
     });
+    let mut separate = ct.captions[0].clone();
+    separate.id = filmcraft_project::ClipId(p.alloc_id());
+    separate.start = Tick::ZERO;
+    separate.style = Some(Box::new(filmcraft_project::CaptionStyle { anchor: filmcraft_project::CaptionAnchor::Top, ..ct.style.clone() }));
+    ct.captions.insert(0, separate);
     let q = p.sequence_mut(seq).unwrap();
     q.video_tracks[0].items.push(v);
     q.caption_tracks.push(ct);
@@ -398,24 +403,43 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
         let s = ExportSettings { format: Format::H264, path: path.clone(), include_audio: false, burn_captions: burn, ..Default::default() };
         export(&p, seq, &s, &m, &Progress::default()).unwrap();
         let out = std::process::Command::new(&ffmpeg)
-            .args(["-v", "error", "-i", &path, "-vf", "select=eq(n\\,12)", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .args([
+                "-v",
+                "error",
+                "-i",
+                &path,
+                "-vf",
+                "trim=start_frame=11:end_frame=13,setpts=PTS-STARTPTS",
+                "-frames:v",
+                "2",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-",
+            ])
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.stdout.len(), (w * h * 3) as usize);
+        assert_eq!(out.stdout.len(), (2 * w * h * 3) as usize);
         out.stdout
     };
     let bright = |rgb: &[u8], y0: u32, y1: u32, x0: u32, x1: u32| -> usize {
         (y0..y1).flat_map(|y| (x0..x1).map(move |x| ((y * w + x) * 3) as usize)).filter(|&i| rgb[i] > 200 && rgb[i + 1] > 200 && rgb[i + 2] > 200).count()
     };
-    let with = decode(true);
-    let without = decode(false);
-    let lower = bright(&with, h * 2 / 3, h, 0, w);
+    let burned = decode(true);
+    let (top, with) = burned.split_at((w * h * 3) as usize);
+    assert!(bright(top, 0, h / 3, 0, w) > 300, "the first caption has its own top position");
+    assert_eq!(bright(top, h / 2, h, 0, w), 0, "the track position does not bleed through");
+    let plain = decode(false);
+    let (top_plain, without) = plain.split_at((w * h * 3) as usize);
+    assert_eq!(bright(top_plain, 0, h, 0, w), 0, "no separate caption unless asked");
+    let lower = bright(with, h * 2 / 3, h, 0, w);
     assert!(lower > 300, "white caption text in the lower third: {lower}");
-    assert_eq!(bright(&with, 0, h / 2, 0, w), 0, "nothing above the caption");
-    assert_eq!(bright(&without, 0, h, 0, w), 0, "no burn-in unless asked");
+    assert_eq!(bright(with, 0, h / 2, 0, w), 0, "nothing above the caption");
+    assert_eq!(bright(without, 0, h, 0, w), 0, "no burn-in unless asked");
     // centred: text on both sides of the centre line
-    let (left, right) = (bright(&with, h * 2 / 3, h, 0, w / 2), bright(&with, h * 2 / 3, h, w / 2, w));
+    let (left, right) = (bright(with, h * 2 / 3, h, 0, w / 2), bright(with, h * 2 / 3, h, w / 2, w));
     assert!(left > 100 && right > 100, "{left} / {right}");
 }
 

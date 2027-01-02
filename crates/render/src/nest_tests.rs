@@ -219,6 +219,7 @@ fn captions_inside_a_nest_are_part_of_its_picture() {
         duration: Tick(TICKS_PER_SECOND),
         text: "NESTED".into(),
         speaker: None,
+        style: None,
         cue_id: None,
         settings: String::new(),
     });
@@ -254,6 +255,7 @@ fn captions_inside_a_nest_are_part_of_its_picture() {
         duration: Tick(TICKS_PER_SECOND),
         text: "OUTER".into(),
         speaker: None,
+        style: None,
         cue_id: None,
         settings: String::new(),
     });
@@ -399,6 +401,7 @@ fn a_transformed_nest_keeps_captions_at_its_held_source_time() {
         duration: Tick(TICKS_PER_SECOND),
         text: "HELD".into(),
         speaker: None,
+        style: None,
         cue_id: None,
         settings: String::new(),
     });

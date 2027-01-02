@@ -47,7 +47,7 @@ pub fn add_caption(seq: &mut Sequence, track: TrackId, start: Tick, duration: Ti
         return Err(EditError::TooShort);
     }
     let id = ClipId(ctx.alloc());
-    t.captions.push(Caption { id, start, duration: dur, text: text.to_string(), speaker: None, cue_id: None, settings: String::new() });
+    t.captions.push(Caption { id, start, duration: dur, text: text.to_string(), speaker: None, style: None, cue_id: None, settings: String::new() });
     t.sort();
     Ok(id)
 }
@@ -372,6 +372,7 @@ mod tests {
                 duration: Tick(*d),
                 text: t.to_string(),
                 speaker: None,
+                style: None,
                 cue_id: None,
                 settings: String::new(),
             });
@@ -457,6 +458,7 @@ mod tests {
             duration: Tick(d),
             text: t.into(),
             speaker: None,
+            style: None,
             cue_id: Some("x".into()),
             settings: String::new(),
         };

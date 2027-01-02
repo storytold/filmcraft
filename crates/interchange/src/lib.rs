@@ -889,7 +889,7 @@ FCM: NON-DROP FRAME
 ";
 
     fn caption(id: u64, start: Tick, duration: Tick) -> Caption {
-        Caption { id: ClipId(id), start, duration, text: "c".into(), speaker: None, cue_id: None, settings: String::new() }
+        Caption { id: ClipId(id), start, duration, text: "c".into(), speaker: None, style: None, cue_id: None, settings: String::new() }
     }
 
     /// The repairs besides leaving out a clip that starts past the range (the FCPXML integration

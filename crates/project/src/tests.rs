@@ -268,6 +268,7 @@ fn caption_tracks_roundtrip() {
         duration: Tick(TICKS_PER_SECOND),
         text: "Hello\n<i>world</i>".into(),
         speaker: Some("Ann".into()),
+        style: None,
         cue_id: Some("1".into()),
         settings: "line:90%".into(),
     });
@@ -516,6 +517,7 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
         duration: Tick(TICKS_PER_SECOND),
         text: "Hello".into(),
         speaker: None,
+        style: None,
         cue_id: None,
         settings: String::new(),
     });
