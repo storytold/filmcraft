@@ -1133,7 +1133,9 @@ fn mix_graph_once(
                 report();
                 return Some(refused());
             };
-            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
+            // a plug-in insert's tail comes on top of the graph's latency, as in a clip's chain
+            let tail = st.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|d| d.tail()).max().filter(|&t| t > 0);
+            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency).max(tail.map_or(0, |t| t.saturating_add(st.latency)));
             (st, pre)
         }
     };

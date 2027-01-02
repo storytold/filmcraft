@@ -99,6 +99,11 @@ pub trait PluginInstance: Send {
     fn latency(&self) -> usize {
         0
     }
+    /// How long it goes on sounding after its input stops, in samples, with the values it has now.
+    /// `None`: it does not say, or its tail never ends.
+    fn tail(&self) -> Option<usize> {
+        None
+    }
     /// Reads again what its values may have changed (its latency), after a block that delivered
     /// them: the renderer calls it when it settles new values, before it reads [`Self::latency`].
     fn refresh_latency(&mut self) {}
@@ -150,8 +155,12 @@ pub const MAX_BLOCK: usize = 1024;
 /// The most channels handed to a plug-in (every format here runs at most stereo; a 7.1.4 bed fits).
 pub const MAX_CHANNELS: usize = 16;
 
-/// Pre-roll for a fresh chain, in seconds: plug-ins don't say how long their tails are.
+/// Least pre-roll for a fresh chain, in seconds, and all of it for a plug-in that does not say how
+/// long its tail is (or says it never ends).
 pub const PREROLL_S: f64 = 0.5;
+
+/// Longest tail a plug-in is run up for, in seconds.
+pub const MAX_TAIL_S: f64 = 10.0;
 
 /// Plug-in, path, sample rate, channel count, the scan's generation, the parameter layout and
 /// whether it was started offline.
@@ -355,6 +364,14 @@ impl AudioEffect for PluginEffect {
             return 0;
         }
         self.instance.as_ref().map_or(0, |i| i.latency())
+    }
+    fn tail(&self) -> usize {
+        if !self.is_running() {
+            return 0;
+        }
+        let sr = f64::from(self.key.2);
+        let (least, most) = ((PREROLL_S * sr).ceil() as usize, (MAX_TAIL_S * sr) as usize);
+        self.instance.as_ref().and_then(|i| i.tail()).map_or(least, |t| t.clamp(least, most))
     }
     fn bypass(&mut self, why: &str) -> bool {
         // out of this chain: back to the pool (it works; only its latency did not fit), so a chain

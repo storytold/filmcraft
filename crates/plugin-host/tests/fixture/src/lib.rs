@@ -52,6 +52,15 @@ extern "C" fn record_load() {
     }
 }
 
+/// The tail the VST3 and CLAP sides report, in samples: what a file `<library>.tail` says, else 0.
+pub(crate) fn tail_setting() -> u32 {
+    #[cfg(target_os = "linux")]
+    if let Some(text) = own_path().and_then(|p| std::fs::read_to_string(format!("{p}.tail")).ok()) {
+        return text.trim().parse().unwrap_or(0);
+    }
+    0
+}
+
 /// A slow module start, for the host's tests: while a file `<library>.hold` exists, the VST3 entry
 /// waits (20 s at most), after saying so with a file `<library>.held`.
 #[cfg(target_os = "linux")]

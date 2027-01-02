@@ -629,8 +629,10 @@ fn process_once(
             }
             // at least the chain's latency: the samples it holds back at the start are from
             // before `a0`, not the opening of the request (a plug-in may report more than the
-            // effects' pre-roll)
-            let pre = ((pre_s * sr as f64).ceil() as usize).max(latency);
+            // effects' pre-roll). A plug-in's tail comes on top of the latency, which the read-ahead
+            // takes out of the history the chain hears
+            let tail = fx.iter().map(|d| d.tail()).max().filter(|&t| t > 0).map_or(0, |t| t.saturating_add(latency));
+            let pre = ((pre_s * sr as f64).ceil() as usize).max(latency).max(tail);
             let each = fx.iter().map(|d| d.latency()).collect();
             let chain = Chain { fx, latency, each, next_out: a0 - pre as i64, bypassed_for };
             let x0 = a0 - pre as i64;

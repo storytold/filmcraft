@@ -152,6 +152,14 @@ The setting is `plugins.scanAtStartup`. A scan at startup loads whatever plug-in
 then, so only the person turns it on, in Settings ▸ Audio Plug-ins: `prefs.set` refuses to turn it
 on (it may turn it off).
 
+## Starting playback in the middle
+
+A plug-in that is started afresh (playback or a render from a point) first hears the audio before
+that point, so its echoes and reverb are already there. How much follows the tail it reports (VST3
+`getTailSamples`, CLAP `clap.tail`, Audio Unit tail time), on top of its latency: at least 0.5 s,
+at most 10 s. 0.5 s for a tail that never ends, and for LV2, which has no way to report one.
+Plug-ins in series are run up for the longest of their tails, not the sum.
+
 ## Limits
 
 - Plug-ins run inside FilmCraft: a plug-in that crashes takes FilmCraft with it, scans included.

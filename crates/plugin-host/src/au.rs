@@ -58,6 +58,8 @@ const PROP_STREAM_FORMAT: u32 = 8;
 const PROP_LATENCY: u32 = 12;
 const PROP_MAX_FRAMES: u32 = 14;
 const PROP_PARAMETER_VALUE_STRINGS: u32 = 16;
+/// `kAudioUnitProperty_TailTime`.
+const PROP_TAIL_TIME: u32 = 20;
 const PROP_SET_RENDER_CALLBACK: u32 = 23;
 /// `kAudioUnitProperty_OfflineRender`.
 const PROP_OFFLINE_RENDER: u32 = 37;
@@ -674,6 +676,16 @@ impl Unit {
         (v.clamp(0.0, 3600.0) * self.sample_rate).round() as usize
     }
 
+    /// `kAudioUnitProperty_TailTime` in samples; `None` without the property.
+    fn tail(&self) -> Option<usize> {
+        let mut v = 0f64;
+        let mut size = std::mem::size_of::<f64>() as u32;
+        // SAFETY: the unit is live; the property is a `Float64`; `v` and `size` are locals of the
+        // right types.
+        let st = unsafe { AudioUnitGetProperty(self.unit, PROP_TAIL_TIME, SCOPE_GLOBAL, 0, (&mut v as *mut f64).cast(), &mut size) };
+        (st == 0 && v.is_finite() && v >= 0.0).then(|| (v.min(3600.0) * self.sample_rate).round() as usize)
+    }
+
     fn set_param(&self, id: u32, value: f32) {
         // SAFETY: the unit is live; the call only takes plain values.
         unsafe { AudioUnitSetParameter(self.unit, id, SCOPE_GLOBAL, 0, value, 0) };
@@ -934,6 +946,10 @@ impl PluginInstance for AuInstance {
 
     fn latency(&self) -> usize {
         self.latency
+    }
+
+    fn tail(&self) -> Option<usize> {
+        self.unit.tail()
     }
 }
 

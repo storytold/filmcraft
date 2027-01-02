@@ -7,6 +7,7 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{CLAP_EVENT_PARAM_VALUE, clap_event_param_value};
 use clap_sys::ext::audio_ports::{CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO, clap_audio_port_info, clap_plugin_audio_ports};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
+use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 use clap_sys::ext::render::{CLAP_EXT_RENDER, clap_plugin_render, clap_plugin_render_mode};
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, clap_param_info, clap_plugin_params};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
@@ -319,6 +320,11 @@ unsafe extern "C" fn set_render_mode(_p: *const clap_plugin, mode: clap_plugin_r
     RENDER_MODE.store(mode, Ordering::SeqCst);
     true
 }
+unsafe extern "C" fn tail(_p: *const clap_plugin) -> u32 {
+    crate::tail_setting()
+}
+static TAIL_EXT: clap_plugin_tail = clap_plugin_tail { get: Some(tail) };
+
 static RENDER_EXT: clap_plugin_render = clap_plugin_render { has_hard_realtime_requirement: Some(real_time_only), set: Some(set_render_mode) };
 
 unsafe extern "C" fn extension(_p: *const clap_plugin, id: *const c_char) -> *const c_void {
@@ -329,6 +335,8 @@ unsafe extern "C" fn extension(_p: *const clap_plugin, id: *const c_char) -> *co
         &PARAMS as *const _ as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &LATENCY_EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_TAIL {
+        &TAIL_EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_RENDER {
         &RENDER_EXT as *const _ as *const c_void
     } else {

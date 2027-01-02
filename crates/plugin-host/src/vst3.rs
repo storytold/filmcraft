@@ -1046,6 +1046,8 @@ struct Vst3Instance {
     sample_rate: f64,
     position: i64,
     latency: usize,
+    /// Its tail in samples, read with the latency (`None`: it never ends).
+    tail: Option<usize>,
     /// Parameter changes reached the plug-in since its latency was read: read it again.
     latency_stale: bool,
     /// Blocks in a row that delivered parameter changes since the latency was last read.
@@ -1151,6 +1153,8 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
     // (`setProcessing` comes from the thread that processes, before its first block)
     // SAFETY: active processor.
     let latency = unsafe { processor.getLatencySamples() } as usize;
+    // SAFETY: as above.
+    let tail = tail_of(unsafe { processor.getTailSamples() });
     let n = d.params.len();
     let ids = d.params.iter().map(|p| p.id.parse::<u32>().unwrap_or(u32::MAX)).collect();
     let ins: Vec<Vec<f32>> = (0..c_in).map(|_| vec![0.0; max_block]).collect();
@@ -1180,6 +1184,7 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
         process_mode: mode,
         position: 0,
         latency,
+        tail,
         latency_stale: false,
         changed_blocks: 0,
         broken: None,
@@ -1188,6 +1193,12 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
     inst.in_ptrs = inst.ins.iter_mut().map(|c| c.as_mut_ptr()).collect();
     inst.out_ptrs = inst.outs.iter_mut().map(|c| c.as_mut_ptr()).collect();
     Ok(Box::new(inst))
+}
+
+/// `getTailSamples`' answer: `kInfiniteTail` is no length.
+fn tail_of(samples: u32) -> Option<usize> {
+    // (`kInfiniteTail`)
+    (samples != u32::MAX).then_some(samples as usize)
 }
 
 /// While every block delivers parameter changes, the latency is read again every this many blocks
@@ -1305,14 +1316,17 @@ impl Vst3Instance {
             return;
         }
         let Some(parts) = self.parts.take() else { return };
-        // `getLatencySamples` is a UI-thread call
+        // `getLatencySamples` and `getTailSamples` are UI-thread calls
         let read = self.ui.run(move || {
             // SAFETY: an active processor.
             let latency = unsafe { parts.processor.getLatencySamples() } as usize;
-            (parts, latency)
+            // SAFETY: as above.
+            let tail = tail_of(unsafe { parts.processor.getTailSamples() });
+            (parts, latency, tail)
         });
         match read {
-            Some((parts, latency)) => {
+            Some((parts, latency, tail)) => {
+                self.tail = tail;
                 self.parts = Some(parts);
                 self.latency = latency;
             }
@@ -1387,6 +1401,10 @@ impl PluginInstance for Vst3Instance {
 
     fn latency(&self) -> usize {
         self.latency
+    }
+
+    fn tail(&self) -> Option<usize> {
+        self.tail
     }
 
     fn reusable(&self) -> bool {

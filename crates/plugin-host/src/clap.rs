@@ -32,6 +32,7 @@ use clap_sys::ext::params::{
     clap_plugin_params,
 };
 use clap_sys::ext::render::{CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, clap_plugin_render};
+use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::clap_plugin;
@@ -860,6 +861,16 @@ impl PluginInstance for ClapInstance {
 
     fn latency(&self) -> usize {
         self.latency
+    }
+
+    /// Read each time: it may follow the settings, and CLAP allows the call on the audio thread.
+    fn tail(&self) -> Option<usize> {
+        let plugin = self.plugin.as_ref().filter(|_| self.active)?;
+        let get = plugin.extension::<clap_plugin_tail>(CLAP_EXT_TAIL)?.get?;
+        // SAFETY: an active plug-in and its own extension, on the thread that processes.
+        let samples = unsafe { get(plugin.plugin) };
+        // INT32_MAX or more: a tail that never ends
+        (samples < i32::MAX as u32).then_some(samples as usize)
     }
 
     fn reusable(&self) -> bool {

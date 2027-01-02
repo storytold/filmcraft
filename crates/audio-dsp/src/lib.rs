@@ -170,6 +170,11 @@ pub trait AudioEffect: Send {
     fn latency(&self) -> usize {
         0
     }
+    /// How many samples of earlier input a fresh instance needs for its tail (echoes, reverb) to be
+    /// there, for the pre-roll after a jump. 0: the effect's registry pre-roll is enough.
+    fn tail(&self) -> usize {
+        0
+    }
     /// Analytic magnitude response (dB) at `freq` Hz for the current target settings, for
     /// filter/EQ effects (drives the graphical EQ editors). `None` when not applicable.
     fn response_db(&self, _freq: f64) -> Option<f64> {

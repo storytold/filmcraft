@@ -1115,3 +1115,28 @@ fn a_scan_waiting_in_one_vst3_module_does_not_hold_up_another() {
     assert!(scan_still_waiting);
     assert_eq!(scanned_slow.plugins.len(), 1, "{:?}", scanned_slow.failures);
 }
+
+#[test]
+fn the_run_up_after_a_jump_follows_the_tail_each_format_reports() {
+    let _turn = turn();
+    let (root, report) = scanned("tails");
+    let binaries = [format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH), "clap/FilmCraft/test-gain.clap".into()];
+    // what the fixture's VST3 and CLAP copies report, read from a file beside each
+    let set = |samples: u32| {
+        for b in &binaries {
+            let path = root.join(b).canonicalize().unwrap();
+            std::fs::write(format!("{}.tail", path.display()), samples.to_string()).unwrap();
+        }
+    };
+    let second = SR as usize;
+    for (reported, run_up) in [(3 * SR, 3 * second), (60 * SR, 10 * second), (u32::MAX, second / 2), (0, second / 2)] {
+        set(reported);
+        for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+            let mut fx = running(&effect(find(&report, format), &[]));
+            fx.settle();
+            assert_eq!(fx.tail(), run_up, "{format:?} reporting {reported}");
+        }
+    }
+    // LV2 has no way to say
+    assert_eq!(running(&effect(find(&report, PluginFormat::Lv2), &[])).tail(), second / 2);
+}

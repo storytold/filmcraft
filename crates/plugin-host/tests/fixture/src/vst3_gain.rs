@@ -425,7 +425,7 @@ impl IAudioProcessorTrait for GainProcessor {
     }
 
     unsafe fn getTailSamples(&self) -> u32 {
-        0
+        crate::tail_setting()
     }
 }
 
