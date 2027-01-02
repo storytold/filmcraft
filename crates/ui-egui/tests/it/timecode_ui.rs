@@ -287,6 +287,44 @@ fn right_clicking_the_time_picks_the_display_format() {
     assert_eq!(display(&d), TimeDisplay::Frames);
 }
 
+// #5163: the Timeline alone counts in audio samples, a view option that leaves the sequence's
+// display format, the monitors and the undo history alone.
+#[test]
+fn the_timeline_time_counts_in_audio_samples() {
+    let mut d = Driver::with_source();
+    d.set_frame(48);
+    let program = shown(&d, "program.timecode");
+    let revision = d.harness.state().session.revision;
+    d.ok("ui.click", json!({"id": "program.timecode", "button": "right"}));
+    d.frames(2);
+    assert!(!d.has("program.timecode.display.samples"), "a monitor shows the sequence's format");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.ok("ui.click", json!({"id": "timeline.timecode", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "timeline.timecode.display.samples"}));
+    d.frames(2);
+    let (rate, df, hz) = {
+        let s = &d.harness.state().session;
+        let q = &s.active_sequence().unwrap().settings;
+        (q.frame_rate, q.drop_frame, i64::from(q.sample_rate))
+    };
+    let samples = |t: Tick| format_time(t, rate, df, TimeDisplay::AudioSamples, hz);
+    assert_eq!(shown(&d, "timeline.timecode"), samples(rate.tick_of(48)), "the playhead in samples of the sequence's audio rate");
+    assert_eq!(shown(&d, "program.timecode"), program, "the Program monitor keeps the sequence's format");
+    assert_eq!(display(&d), TimeDisplay::Timecode, "not the sequence setting");
+    assert_eq!(d.harness.state().session.revision, revision, "no undo step");
+    // a typed sample position goes there, on the frame it falls in
+    let between = Tick::from_seconds_f64(1.5) + Tick::from_units(7, hz);
+    d.type_into("timeline.timecode", &samples(between), "Enter");
+    assert_eq!(d.frame(), rate.frame_at(between));
+    // a video format turns it off again
+    d.ok("ui.click", json!({"id": "timeline.timecode", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "timeline.timecode.display.timecode"}));
+    d.frames(2);
+    assert_eq!(shown(&d, "timeline.timecode"), shown(&d, "program.timecode"));
+}
+
 // #3524: a time outside the Timeline and the Source and Program monitors is shown in the
 // sequence's display format too.
 #[test]
