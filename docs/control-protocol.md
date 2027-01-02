@@ -133,6 +133,11 @@ record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below t
 `mixer.A1.fader.thumb` or `clipMixer.A1.fader.thumb`), `timeline.track.A1.keyframes[.<lane>|.clip]`,
 `timeline.track.A1.lane[.kf.<n>]`, `audioGain.mode.<set|adjust|normalizeMax|normalizeAll>`, `audioGain.<ok|cancel|peak>`.
 
+For a clip-relative frame counter, apply `metadata_burnin` and use `effects.setParam` to set
+`source` to 4 (Frame Count). `frame_offset` sets the signed starting frame. For a countdown,
+set `count_down` to true and use a positive offset. At 24 fps an offset of 120 counts down
+from 120 to 0 in five seconds and then holds at 0. Changing sources keeps the counter settings.
+
 `captions.select {captions, add?, toggle?}`: `toggle` takes a selected caption out of the selection and puts
 another in, leaving the other captions and the clip selection as they are. `graphics.template.set`,
 `graphics.setRoll` and `graphics.setResponsiveTime` take a gesture's `merge` key (or `true`) and `begin`, as

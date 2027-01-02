@@ -1034,6 +1034,26 @@ fn write_on_follows_the_animated_brush() {
 }
 
 #[test]
+fn frame_count_starts_at_a_signed_offset_and_counts_down_to_zero() {
+    let mut fx = inst("metadata_burnin");
+    set(&mut fx, "source", ParamValue::Choice(4));
+    set(&mut fx, "prefix", ParamValue::Text("T".into()));
+    // Adjustment layers have no source environment. Count at the sequence rate.
+    let at = |fx: &EffectInstance, seconds| text::burnin_text(fx, &FxCtx { seconds, ..cx() });
+    assert_eq!(at(&fx, 1.0), "T 24");
+    setf(&mut fx, "frame_offset", -24.0);
+    assert_eq!(at(&fx, 0.5), "T -12");
+    assert_eq!(at(&fx, 1.0), "T 0");
+    setf(&mut fx, "frame_offset", 24.0);
+    set(&mut fx, "count_down", ParamValue::Bool(true));
+    assert_eq!(at(&fx, 0.0), "T 24");
+    assert_eq!(at(&fx, 0.5), "T 12");
+    assert_eq!(at(&fx, 1.5), "T 0");
+    set(&mut fx, "source", ParamValue::Choice(0));
+    assert_eq!(at(&fx, 0.5), format!("T {}", cx().timecode));
+}
+
+#[test]
 fn transform_presets_animate_over_the_clip() {
     struct Env;
     impl FxEnv for Env {
