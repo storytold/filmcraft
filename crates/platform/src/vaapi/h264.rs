@@ -19,8 +19,8 @@ use craft_video::h264::decode::slice::{NalHeader, Poc, PocState, SliceHeader, Sl
 use filmcraft_bitstream::{length_prefixed_nals, unescape_rbsp};
 use filmcraft_codecs::{CodecError, DecodedFrame, Result};
 
-use super::Accel;
 use super::ffi::{self, VAIQMatrixBufferH264, VAPictureH264, VAPictureParameterBufferH264, VASliceParameterBufferH264, pic_bits, seq_bits};
+use super::{Accel, MAX_SAMPLE_OUTPUT_BYTES};
 
 /// A picture in the DPB: its surface, field order counts (after an MMCO 5, relative to itself) and
 /// place in decoding order.
@@ -61,6 +61,8 @@ pub(crate) struct Front<A: Accel> {
     pending: Option<Pending>,
     /// Pictures made so far (decoding order of [`Surface::seq`]).
     seq: u64,
+    /// Bytes of the pictures read back for the sample being decoded (or the flush).
+    out_bytes: usize,
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -88,6 +90,7 @@ impl<A: Accel> Front<A> {
             active_sps: None,
             pending: None,
             seq: 0,
+            out_bytes: 0,
         };
         f.load_parameter_sets(parameter_sets)?;
         Ok(f)
@@ -109,6 +112,7 @@ impl<A: Accel> Front<A> {
     /// Decode one access unit; pictures that left the DPB come back in output order.
     pub fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         let nals = length_prefixed_nals(sample, self.length_size).map_err(decode_err)?;
+        self.out_bytes = 0;
         let mut frames = Vec::new();
         for nal in nals {
             self.handle_nal(nal, pts, &mut frames)?;
@@ -120,6 +124,7 @@ impl<A: Accel> Front<A> {
 
     /// Output every picture still held for reordering (references stay for what follows).
     pub fn flush(&mut self) -> Result<Vec<DecodedFrame>> {
+        self.out_bytes = 0;
         let mut frames = Vec::new();
         self.submit_pending(&mut frames)?;
         let mut outs = Vec::new();
@@ -142,6 +147,10 @@ impl<A: Accel> Front<A> {
     fn read_out(&mut self, outs: Vec<Output<Surface>>, frames: &mut Vec<DecodedFrame>) -> Result<()> {
         for o in outs {
             let frame = self.accel.read(o.frame.index).map_err(decode_err)?;
+            self.out_bytes = self.out_bytes.saturating_add(frame.byte_size());
+            if self.out_bytes > MAX_SAMPLE_OUTPUT_BYTES {
+                return Err(decode_err("one sample decoded to more pictures than the output limit allows"));
+            }
             frames.push(DecodedFrame { pts: o.meta.pts, frame, draft: false });
         }
         Ok(())

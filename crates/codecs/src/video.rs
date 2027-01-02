@@ -898,7 +898,8 @@ pub fn apv_to_video_frame(f: craft_video::apv::Frame) -> VideoFrame {
     }
     let neutral = 1u16 << f.bit_depth.saturating_sub(1);
     let (cb, cr) = if f.chroma == craft_video::apv::ChromaFormat::Monochrome {
-        let u = vec![neutral; (f.width as usize) * (f.height as usize)];
+        // as long as the luma plane it goes with, never as the dimensions say: a caller's frame names any size
+        let u = vec![neutral; f.y.len()];
         (u.clone(), u)
     } else {
         (f.cb, f.cr)

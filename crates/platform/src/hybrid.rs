@@ -24,6 +24,9 @@ const EMITTED_MAX: usize = 4096;
 /// Pictures held while software replays a hardware run.  The replay log is bounded by bytes and
 /// samples, but an invalid stream can still make one sample produce many decoded pictures.
 const REPLAY_OUTPUT_MAX: usize = 4096;
+/// Bytes of decoded pictures held for the same replay (counting only pictures not returned yet, a bounded few
+/// after a reorder); a picture that large is far above any real stream's reorder depth.
+const REPLAY_OUTPUT_MAX_BYTES: usize = 2 << 30;
 
 /// A hardware decoder with a transparent software fallback.
 pub struct HybridDecoder {
@@ -129,8 +132,14 @@ impl HybridDecoder {
 
     /// Retain software replay output without letting a corrupt access unit turn the bounded
     /// sample replay into an unbounded frame queue.
-    fn retain_replay(frames: &mut Vec<DecodedFrame>, mut out: Vec<DecodedFrame>) -> Result<()> {
-        if frames.len().saturating_add(out.len()) > REPLAY_OUTPUT_MAX {
+    ///
+    /// A picture already returned to the caller is dropped here, as it comes out of the software decoder,
+    /// rather than held until the replay ends: a replay is up to a whole restart run of pictures, most of them
+    /// already shown.
+    fn retain_replay(frames: &mut Vec<DecodedFrame>, mut out: Vec<DecodedFrame>, emitted: &BTreeSet<i64>) -> Result<()> {
+        out.retain(|f| !emitted.contains(&f.pts));
+        let bytes = frames.iter().chain(out.iter()).fold(0usize, |n, f| n.saturating_add(f.frame.byte_size()));
+        if frames.len().saturating_add(out.len()) > REPLAY_OUTPUT_MAX || bytes > REPLAY_OUTPUT_MAX_BYTES {
             return Err(CodecError::Decode("software fallback replay produced too many frames".into()));
         }
         frames.append(&mut out);
@@ -176,7 +185,9 @@ impl HybridDecoder {
     /// that failed). The replay goes on past samples the software decoder rejects, as decoding in
     /// software from the restart point would: one that the hardware had already decoded is logged
     /// (its call returned long ago), and if the failed sample itself is rejected its error is this
-    /// call's, while the pictures replayed before it are kept for the next output.
+    /// call's, while the pictures replayed before it are kept for the next output. When the replay's
+    /// output passes its bound, the replay stops with an error, the software decoder starts over (it
+    /// saw only part of the run) and the pictures replayed so far are kept for the next output.
     fn fall_back(&mut self, err: CodecError) -> Result<Vec<DecodedFrame>> {
         let Some(mut hw) = self.hw.take() else { return Err(err) };
         // A decoder still waiting for its first key frame never made its session (a lazily
@@ -206,25 +217,45 @@ impl HybridDecoder {
         };
         let mut frames = Vec::new();
         let mut rejected = None;
+        let mut over_limit = None;
         let last = log.len().saturating_sub(1);
         for (i, (s, p)) in log.iter().enumerate() {
             let Some(sw) = self.sw.as_mut() else { break };
             match sw.decode(s, *p) {
-                Ok(out) => Self::retain_replay(&mut frames, out)?,
+                Ok(out) => {
+                    if let Err(e) = Self::retain_replay(&mut frames, out, &self.emitted) {
+                        over_limit = Some(e);
+                        break;
+                    }
+                }
                 Err(e) if i == last => rejected = Some(e),
                 Err(e) => log::warn!("software replay after the hardware decoder failed: {e}"),
             }
         }
         self.log = Some(log);
+        if let Some(e) = over_limit {
+            // The replay stopped part-way: the software decoder has seen only part of the run, so it
+            // starts over at the next seek, and the pictures replayed so far are kept for the next output.
+            if let Some(sw) = self.sw.as_mut() {
+                sw.reset();
+            }
+            self.carry_unreturned(frames);
+            return Err(CodecError::Decode(format!("{e} (continuing in software after the next seek)")));
+        }
         match rejected {
             None => Ok(self.merge(frames)),
             Some(e) => {
-                for f in frames {
-                    if !self.emitted.contains(&f.pts) {
-                        self.carry.insert(f.pts, f);
-                    }
-                }
+                self.carry_unreturned(frames);
                 Err(e)
+            }
+        }
+    }
+
+    /// Keep the pictures in `frames` that were not returned yet for the next output.
+    fn carry_unreturned(&mut self, frames: Vec<DecodedFrame>) {
+        for f in frames {
+            if !self.emitted.contains(&f.pts) {
+                self.carry.insert(f.pts, f);
             }
         }
     }
@@ -340,12 +371,23 @@ mod tests {
 
     #[test]
     fn replay_output_has_a_hard_limit() {
-        let mut retained = Vec::new();
-        HybridDecoder::retain_replay(&mut retained, (0..REPLAY_OUTPUT_MAX as i64).map(frame).collect()).unwrap();
+        let (mut retained, shown) = (Vec::new(), BTreeSet::new());
+        HybridDecoder::retain_replay(&mut retained, (0..REPLAY_OUTPUT_MAX as i64).map(frame).collect(), &shown).unwrap();
 
-        let err = HybridDecoder::retain_replay(&mut retained, vec![frame(REPLAY_OUTPUT_MAX as i64)]).unwrap_err();
+        let err = HybridDecoder::retain_replay(&mut retained, vec![frame(REPLAY_OUTPUT_MAX as i64)], &shown).unwrap_err();
         assert!(err.to_string().contains("too many frames"));
         assert_eq!(retained.len(), REPLAY_OUTPUT_MAX);
+    }
+
+    #[test]
+    fn replay_pictures_already_returned_are_not_held() {
+        let returned = REPLAY_OUTPUT_MAX as i64 + 1;
+        let (mut retained, shown) = (Vec::new(), (0..returned).collect::<BTreeSet<i64>>());
+        // more than the limit, but all returned before: nothing is kept and nothing is refused
+        HybridDecoder::retain_replay(&mut retained, (0..returned).map(frame).collect(), &shown).unwrap();
+        assert!(retained.is_empty());
+        HybridDecoder::retain_replay(&mut retained, vec![frame(returned)], &shown).unwrap();
+        assert_eq!(retained.len(), 1);
     }
 
     struct StubHwDecoder;

@@ -1206,6 +1206,7 @@ impl GopCache {
         }
         let limit = (i + 64).min(n);
         let mut out = Vec::new();
+        let mut retained = 0;
         let mut found = false;
         while *next < limit {
             let k = *next;
@@ -1214,7 +1215,7 @@ impl GopCache {
             count_frames(&pics);
             *next += 1;
             found |= pics.iter().any(|p| p.pts == want_pts);
-            out.extend(pics);
+            retain_pictures(&mut out, &mut retained, pics, want_pts, FRAME_CACHE_CEILING);
             if found {
                 break;
             }
@@ -1222,7 +1223,7 @@ impl GopCache {
         if !found {
             let pics = timed(|| d.flush());
             count_frames(&pics);
-            out.extend(pics);
+            retain_pictures(&mut out, &mut retained, pics, want_pts, FRAME_CACHE_CEILING);
             *next = usize::MAX;
         }
         Ok(out)
@@ -1280,6 +1281,77 @@ impl GopCache {
             (None, Some(m)) => Ok(m),
             (None, None) => Err(CodecError::Decode("frame not produced".into())),
         }
+    }
+}
+
+/// Newest decoded pictures kept when a private decode runs past the cache ceiling (a reorder depth is far smaller).
+const KEEP_NEWEST: usize = 16;
+
+/// A private decode from a distant sync sample holds the pictures it passes through; past
+/// [`FRAME_CACHE_CEILING`] only the best one at or before `want_pts` and the newest few stay, so sparse sync
+/// metadata cannot make one request hold hundreds of expanded pictures.
+fn retain_pictures(out: &mut Vec<crate::video::DecodedFrame>, bytes: &mut usize, pics: Vec<crate::video::DecodedFrame>, want_pts: i64, ceiling: usize) {
+    for pic in pics {
+        *bytes = bytes.saturating_add(pic.frame.byte_size());
+        out.push(pic);
+    }
+    if out.len() <= KEEP_NEWEST || *bytes <= ceiling {
+        return;
+    }
+    // Keep a single best match even if many pictures have identical timestamps.
+    let best = out.iter().enumerate().filter(|(_, p)| p.pts <= want_pts).max_by_key(|(_, p)| p.pts).map(|(i, _)| i);
+    let first_kept = out.len() - KEEP_NEWEST;
+    let mut i = 0;
+    *bytes = 0;
+    out.retain(|p| {
+        let keep = i >= first_kept || Some(i) == best;
+        i += 1;
+        if keep {
+            *bytes = bytes.saturating_add(p.frame.byte_size());
+        }
+        keep
+    });
+}
+
+#[cfg(test)]
+mod shed_tests {
+    use super::*;
+    use crate::video::DecodedFrame;
+
+    fn pic(pts: i64) -> DecodedFrame {
+        DecodedFrame { pts, frame: filmcraft_frame::VideoFrame::rgba8(2, 2, vec![0; 16]), draft: false }
+    }
+
+    #[test]
+    fn a_long_private_decode_keeps_the_wanted_picture_and_the_newest_few() {
+        let mut out = Vec::new();
+        let mut bytes = 0;
+        retain_pictures(&mut out, &mut bytes, (0..100).map(pic).collect(), 40, 16 * 40);
+        assert_eq!(bytes, out.iter().map(|p| p.frame.byte_size()).sum::<usize>());
+        let kept: Vec<i64> = out.iter().map(|p| p.pts).collect();
+        assert!(kept.contains(&40), "the picture asked for is kept");
+        assert_eq!(kept.len(), KEEP_NEWEST + 1);
+        assert_eq!(&kept[1..], &(100 - KEEP_NEWEST as i64..100).collect::<Vec<_>>()[..]);
+    }
+
+    #[test]
+    fn repeated_timestamps_do_not_grow_the_retained_set() {
+        let mut out = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..1000 {
+            retain_pictures(&mut out, &mut bytes, vec![pic(0)], 1, 0);
+        }
+        assert_eq!(out.len(), KEEP_NEWEST);
+        assert_eq!(bytes, out.iter().map(|p| p.frame.byte_size()).sum::<usize>());
+    }
+
+    #[test]
+    fn under_the_ceiling_nothing_is_shed() {
+        let mut out = Vec::new();
+        let mut bytes = 0;
+        retain_pictures(&mut out, &mut bytes, (0..100).map(pic).collect(), 40, usize::MAX);
+        assert_eq!(bytes, out.iter().map(|p| p.frame.byte_size()).sum::<usize>());
+        assert_eq!(out.len(), 100);
     }
 }
 
