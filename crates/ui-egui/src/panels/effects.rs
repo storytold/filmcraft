@@ -1,5 +1,7 @@
 //! Effects panel: searchable folders, effects, transitions, and presets.
 
+pub(super) mod quick_apply;
+
 use crate::FilmcraftApp;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange, keyed};
 use craft::theme::variant::Tone;

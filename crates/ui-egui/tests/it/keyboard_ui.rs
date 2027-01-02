@@ -835,3 +835,47 @@ fn select_find_box_focuses_the_effects_search() {
     let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(focus.as_array().is_some_and(|ids| ids.iter().any(|id| id == "effects.search")), "the search field has the keyboard: {focus}");
 }
+
+#[test]
+fn quick_apply_searches_by_effect_and_narrows_to_a_saved_preset() {
+    let mut d = Driver::new();
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let effects = |d: &Driver| d.app().session.active_sequence().unwrap().video_tracks[0].items[0].effects.clone();
+    let original = effects(&d);
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("shortcuts.set", json!({"command":"effects.quickApply","keys":"Ctrl+Shift+F9","keepConflicts":true}));
+    d.key("Ctrl+Shift+F9");
+    d.ok("ui.type", json!({"text":"Gaussian Blur"}));
+    d.frames(3);
+    d.key("Enter");
+    assert_eq!(effects(&d).last().unwrap().effect, "gaussian_blur");
+    d.exec("presets.save", json!({"clip":clip,"effects":[original.len()],"name":"Soft focus"}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(effects(&d), original);
+    d.key("Ctrl+Shift+F9");
+    d.ok("ui.type", json!({"text":"Gaussian Blur"}));
+    d.frames(3);
+    d.click("quickApply.preset");
+    d.ok("ui.type", json!({"text":"soft"}));
+    d.frames(3);
+    assert!(d.shows("Soft focus"));
+    d.key("Enter");
+    assert_eq!(effects(&d).last().unwrap().effect, "gaussian_blur");
+    let history = d.exec("history.list", json!({}));
+    assert!(history["undo"].as_array().unwrap().last().unwrap().as_str().unwrap().contains("Soft focus"));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(effects(&d), original);
+}
+
+#[test]
+fn quick_apply_rejects_an_empty_selection_and_escape_cancels() {
+    let mut d = Driver::new();
+    d.exec("timeline.select", json!({"clips":[]}));
+    d.menu("effects.quickApply");
+    d.ok("ui.type", json!({"text":"Blur In"}));
+    d.frames(3);
+    d.key("Enter");
+    assert!(d.shows("Select a timeline clip first"));
+    d.key("Escape");
+    assert!(d.find_element("quickApply.query").is_none());
+}
