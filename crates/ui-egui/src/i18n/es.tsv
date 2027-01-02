@@ -124,7 +124,9 @@
 	Edit	Edición
 	Edit Offline…	Editar sin conexión…
 	Edit Original	Editar original
+	Edit redone	Edición rehecha
 	Edit Subclip…	Editar subclip…
+	Edit undone	Edición deshecha
 	Editing	Edición
 	Effect Controls	Controles de efectos
 	Effects	Efectos
@@ -270,6 +272,7 @@
 	Rectangle	Rectángulo
 	Red	Rojo
 	Redo	Rehacer
+	Redo {n} times	Se rehacieron {n} acciones
 	Reference Monitor	Monitor de referencia
 	Remix	Remezcla
 	Remix Properties…	Propiedades de remezcla…
@@ -361,6 +364,8 @@
 	Trim Edit	Edición de recorte
 	Trim…	Recorte…
 	Undo	Deshacer
+	Undo and redo completed. Undo: {undos}. Redo: {redos}.	Se completaron las acciones de deshacer y rehacer. Deshacer: {undos}. Rehacer: {redos}.
+	Undo {n} times	Se deshicieron {n} acciones
 	Ungroup	Desagrupar
 	Universal Counting Leader…	Cuenta atrás universal…
 	Update Metadata…	Actualizar metadatos…
