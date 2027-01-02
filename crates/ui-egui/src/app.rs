@@ -13,6 +13,7 @@ mod input;
 mod keys;
 mod playback;
 mod prefs;
+pub(crate) use prefs::OfferedPatching;
 mod textures;
 mod window;
 
@@ -159,6 +160,8 @@ impl FilmcraftApp {
             timeline_view_last: None,
             timeline_setup: None,
             timeline_setup_unsaved: false,
+            patching_seen: Default::default(),
+            patching_offered: Default::default(),
             fps: 60.0,
             last_time: 0.0,
             tl: Default::default(),

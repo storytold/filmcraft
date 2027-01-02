@@ -482,6 +482,22 @@ pub struct Targeting {
     pub audio_dest: Option<TrackId>,
 }
 
+/// The source patching and track targeting of a sequence by the tracks' places (`0` is V1 or A1) instead of their ids,
+/// so a frontend can keep it between runs and give it to another sequence: the project file does not hold it, and a
+/// track's id means nothing in another project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TargetingSetup {
+    /// The video track the source's picture goes to; `None` = unpatched.
+    pub video_dest: Option<usize>,
+    /// The audio track the source's sound goes to; `None` = unpatched.
+    pub audio_dest: Option<usize>,
+    /// The video tracks switched off as targets. A place not listed is targeted, as on a sequence nobody set up.
+    pub video_untargeted: Vec<usize>,
+    /// The same for the audio tracks.
+    pub audio_untargeted: Vec<usize>,
+}
+
 /// A gap on one track of the active sequence (see [`EditorState::gap_selection`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GapSelection {
@@ -1778,6 +1794,53 @@ impl Session {
         }
     }
 
+    /// The patching and targeting of sequence `id` by the tracks' places, or `None` while they are still the default
+    /// nobody set. A patch to a track that is gone counts as one to the first track, not as unpatched.
+    pub fn targeting_setup(&self, id: ItemId) -> Option<TargetingSetup> {
+        let seq = self.setup_sequence(id)?;
+        let tg = self.state.targeting.get(&id)?;
+        let place = |tracks: &[Track], id: Option<TrackId>| id.map(|id| tracks.iter().position(|t| t.id == id).unwrap_or(0));
+        let off = |tracks: &[Track]| -> Vec<usize> { tracks.iter().enumerate().filter(|(_, t)| !tg.targeted.contains(&t.id)).map(|(i, _)| i).collect() };
+        Some(TargetingSetup {
+            video_dest: place(&seq.video_tracks, tg.video_dest),
+            audio_dest: place(&seq.audio_tracks, tg.audio_dest),
+            video_untargeted: off(&seq.video_tracks),
+            audio_untargeted: off(&seq.audio_tracks),
+        })
+    }
+
+    /// Gives the active sequence `setup`, unless its patching and targeting were already set: those win. A place the
+    /// sequence has no track at is passed over, and a patch to one goes to the first track of its kind.
+    /// `setup` is not trusted (it may come from an edited file). Returns whether it changed anything: a sequence that
+    /// would only get what it has anyway stays one nobody set up, so tracks added to it later are targeted.
+    /// A sequence without video or without audio tracks neither takes a setup nor gives one.
+    pub fn apply_targeting_setup(&mut self, setup: &TargetingSetup) -> bool {
+        let Some(id) = self.state.active_sequence else { return false };
+        if self.state.targeting.contains_key(&id) {
+            return false;
+        }
+        let Some(seq) = self.setup_sequence(id) else { return false };
+        let dest = |tracks: &[Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
+        let targeted =
+            |tracks: &[Track], off: &[usize]| -> Vec<TrackId> { tracks.iter().enumerate().filter(|(i, _)| !off.contains(i)).map(|(_, t)| t.id).collect() };
+        let tg = Targeting {
+            targeted: [targeted(&seq.video_tracks, &setup.video_untargeted), targeted(&seq.audio_tracks, &setup.audio_untargeted)].concat(),
+            video_dest: dest(&seq.video_tracks, setup.video_dest),
+            audio_dest: dest(&seq.audio_tracks, setup.audio_dest),
+        };
+        if tg == self.targeting() {
+            return false;
+        }
+        self.state.targeting.insert(id, tg);
+        true
+    }
+
+    /// Sequence `id`, if it has tracks of both kinds: a setup taken from one without would say "unpatched" for
+    /// the kind it lacks, and one given to it would leave the tracks added later unpatched and untargeted.
+    fn setup_sequence(&self, id: ItemId) -> Option<&Sequence> {
+        self.project.sequence(id).filter(|q| !q.video_tracks.is_empty() && !q.audio_tracks.is_empty())
+    }
+
     /// The clip under the playhead on a targeted track, from top video track down, then audio.
     pub fn targeted_clip_at_playhead(&self) -> Option<(&Track, &TrackItem)> {
         let seq = self.active_sequence()?;
@@ -2017,6 +2080,8 @@ mod split_edit_ripple_trim_tests;
 mod still_migration_tests;
 #[cfg(test)]
 mod stored_paths_tests;
+#[cfg(test)]
+mod targeting_setup_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

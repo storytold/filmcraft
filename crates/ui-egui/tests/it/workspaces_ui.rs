@@ -366,6 +366,153 @@ fn a_projects_own_track_heights_win_over_the_kept_setup() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// (video destination, audio destination, targeted video places, targeted audio places) of the open sequence.
+fn patching(d: &mut Driver) -> (Option<usize>, Option<usize>, Vec<usize>, Vec<usize>) {
+    let app = d.app();
+    let tg = app.session.targeting();
+    let seq = app.session.active_sequence().unwrap();
+    let at = |tracks: &[filmcraft_project::Track], id: Option<filmcraft_project::TrackId>| id.and_then(|id| tracks.iter().position(|t| t.id == id));
+    let targeted = |tracks: &[filmcraft_project::Track]| -> Vec<usize> { (0..tracks.len()).filter(|i| tg.targeted.contains(&tracks[*i].id)).collect() };
+    (at(&seq.video_tracks, tg.video_dest), at(&seq.audio_tracks, tg.audio_dest), targeted(&seq.video_tracks), targeted(&seq.audio_tracks))
+}
+
+fn set_patching(d: &mut Driver) {
+    for p in [json!({"track": "V2", "sourcePatch": true}), json!({"track": "A1", "sourcePatch": false}), json!({"track": "A2", "targeted": false})] {
+        d.exec("timeline.setTargeting", p);
+    }
+}
+
+/// The V and A buttons (where the source goes) and the targeted tracks come back after a restart, by the tracks' places,
+/// since the project does not keep them. A sequence the user has not set up opens with that setup.
+#[test]
+fn the_source_patching_comes_back_after_a_restart() {
+    let data = data_dir("source-patch");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    let default = patching(&mut d);
+    set_patching(&mut d);
+    let set = patching(&mut d);
+    assert_ne!(set, default, "premise: the patching was changed");
+    d.frames(3);
+    eframe::App::on_exit(d.app());
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(patching(&mut d), set);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A sequence with fewer tracks shows what it can of the kept setup, and only showing it does not replace the setup.
+#[test]
+fn opening_a_smaller_sequence_keeps_the_source_patching() {
+    let data = data_dir("source-patch-smaller");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    set_patching(&mut d);
+    let set = patching(&mut d);
+    d.frames(3);
+    eframe::App::on_exit(d.app());
+    drop(d);
+
+    // a sequence that has only V1, the others deleted before the window opens
+    let mut session = demo_session();
+    while session.active_sequence().is_some_and(|q| q.video_tracks.len() > 1) {
+        session.execute("sequence.deleteTracks", json!({"video": "V2"})).unwrap();
+    }
+    session.prefs_path = Some(data.join("preferences.json"));
+    let mut d = Driver::open(session, with_snapshots(builder()));
+    d.frames(3);
+    assert_eq!(patching(&mut d).0, Some(0), "premise: V1 stands in for the missing V2");
+    eframe::App::on_exit(d.app());
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(patching(&mut d), set);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A sequence on screen without audio tracks was offered the kept setup when first shown: its first audio track leaves
+/// it as nobody set it up, so Undo of that track cannot leave the patch on a track that is gone.
+#[test]
+fn a_shown_sequence_that_gets_its_first_audio_track_keeps_the_default_patching() {
+    let data = data_dir("source-patch-first-audio");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    d.exec("timeline.setTargeting", json!({"track": "V2", "sourcePatch": true}));
+    d.frames(3);
+    let set = patching(&mut d);
+    d.exec("file.newSequence", json!({"video": 2, "audio": 0}));
+    d.frames(3);
+    d.exec("sequence.addTracks", json!({"video": 0, "audio": 1}));
+    d.frames(3);
+    let video = patching(&mut d).0;
+    let added = d.app().session.active_sequence().unwrap().audio_tracks[0].id;
+    assert_eq!(d.app().session.targeting().audio_dest, Some(added), "the new track is patched as by default");
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.app().session.targeting().audio_dest, None, "no patch to the track Undo took away");
+    assert_eq!(video, Some(0), "the picture stays patched as by default");
+    eframe::App::on_exit(d.app());
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(patching(&mut d), set);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Undo of a new sequence frees its id and its tracks' ids: what the kept setup gave it must not reach the next one.
+/// The next one here has as many tracks, so it gets the same ids, with an audio track where V2 was.
+#[test]
+fn an_undone_sequence_leaves_no_patching_to_the_next_one() {
+    let data = data_dir("source-patch-undone-sequence");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    d.exec("timeline.setTargeting", json!({"track": "V2", "sourcePatch": true}));
+    d.frames(3);
+    d.exec("file.newSequence", json!({"video": 3, "audio": 1}));
+    d.frames(3);
+    assert_eq!(patching(&mut d).0, Some(1), "premise: it took the kept setup");
+    let undone = d.app().session.state.active_sequence;
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    d.exec("file.newSequence", json!({"video": 1, "audio": 3}));
+    d.frames(3);
+    assert_eq!(d.app().session.state.active_sequence, undone, "premise: the id is used again");
+    assert_eq!(patching(&mut d), (Some(0), Some(0), vec![0], vec![0, 1, 2]));
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// The kept setup is offered when a sequence is first shown, not again: a track added to it later does not move the
+/// patch, also not after leaving and coming back, so Undo of that track cannot leave the patch on none.
+#[test]
+fn a_track_added_to_an_open_sequence_does_not_move_the_source_patch() {
+    let data = data_dir("source-patch-added-track");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    d.exec("timeline.setTargeting", json!({"track": "V2", "sourcePatch": true}));
+    d.frames(3);
+    let first = d.app().session.state.active_sequence.unwrap();
+    d.exec("file.newSequence", json!({"video": 1, "audio": 1}));
+    d.frames(3);
+    let added_to = d.app().session.state.active_sequence.unwrap();
+    d.exec("sequence.addTracks", json!({"video": 1, "audio": 0}));
+    d.frames(3);
+    assert_eq!(patching(&mut d).0, Some(0), "the patch stays on V1");
+    d.exec("sequence.open", json!({"item": first.0}));
+    d.frames(3);
+    d.exec("sequence.open", json!({"item": added_to.0}));
+    d.frames(3);
+    assert_eq!(patching(&mut d).0, Some(0), "also after coming back");
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.app().session.active_sequence().unwrap().video_tracks.len(), 1, "premise: the track is gone");
+    assert_eq!(patching(&mut d).0, Some(0), "the patch names a track that exists");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A setup that could not be written is not written again in every frame, but once more when the app closes.
 #[test]
 fn a_timeline_setup_that_could_not_be_saved_is_saved_at_exit() {
