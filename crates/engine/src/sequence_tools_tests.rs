@@ -456,6 +456,99 @@ fn add_tracks_places_and_types_them() {
     assert_eq!(*s.active_sequence().unwrap(), before);
 }
 
+#[test]
+fn moving_a_video_track_keeps_its_contents_and_targeting_through_undo() {
+    let mut s = demo();
+    s.edit_sequence("Rename Track", |q, _, _| {
+        q.video_tracks[0].name = "Main footage".into();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("timeline.setTargeting", json!({"track": "V2", "sourcePatch": true, "targeted": false})).unwrap();
+    let targeting = s.targeting();
+    let before = s.active_sequence().unwrap().clone();
+    let id = before.video_tracks[0].id;
+    let mut after = before.clone();
+    after.video_tracks.rotate_left(1);
+    after.video_tracks[0].name = "Video 1".into();
+    after.video_tracks[1].name = "Video 2".into();
+
+    let cmd = "sequence.moveVideoTrack";
+    s.execute(cmd, json!({"track": id.0, "direction": "top"})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), after);
+    assert_eq!(s.targeting(), targeting);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), after);
+    s.execute(cmd, json!({"track": "V3", "direction": "down"})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[1].id, id);
+    s.execute(cmd, json!({"track": "V2", "direction": "up"})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), after);
+}
+
+#[test]
+fn moving_to_the_bottom_keeps_the_implicit_patch_on_the_original_track() {
+    let mut s = demo();
+    let targeting = s.targeting();
+    assert!(s.state.targeting.is_empty());
+    s.execute("sequence.moveVideoTrack", json!({"track": "V3", "direction": "bottom"})).unwrap();
+    assert_eq!(s.targeting(), targeting);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.targeting(), targeting);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.targeting(), targeting);
+}
+
+#[test]
+fn moving_a_video_track_cannot_retarget_a_parent_camera_cut() {
+    let mut s = demo();
+    let source = s.state.active_sequence.unwrap();
+    let before = s.active_sequence().unwrap().clone();
+    s.execute("file.newSequence", json!({"name": "Parent"})).unwrap();
+    let placed = s.execute("timeline.place", json!({"item": source.0, "track": "V1", "audio": false})).unwrap();
+    s.execute("timeline.select", json!({"clips": placed["clips"]})).unwrap();
+    s.execute("clip.multicamEnable", json!({"enabled": true})).unwrap();
+    let changed = s.execute("multicam.switchAngle", json!({"clips": placed["clips"], "angle": 1})).unwrap();
+    assert_eq!(changed["changed"], 1);
+    s.execute("sequence.open", json!({"item": source.0})).unwrap();
+
+    // The parent selected V2. Even a move between V1 and V3 shifts that angle.
+    let params = json!({"track": "V3", "direction": "bottom"});
+    assert!(s.execute("sequence.moveVideoTrack", params.clone()).is_err());
+    assert_eq!(*s.active_sequence().unwrap(), before);
+    assert!(!s.state.targeting.contains_key(&source));
+
+    // An explicit camera table follows track ids and makes the same move safe.
+    s.edit_sequence("Bind cameras", |q, _, _| {
+        q.multicam = Some(q.cameras());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("sequence.moveVideoTrack", params).unwrap();
+    let after = s.active_sequence().unwrap();
+    let angle = after.angle_video_track_index(1).unwrap();
+    assert_eq!(after.video_tracks[angle].id, before.video_tracks[1].id);
+}
+
+#[test]
+fn invalid_and_locked_video_moves_do_not_add_an_undo_step() {
+    let mut s = demo();
+    let before = s.active_sequence().unwrap().clone();
+    s.edit_sequence("Lock Track", |q, _, _| {
+        q.video_tracks[1].locked = true;
+        Ok(())
+    })
+    .unwrap();
+    let locked = s.active_sequence().unwrap().clone();
+    for (track, direction) in [("V2", "up"), ("V1", "up"), ("V3", "bottom"), ("V1", "down"), ("V3", "top"), ("A1", "up"), ("V4", "down"), ("V1", "left")] {
+        assert!(s.execute("sequence.moveVideoTrack", json!({"track": track, "direction": direction})).is_err(), "{track} {direction}");
+    }
+    assert_eq!(*s.active_sequence().unwrap(), locked);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), before);
+}
+
 /// Amounts and places come from a dialog, a script or the control channel: a wrong one is an
 /// error that changes nothing, and no amount can make the sequence grow without bound.
 #[test]
