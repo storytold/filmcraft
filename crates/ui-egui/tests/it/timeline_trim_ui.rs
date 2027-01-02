@@ -110,6 +110,40 @@ fn dragging_an_out_edge_inward_trims_the_clip() {
     assert_eq!(d.undo_steps(), undo0 + 1, "one undo step");
 }
 
+/// The transition of a clip follows the change of its length at once. While the Out edge of a clip with a fade
+/// out is dragged in, the fade is drawn on the edge the drag shows; it used to stay where it was until the release.
+#[test]
+fn a_fade_follows_the_out_edge_of_its_clip_while_the_edge_is_dragged() {
+    use crate::support::{builder, demo_session, save_snapshot, with_snapshots};
+    let mut session = demo_session();
+    session.execute("sequence.snap", json!({"on": false})).expect("snapping off");
+    let last = session.active_sequence().expect("sequence").video_tracks[0].items.last().expect("a clip on V1").id.0;
+    session.execute("sequence.applyVideoTransition", json!({"clip": last, "edge": "out", "frames": 12})).expect("a fade out");
+    let seq = session.active_sequence().expect("sequence");
+    let fade = seq.video_tracks[0].transitions.iter().find(|t| t.from == Some(ClipId(last)) && t.to.is_none()).expect("the fade out").id.0;
+    let mut d = Driver::open(session, with_snapshots(builder().with_step_dt(1.0 / 60.0)));
+    // how far the fade's own part ends from its clip's edge: the edge itself stays the clip's to grab
+    let gap = |d: &mut Driver| {
+        let (fade, clip) = (d.key_rect(&format!("timeline.transition.{fade}")), d.key_rect(&format!("timeline.clip.{last}")));
+        (clip[0] + clip[2], clip[0] + clip[2] - (fade[0] + fade[2]))
+    };
+    let (x0, x1, y) = d.edges(last);
+    let by = ((x1 - x0) / 4.0).round();
+    let (edge_was, gap_was) = gap(&mut d);
+    assert!((0.0..=16.0).contains(&gap_was), "premise: the fade ends at its clip's edge: {gap_was} points from it");
+    d.ok("ui.drag", json!({"from": {"x": x1 - 3.0, "y": y}, "to": {"x": x1 - 3.0 - by, "y": y}, "steps": by as usize, "hold": true}));
+    d.frames(2);
+    let (edge_now, gap_now) = gap(&mut d);
+    assert!(edge_now < edge_was - by / 2.0, "premise: the drag shows the clip shorter: its edge at {edge_was}, then {edge_now}");
+    assert!((gap_now - gap_was).abs() <= 1.0, "mid-drag the fade ends at the edge the drag shows: {gap_now} points from it, {gap_was} before");
+    save_snapshot(&mut d, 2, "trim-fade-follows.png");
+    d.ok("ui.release", json!({"x": x1 - 3.0 - by, "y": y}));
+    d.frames(4);
+    let (edge_end, gap_end) = gap(&mut d);
+    assert!((gap_end - gap_was).abs() <= 1.0, "and after the release: {gap_end} points from it");
+    assert!((edge_end - edge_now).abs() <= 1.0, "the release leaves both where the drag showed them: {edge_now}, then {edge_end}");
+}
+
 /// Just right of a cut the clip on the right is grabbed: its In edge trims, and the clip on the
 /// left stays as it was. The left clip's Out edge used to claim both sides of the cut.
 #[test]
