@@ -140,7 +140,7 @@ fn wide_effect_controls_indent_properties_and_mask_children() {
     assert_eq!(child[0] - mask[0], step);
 }
 
-/// In a narrow list keep room for Mask Expansion, including when its graph control appears.
+/// Even a minimum-width list nests the mask's labels and reserves the same room when the graph toggle appears.
 #[test]
 fn narrow_effect_controls_keep_mask_names_readable() {
     let mut d = Driver::demo();
@@ -168,12 +168,17 @@ fn narrow_effect_controls_keep_mask_names_readable() {
     reveal_in_effect_controls(&mut d, toggle, Driver::rect);
     let label = "effectControls.gaussian_blur.mask0.expansion.name";
     let expansion = d.rect(label);
-    assert!(expansion[2] >= 96.0, "{expansion:?}");
+    let mask = d.rect("effectControls.gaussian_blur.mask0.name");
+    assert_eq!(mask[0], own[0]);
+    assert_eq!(expansion[0] - mask[0], own[0] - header[0]);
+    assert!(expansion[2] >= 68.0, "{expansion:?}");
     assert_eq!(value[0], d.rect("effectControls.gaussian_blur.mask0.expansion")[0]);
     d.ok("ui.click", json!({"id": toggle}));
     d.frames(3);
     d.rect("effectControls.gaussian_blur.mask0.expansion.graphs");
-    assert!(d.rect(label)[2] >= 76.0, "keep at least the original room beside the graph toggle");
+    let animated = d.rect(label);
+    assert_eq!(animated[0], expansion[0]);
+    assert_eq!(animated[2], expansion[2]);
 }
 
 /// The selected mask's outline and handles are drawn on the Program monitor only while its clip
