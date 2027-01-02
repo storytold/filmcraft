@@ -1066,6 +1066,26 @@ fn lift_and_extract_put_the_range_on_the_clipboard() {
     }
 }
 
+/// What Lift and Extract take off the timeline is pasted with its transitions, as after Copy; one that reaches
+/// out of the range stays behind.
+#[test]
+fn lifted_and_extracted_clips_are_pasted_with_their_transitions() {
+    for (cmd, mark_in, expected) in [("sequence.lift", 0, 1), ("sequence.extract", 0, 1), ("sequence.lift", 22, 0)] {
+        let (mut s, item) = fresh();
+        place(&mut s, item, "V1", 0, 48, 24);
+        let next = place(&mut s, item, "V1", 24, 48, 24)[0];
+        s.execute("sequence.applyVideoTransition", json!({"clip": next, "edge": "in", "frames": 8, "effect": "cross_dissolve"})).unwrap();
+        s.execute("markers.markIn", json!({"frame": mark_in})).unwrap();
+        s.execute("markers.markOut", json!({"frame": 47})).unwrap();
+        s.execute(cmd, json!({})).unwrap();
+        s.execute("playhead.set", json!({"frame": 100})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        let t = &s.active_sequence().unwrap().video_tracks[0];
+        let pasted: Vec<_> = t.transitions.iter().filter(|x| x.end() > f(&s, 90)).map(|x| (x.start, x.duration)).collect();
+        assert_eq!(pasted, vec![(f(&s, 120), f(&s, 8)); expected], "{cmd} from frame {mark_in}");
+    }
+}
+
 /// Over a range with no clips on the targeted tracks, Lift and Extract copy nothing and Paste still
 /// brings back what was copied before (#3019).
 #[test]
