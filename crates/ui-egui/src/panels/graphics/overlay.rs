@@ -203,6 +203,11 @@ impl SelectedLayer<'_> {
                 }
                 _ => {}
             }
+            // `props` is what changes from the box shown: of a release where the drag left it, no value to set
+            if matches!(event, craft::behavior::EditEvent::Commit { .. }) && after == shown {
+                crate::value_edit::track(app, &event);
+                continue;
+            }
             if let Err(e) = crate::value_edit::run(app, &event.map(|_| ()), "graphics.set", params, &merge) {
                 app.ui.status = e;
             }

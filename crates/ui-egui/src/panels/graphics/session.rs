@@ -399,6 +399,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         if same && matches!(kind, "update" | "set") {
             continue;
         }
+        // Nor is a commit of it, which only ends the gesture.
+        if same && kind == "commit" {
+            crate::value_edit::track(app, &event);
+            continue;
+        }
         if let Err(error) = crate::value_edit::run(
             app,
             &event,

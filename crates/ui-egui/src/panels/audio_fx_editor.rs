@@ -715,6 +715,15 @@ fn apply_node(app: &mut FilmcraftApp, target: &FxTarget, pid: &str, event: &craf
     match target {
         FxTarget::Clip { clip, index } => {
             let merge = format!("fxnode:{clip}:{index}:{}", node.prefix);
+            // the frequency's commit ends the gesture of both, so a gain that comes with it goes first
+            if let (EditEvent::Commit { .. }, Some(EditEvent::Commit { id, after, .. })) = (event, &node.gain) {
+                let params = json!({"clip": clip, "effect": index, "param": gain_pid, "value": after});
+                if crate::value_edit::is_new(app, *id, "effects.setParam", &params, &merge)
+                    && let Err(error) = crate::value_edit::run(app, &EditEvent::update(*id, *after), "effects.setParam", params, &merge)
+                {
+                    app.ui.status = error;
+                }
+            }
             let params = json!({"clip": clip, "effect": index, "param": pid, "value": value(event)});
             if let Err(error) = crate::value_edit::run(app, event, "effects.setParam", params, &merge) {
                 app.ui.status = error;
@@ -837,3 +846,35 @@ const PEQ_NODES: [(&str, &str, bool); 9] = [
     ("H", "high", true),
     ("LP", "lp", false),
 ];
+
+#[cfg(test)]
+mod tests {
+    use craft::behavior::{EditEvent, GestureId, Mixed};
+
+    use super::*;
+
+    /// A frequency and a gain that both arrive with the release of an equaliser's node are both kept, in one undo step.
+    #[test]
+    fn a_node_let_go_on_a_new_point_keeps_its_gain_too() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = session.active_sequence().unwrap().audio_tracks[0].items[0].id;
+        session.execute("effects.apply", json!({"clips": [clip.0], "effect": "parametric_eq"})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let effects = |app: &FilmcraftApp| app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
+        let index = effects(&app).iter().position(|e| e.effect == "parametric_eq").unwrap();
+        let steps = app.session.history.undo.len();
+        let target = FxTarget::Clip { clip: clip.0, index };
+        let id = GestureId::new(1);
+        let mut send = |frequency: EditEvent<f64>, gain: EditEvent<f64>| {
+            apply_node(&mut app, &target, "mid_freq", &frequency, NodeEdit { prefix: "mid".into(), gain: Some(gain) });
+        };
+        send(EditEvent::begin(id, Mixed::Same(1000.0), "3".into(), None), EditEvent::begin(id, Mixed::Same(0.0), "3".into(), None));
+        send(EditEvent::update(id, 1100.0), EditEvent::update(id, 2.0));
+        send(EditEvent::commit(id, Mixed::Same(1000.0), 1200.0), EditEvent::commit(id, Mixed::Same(0.0), 5.0));
+        let eq = &effects(&app)[index];
+        assert_eq!((eq.f64_at("mid_freq", Tick::ZERO), eq.f64_at("mid_gain", Tick::ZERO)), (1200.0, 5.0));
+        assert_eq!(app.session.history.undo.len(), steps + 1);
+        assert!(app.edit_marks.is_empty());
+    }
+}
