@@ -115,10 +115,10 @@ impl FormOwner for SaveArrangement {
 
 /// Open the Save Arrangement form for `bin`, with its canvas width when the caller has one.
 pub(crate) fn open_save_arrangement(app: &mut FilmcraftApp, ctx: &egui::Context, bin: u64, width: Option<f32>) {
-    let form = HostedParamDialog::new(ctx, "projectDialog", DialogFields::new(), |fields| {
+    let form = HostedParamDialog::new(ctx, "saveArrangement", DialogFields::new(), |fields| {
         // OK follows the shown name, so the build binds the values it reads.
         let valid = fields.text("name").is_some_and(|name| !name.trim().is_empty());
-        ParamDialog::new("projectDialog", tl!("Save Arrangement"), vec![Param::new("name", tl!("Name"), ParamKind::text(""))])
+        ParamDialog::new("saveArrangement", tl!("Save Arrangement"), vec![Param::new("name", tl!("Name"), ParamKind::text(""))])
             .ok_enabled(valid)
             .values(Bind::bound(fields))
     });

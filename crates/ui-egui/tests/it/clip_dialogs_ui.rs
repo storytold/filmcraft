@@ -1246,3 +1246,25 @@ fn delete_key_under_a_clip_dialog_keeps_the_clip() {
     d.frames(3);
     assert!(d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().all(|i| i.id != c.id), "without the dialog Delete clears the clip");
 }
+
+#[test]
+fn audio_channels_tick_boxes_answer_to_ids() {
+    let mut d = Driver::demo();
+    let item = d.item_named("Ocean_Sunset.mp4");
+    d.exec("project.select", json!({"items": [item]}));
+    d.menu("clip.audioChannels");
+    let mut expected: Vec<Vec<u16>> = serde_json::from_value(d.dialog_fields("audioChannels")["clips"].clone()).unwrap();
+    // only the second box of the first clip changes
+    match expected[0].iter().position(|channel| *channel == 1) {
+        Some(at) => {
+            expected[0].remove(at);
+        }
+        None => {
+            expected[0].push(1);
+            expected[0].sort_unstable();
+        }
+    }
+    d.click("audioChannels.clips.0.channel.1");
+    d.frames(2);
+    assert_eq!(d.dialog_fields("audioChannels")["clips"], json!(expected), "the box of clip 1, channel 2 takes the click");
+}

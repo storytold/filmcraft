@@ -304,14 +304,15 @@ fn grade_section(
 }
 
 fn choice(ui: &mut egui::Ui, app: &mut FilmcraftApp, target: (ClipId, usize), id: &str, label: &str, current: usize, labels: &[String]) {
-    use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+    use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
     use craft::ui::form::Field;
     use craft::ui::pickers::Select;
 
     let (clip, idx) = target;
     let entries: Vec<_> = labels.iter().enumerate().map(|(i, label)| Entry::new(i, label.clone())).collect();
-    let response =
-        Field::new(label.to_string()).show(ui, |ui, _| Select::new(label.to_string(), Bind::given(current), &entries).placeholder(tl!("None")).show(ui));
+    let response = Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::given(current), &entries).placeholder(tl!("None")).automation_key(format!("lumetri.param.{id}")).show(ui)
+    });
     if let Some(value) = response.inner.and_then(|output| output.value().copied())
         && let Err(err) = app.session.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}))
     {
