@@ -376,6 +376,10 @@ struct JobProvider {
 }
 
 impl filmcraft_render::SourceProvider for JobProvider {
+    fn stamp(&self, item: ItemId) -> u64 {
+        self.inner.stamp(item)
+    }
+
     fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
         let s = self.inner.pool.monitor_source(item, self.inner.source(item)?);
         Some(Arc::new(TimedSource(s, item)))

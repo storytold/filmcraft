@@ -52,11 +52,19 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+    /// Which bytes [`Self::source`] reads for `item`: it moves when they may be others (a file saved
+    /// again, a relink, another project), for caches of what was found in the pictures. A provider
+    /// whose bytes never change may answer 0.
+    fn stamp(&self, item: ItemId) -> u64;
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self(item)
+    }
+
+    fn stamp(&self, _item: ItemId) -> u64 {
+        0
     }
 }
 
@@ -899,6 +907,10 @@ pub struct SourceMap(pub std::collections::HashMap<ItemId, SharedSource>);
 impl SourceProvider for SourceMap {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self.0.get(&item).cloned()
+    }
+
+    fn stamp(&self, _item: ItemId) -> u64 {
+        0
     }
 }
 

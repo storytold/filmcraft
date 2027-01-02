@@ -27,10 +27,12 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{EffectInstance, ParamValue, Project, Sequence, TrackItem, TrackMethod};
+use filmcraft_project::{EffectInstance, ItemId, ParamValue, Project, Sequence, TrackItem, TrackMethod};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use rayon::prelude::*;
 
@@ -75,6 +77,12 @@ pub trait FxEnv: Sync {
     fn source_size(&self) -> (u32, u32);
     /// Identity of the clip and its source range (cache key for analyses).
     fn clip_key(&self) -> u64;
+    /// [`Self::clip_key`] and what else the clip's source pictures are made of: what is found in them
+    /// is only good for the same value. The colour and frame rate of the sequence the clip is in are
+    /// not part of it.
+    fn picture_key(&self) -> u64 {
+        self.clip_key()
+    }
     /// Output pixels per full-resolution sequence pixel (the render's scale), the unit of
     /// [`Self::layer_to_output`].
     fn output_scale(&self) -> f64 {
@@ -205,8 +213,59 @@ impl FxEnv for ItemEnv<'_> {
     fn clip_key(&self) -> u64 {
         clip_key(self.item)
     }
+    fn picture_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        // frame blending and Hold Filters change what a frame of the clip shows
+        (clip_key(self.item), self.item.time_interpolation, self.item.hold_filters).hash(&mut h);
+        // a graphic's picture is made of the layers and settings kept on the clip. Serializing can't
+        // fail: the project file holds them in this form
+        if let Some(graphic) = &self.item.graphic {
+            let _ = serde_json::to_writer(HashWriter(&mut h), graphic);
+        }
+        for layer in self.item.graphic_layers() {
+            let _ = serde_json::to_writer(HashWriter(&mut h), layer);
+        }
+        if let Some(nested) = self.project.sequence(self.item.item) {
+            self.item.multicam_angle(nested).hash(&mut h);
+        }
+        hash_source(self.project, self.item.item, self.sources, self.opts.depth, &mut HashSet::new(), &mut h);
+        h.finish()
+    }
     fn output_scale(&self) -> f64 {
         f64::from(self.opts.scale)
+    }
+}
+
+/// Feeds what is written to it into a hash.
+struct HashWriter<'a>(&'a mut DefaultHasher);
+
+impl std::io::Write for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What the pictures of `item` are made of, into `h`: its size and the bytes read for media, and
+/// for a sequence its content and that of everything in it, once each.
+fn hash_source(project: &Project, item: ItemId, sources: &dyn SourceProvider, depth: u32, seen: &mut HashSet<ItemId>, h: &mut DefaultHasher) {
+    if !seen.insert(item) {
+        return;
+    }
+    let Some(nested) = project.sequence(item) else {
+        // the size is the canvas of a graphic, which reads no bytes
+        (project.source_size(item), sources.stamp(item)).hash(h);
+        return;
+    };
+    if depth >= crate::MAX_NEST_DEPTH {
+        return;
+    }
+    let _ = serde_json::to_writer(HashWriter(h), nested);
+    for clip in nested.video_tracks.iter().flat_map(|t| &t.items) {
+        hash_source(project, clip.item, sources, depth + 1, seen, h);
     }
 }
 
