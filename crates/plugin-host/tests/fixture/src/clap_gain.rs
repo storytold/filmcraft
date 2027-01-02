@@ -380,6 +380,8 @@ unsafe extern "C" fn create(_f: *const clap_plugin_factory, host: *const clap_ho
 static FACTORY: clap_plugin_factory = clap_plugin_factory { get_plugin_count: Some(count), get_plugin_descriptor: Some(get_descriptor), create_plugin: Some(create) };
 
 unsafe extern "C" fn entry_init(_path: *const c_char) -> bool {
+    #[cfg(target_os = "linux")]
+    crate::hold_entry();
     true
 }
 unsafe extern "C" fn entry_deinit() {}

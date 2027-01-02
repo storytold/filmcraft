@@ -61,10 +61,11 @@ pub(crate) fn tail_setting() -> u32 {
     0
 }
 
-/// A slow module start, for the host's tests: while a file `<library>.hold` exists, the VST3 entry
-/// waits (20 s at most), after saying so with a file `<library>.held`.
+/// A slow module start, for the host's tests: while a file `<library>.hold` exists, the VST3 and
+/// CLAP entries
+/// wait (20 s at most), after saying so with a file `<library>.held`.
 #[cfg(target_os = "linux")]
-fn hold_entry() {
+pub(crate) fn hold_entry() {
     let Some(path) = own_path() else { return };
     let hold = format!("{path}.hold");
     if !std::path::Path::new(&hold).exists() {

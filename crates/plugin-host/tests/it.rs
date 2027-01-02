@@ -1072,24 +1072,27 @@ mod switches {
     }
 }
 
-#[test]
-fn a_scan_waiting_in_one_vst3_module_does_not_hold_up_another() {
+/// A scan stuck in one module's entry must not hold up another module of the format: a changed
+/// setting, a block, and another instance starting.
+fn a_scan_waiting_in_one_module(format: PluginFormat, name: &str, latency: usize) {
     let _turn = turn();
-    let (root, report) = scanned("slow-scan");
-    let d = find(&report, PluginFormat::Vst3);
+    let (root, report) = scanned(name);
+    let d = find(&report, format);
     let gain = d.params.iter().find(|p| p.name == "Gain").unwrap().id.clone();
-    let e = effect(d, &[(&gain, 1.0)]);
+    let lowered = if format == PluginFormat::Vst3 { 0.1 } else { -12.0 };
+    let e = effect(d, &[]);
     let mut fx = running(&e);
     assert!(fx.is_running());
     // a second module whose entry waits until the test lets it go
     let slow = root.join("slow");
-    let contents = slow.join(format!("Slow.vst3/Contents/{}-linux", std::env::consts::ARCH));
-    std::fs::create_dir_all(&contents).unwrap();
-    std::fs::copy(library(), contents.join("Slow.so")).unwrap();
-    let contents = contents.canonicalize().unwrap();
-    let (hold, held) = (contents.join("Slow.so.hold"), contents.join("Slow.so.held"));
+    let binary =
+        if format == PluginFormat::Vst3 { slow.join(format!("Slow.vst3/Contents/{}-linux/Slow.so", std::env::consts::ARCH)) } else { slow.join("slow.clap") };
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::copy(library(), &binary).unwrap();
+    let binary = binary.canonicalize().unwrap().display().to_string();
+    let (hold, held) = (PathBuf::from(format!("{binary}.hold")), PathBuf::from(format!("{binary}.held")));
     std::fs::write(&hold, "").unwrap();
-    let scan = std::thread::spawn(move || filmcraft_plugin_host::Host.scan(&[(PluginFormat::Vst3, slow)]));
+    let scan = std::thread::spawn(move || filmcraft_plugin_host::Host.scan(&[(format, slow)]));
     let start = std::time::Instant::now();
     while !held.exists() && start.elapsed().as_secs() < 30 {
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1097,8 +1100,7 @@ fn a_scan_waiting_in_one_vst3_module_does_not_hold_up_another() {
     assert!(held.exists(), "the scan is inside the slow module's entry");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        // a changed setting and a block: the latency is read again on the module's own thread
-        fx.set_param(&gain, 0.1);
+        fx.set_param(&gain, lowered);
         let (mut l, mut r) = (vec![0.25f32; 256], vec![0.25f32; 256]);
         fx.process(&mut [&mut l, &mut r]);
         fx.settle();
@@ -1111,9 +1113,19 @@ fn a_scan_waiting_in_one_vst3_module_does_not_hold_up_another() {
     let scan_still_waiting = !scan.is_finished();
     std::fs::remove_file(&hold).unwrap();
     let scanned_slow = scan.join().unwrap();
-    assert_eq!(live, Ok((16, true)), "the live plug-in waited for the scan of another module");
+    assert_eq!(live, Ok((latency, true)), "the live plug-in waited for the scan of another module");
     assert!(scan_still_waiting);
     assert_eq!(scanned_slow.plugins.len(), 1, "{:?}", scanned_slow.failures);
+}
+
+#[test]
+fn a_scan_waiting_in_one_vst3_module_does_not_hold_up_another() {
+    a_scan_waiting_in_one_module(PluginFormat::Vst3, "slow-vst3", 16);
+}
+
+#[test]
+fn a_scan_waiting_in_one_clap_module_does_not_hold_up_another() {
+    a_scan_waiting_in_one_module(PluginFormat::Clap, "slow-clap", 32);
 }
 
 #[test]

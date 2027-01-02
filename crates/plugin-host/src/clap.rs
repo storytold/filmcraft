@@ -60,11 +60,26 @@ struct MainThread {
     jobs: Mutex<Vec<Job>>,
     /// Set by a plug-in's `request_callback` (see [`Host::callback`]).
     callbacks: AtomicBool,
-    thread: std::thread::Thread,
+    /// Its thread, set once it runs.
+    thread: OnceLock<std::thread::Thread>,
+}
+
+impl MainThread {
+    /// Wakes the thread for new jobs or callbacks.
+    fn wake(&self) {
+        if let Some(t) = self.thread.get() {
+            t.unpark();
+        }
+    }
+
+    /// Whether this is the thread running.
+    fn is_current(&self) -> bool {
+        self.thread.get().is_some_and(|t| t.id() == std::thread::current().id())
+    }
 }
 
 /// The live plug-ins' hosts, read and changed on the main thread only.
-struct Hosts(Vec<*const Host>);
+struct Hosts(Vec<(*const Host, &'static MainThread)>);
 // SAFETY: the pointers are only dereferenced on the main thread, while their plug-ins live (a host
 // is removed before its plug-in is destroyed, on that thread).
 unsafe impl Send for Hosts {}
@@ -74,40 +89,50 @@ fn hosts() -> &'static Mutex<Hosts> {
     H.get_or_init(|| Mutex::new(Hosts(Vec::new())))
 }
 
-/// The thread FilmCraft treats as CLAP's main thread, started on first use.
-fn main_thread() -> Option<&'static MainThread> {
-    static M: OnceLock<Option<MainThread>> = OnceLock::new();
-    M.get_or_init(|| {
-        let spawned = std::thread::Builder::new().name("clap-main".into()).spawn(|| {
-            loop {
-                let Some(m) = main_thread() else { return };
-                let jobs = std::mem::take(&mut *m.jobs.lock().unwrap_or_else(|e| e.into_inner()));
-                for job in jobs {
-                    // a panic in our code must not stop the thread every CLAP plug-in needs
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                }
-                if m.callbacks.swap(false, Ordering::AcqRel) {
-                    let _ = std::panic::catch_unwind(run_callbacks);
-                }
-                std::thread::park_timeout(std::time::Duration::from_secs(1));
+/// The thread FilmCraft treats as the main thread of the module at `path`, started on first use.
+///
+/// One per module, and always the same one for a module: a scan that waits in one module's entry
+/// code holds up that module only, never another's plug-ins (starting one, restarting one).
+/// (Modules stay loaded for the life of the process, so their threads do too.)
+fn main_thread(path: &Path) -> Option<&'static MainThread> {
+    static M: OnceLock<Mutex<Vec<(PathBuf, &'static MainThread)>>> = OnceLock::new();
+    let mut list = M.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, m)) = list.iter().find(|(p, _)| p == path) {
+        return Some(m);
+    }
+    let m: &'static MainThread = Box::leak(Box::new(MainThread { jobs: Mutex::new(Vec::new()), callbacks: AtomicBool::new(false), thread: OnceLock::new() }));
+    let spawned = std::thread::Builder::new().name("clap-main".into()).spawn(move || {
+        loop {
+            let jobs = std::mem::take(&mut *m.jobs.lock().unwrap_or_else(|e| e.into_inner()));
+            for job in jobs {
+                // a panic in our code must not stop the thread the module's plug-ins need
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
             }
-        });
-        match spawned {
-            Ok(h) => Some(MainThread { jobs: Mutex::new(Vec::new()), callbacks: AtomicBool::new(false), thread: h.thread().clone() }),
-            Err(e) => {
-                log::warn!("CLAP: cannot start the plug-ins' main thread: {e}");
-                None
+            if m.callbacks.swap(false, Ordering::AcqRel) {
+                let _ = std::panic::catch_unwind(|| run_callbacks(m));
             }
+            std::thread::park_timeout(std::time::Duration::from_secs(1));
         }
-    })
-    .as_ref()
+    });
+    match spawned {
+        Ok(h) => {
+            let _ = m.thread.set(h.thread().clone());
+            list.push((path.to_path_buf(), m));
+            Some(m)
+        }
+        Err(e) => {
+            log::warn!("CLAP: cannot start the plug-ins' main thread: {e}");
+            None
+        }
+    }
 }
 
 /// Calls `on_main_thread` of every plug-in that asked for it (on the main thread).
-fn run_callbacks() {
-    let live: Vec<*const Host> = hosts().lock().unwrap_or_else(|e| e.into_inner()).0.clone();
-    for h in live {
-        // SAFETY: a live host (see `Hosts`); this is the main thread.
+fn run_callbacks(m: &'static MainThread) {
+    let live: Vec<(*const Host, &'static MainThread)> = hosts().lock().unwrap_or_else(|e| e.into_inner()).0.clone();
+    // another module's hosts are not touched: its thread may destroy them meanwhile
+    for (h, _) in live.into_iter().filter(|(_, of)| std::ptr::eq(*of, m)) {
+        // SAFETY: a live host (see `Hosts`) of this thread's module; this is its main thread.
         let h = unsafe { &*h };
         if !h.callback.swap(false, Ordering::AcqRel) {
             continue;
@@ -124,23 +149,17 @@ fn run_callbacks() {
     }
 }
 
-/// Whether this is the plug-ins' main thread.
-fn is_main() -> bool {
-    main_thread().is_some_and(|m| m.thread.id() == std::thread::current().id())
-}
-
-/// Runs `f` on the plug-ins' main thread and waits for it (at once when already there). `None`
-/// when it could not run (no main thread, or `f` panicked).
-fn on_main<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
-    let m = main_thread()?;
-    if is_main() {
+/// Runs `f` on a module's main thread and waits for it (at once when already there). `None` when
+/// it could not run (`f` panicked).
+fn on_main<R: Send + 'static>(m: &'static MainThread, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if m.is_current() {
         return Some(f());
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     m.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(move || {
         let _ = tx.send(f());
     }));
-    m.thread.unpark();
+    m.wake();
     rx.recv().ok()
 }
 
@@ -207,8 +226,10 @@ pub(crate) fn executable_identity(path: &Path) -> Option<(String, u64, u128)> {
     crate::folders::identity_for_key(&exe, loaded.unwrap_or_else(|| crate::folders::identity(&exe)))
 }
 
+/// The module at `path`, loaded on first use. Call on its [`main_thread`]: that makes loads of one
+/// module take turns, so the module list is not locked while a library loads and initialises.
 fn load(path: &Path) -> Result<Arc<Module>, String> {
-    let mut list = modules().lock().unwrap_or_else(|e| e.into_inner());
+    let list = modules().lock().unwrap_or_else(|e| e.into_inner());
     let exe = binary_of(path);
     if let Some((_, loaded, m)) = list.iter().find(|(p, _, _)| p == path) {
         // the module loaded is the one on disk now: never an old binary read as the new version
@@ -217,6 +238,7 @@ fn load(path: &Path) -> Result<Arc<Module>, String> {
         }
         return Ok(Arc::clone(m));
     }
+    drop(list);
     let loaded = crate::folders::identity(&exe);
     // SAFETY: loading a shared library runs its static initialisers. That is inherent to
     // hosting plug-ins; we only load files the scan found in the user's plug-in folders (`Host::instantiate`).
@@ -245,7 +267,7 @@ fn load(path: &Path) -> Result<Arc<Module>, String> {
         return Err("the module has no plug-in factory".into());
     }
     let module = Arc::new(Module { factory, _lib: lib });
-    list.push((path.to_path_buf(), loaded, Arc::clone(&module)));
+    modules().lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), loaded, Arc::clone(&module)));
     loaded_identities().lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), loaded));
     Ok(module)
 }
@@ -255,6 +277,8 @@ fn load(path: &Path) -> Result<Arc<Module>, String> {
 /// The `clap_host` given to plug-ins; it offers no extensions. `host_data` points at it.
 struct Host {
     host: clap_host,
+    /// Its module's main thread.
+    main: &'static MainThread,
     _strings: [CString; 4],
     /// The plug-in asked for `on_main_thread`.
     callback: AtomicBool,
@@ -281,13 +305,11 @@ unsafe extern "C" fn request_callback(host: *const clap_host) {
     // SAFETY: our own `clap_host`, whose `host_data` is its `Host`, alive while the plug-in is.
     let Some(h) = (unsafe { host.as_ref() }).and_then(|host| unsafe { host.host_data.cast::<Host>().as_ref() }) else { return };
     h.callback.store(true, Ordering::Release);
-    if let Some(m) = main_thread() {
-        m.callbacks.store(true, Ordering::Release);
-        m.thread.unpark();
-    }
+    h.main.callbacks.store(true, Ordering::Release);
+    h.main.wake();
 }
 
-fn new_host() -> Box<Host> {
+fn new_host(main: &'static MainThread) -> Box<Host> {
     let strings = [c"FilmCraft".to_owned(), c"FilmCraft".to_owned(), c"https://github.com/storytold/filmcraft".to_owned(), c"1".to_owned()];
     let host = clap_host {
         clap_version: CLAP_VERSION,
@@ -303,6 +325,7 @@ fn new_host() -> Box<Host> {
     };
     let mut h = Box::new(Host {
         host,
+        main,
         _strings: strings,
         callback: AtomicBool::new(false),
         restart: AtomicBool::new(false),
@@ -325,10 +348,10 @@ struct Plugin {
 unsafe impl Send for Plugin {}
 
 impl Plugin {
-    /// Creates and initialises the plug-in; call on the main thread.
-    fn create(module: &Arc<Module>, id: &CStr) -> Option<Plugin> {
-        debug_assert!(is_main());
-        let host = new_host();
+    /// Creates and initialises the plug-in; call on `main`, the module's main thread.
+    fn create(main: &'static MainThread, module: &Arc<Module>, id: &CStr) -> Option<Plugin> {
+        debug_assert!(main.is_current());
+        let host = new_host(main);
         // SAFETY: a valid factory.
         let create = unsafe { (*module.factory).create_plugin }?;
         // SAFETY: a valid factory, host and plug-in id; the host lives as long as the plug-in.
@@ -337,7 +360,7 @@ impl Plugin {
             return None;
         }
         let host_ptr: *const Host = &*host;
-        hosts().lock().unwrap_or_else(|e| e.into_inner()).0.push(host_ptr);
+        hosts().lock().unwrap_or_else(|e| e.into_inner()).0.push((host_ptr, main));
         let p = Plugin { plugin, host, _module: Arc::clone(module) };
         // SAFETY: a fresh plug-in; `init` is its first call, on the main thread.
         let init = unsafe { (*plugin).init }?;
@@ -347,10 +370,8 @@ impl Plugin {
         }
         // from now on its requested callbacks are delivered
         p.host.plugin.store(plugin.cast_mut(), Ordering::Release);
-        if p.host.callback.load(Ordering::Acquire)
-            && let Some(m) = main_thread()
-        {
-            m.callbacks.store(true, Ordering::Release);
+        if p.host.callback.load(Ordering::Acquire) {
+            main.callbacks.store(true, Ordering::Release);
         }
         Some(p)
     }
@@ -459,10 +480,11 @@ impl Drop for Plugin {
         let host: *const Host = &*self.host;
         let p = SendPtr(self.plugin);
         let host = HostPtr(host);
-        let destroyed = on_main(move || {
+        let main = self.host.main;
+        let destroyed = on_main(main, move || {
             let (p, host) = (p, host);
             // no callback after this point
-            hosts().lock().unwrap_or_else(|e| e.into_inner()).0.retain(|h| !std::ptr::eq(*h, host.0));
+            hosts().lock().unwrap_or_else(|e| e.into_inner()).0.retain(|(h, _)| !std::ptr::eq(*h, host.0));
             // SAFETY: a valid plug-in, deactivated by its owner; `destroy` is its last call, on
             // the main thread.
             if let Some(destroy) = unsafe { (*p.0).destroy } {
@@ -472,8 +494,8 @@ impl Drop for Plugin {
         });
         if destroyed.is_none() {
             // never leave a host pointer to freed memory behind (the plug-in is leaked instead)
-            hosts().lock().unwrap_or_else(|e| e.into_inner()).0.retain(|h| !std::ptr::eq(*h, host.0));
-            std::mem::forget(std::mem::replace(&mut self.host, new_host()));
+            hosts().lock().unwrap_or_else(|e| e.into_inner()).0.retain(|(h, _)| !std::ptr::eq(*h, host.0));
+            std::mem::forget(std::mem::replace(&mut self.host, new_host(main)));
         }
     }
 }
@@ -489,10 +511,11 @@ unsafe impl Send for HostPtr {}
 /// The audio effects in one `.clap` module (read on the main thread).
 pub(crate) fn scan(path: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String> {
     let path = path.to_path_buf();
-    on_main(move || scan_here(&path)).unwrap_or_else(|| Err("the scan failed".into()))
+    let main = main_thread(&path).ok_or("no thread to scan on")?;
+    on_main(main, move || scan_here(main, &path)).unwrap_or_else(|| Err("the scan failed".into()))
 }
 
-fn scan_here(path: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String> {
+fn scan_here(main: &'static MainThread, path: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String> {
     let module = load(path)?;
     let f = module.factory;
     // SAFETY: a valid factory (thread-safe calls).
@@ -523,7 +546,7 @@ fn scan_here(path: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String
         }
         let id = cstr(d.id);
         let Ok(id_c) = CString::new(id.clone()) else { continue };
-        let Some(plugin) = Plugin::create(&module, &id_c) else { continue };
+        let Some(plugin) = Plugin::create(main, &module, &id_c) else { continue };
         let (inputs, outputs) = match (plugin.ports(true), plugin.ports(false)) {
             (Ok(i), Ok(o)) => (i[0], o[0]),
             (Err(e), _) | (_, Err(e)) => {
@@ -623,14 +646,21 @@ unsafe impl Send for ClapInstance {}
 pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
     let _ = channels;
     let d = d.clone();
-    on_main(move || instantiate_here(&d, sample_rate, max_block, offline)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
+    let main = main_thread(Path::new(&d.path)).ok_or("no thread to start it on")?;
+    on_main(main, move || instantiate_here(main, &d, sample_rate, max_block, offline)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
 }
 
 /// Creates, checks and activates the plug-in (on the main thread).
-fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, max_block: usize, offline: bool) -> Result<Box<dyn PluginInstance>, String> {
+fn instantiate_here(
+    main: &'static MainThread,
+    d: &PluginDescriptor,
+    sample_rate: f32,
+    max_block: usize,
+    offline: bool,
+) -> Result<Box<dyn PluginInstance>, String> {
     let module = load(Path::new(&d.path))?;
     let id = CString::new(d.uid.clone()).map_err(|_| "bad plug-in id")?;
-    let plugin = Plugin::create(&module, &id).ok_or("the plug-in could not be created")?;
+    let plugin = Plugin::create(main, &module, &id).ok_or("the plug-in could not be created")?;
     let (ins, outs) = (plugin.ports(true)?, plugin.ports(false)?);
     if offline {
         plugin.render_offline();
@@ -688,7 +718,7 @@ impl ClapInstance {
             return;
         };
         let (sr, max_block) = (self.sample_rate, self.max_block);
-        let restarted = on_main(move || {
+        let restarted = on_main(plugin.host.main, move || {
             let pp = plugin.plugin;
             // SAFETY: an active, stopped plug-in, on the main thread.
             if let Some(deactivate) = unsafe { (*pp).deactivate } {
@@ -906,7 +936,7 @@ impl Drop for ClapInstance {
         let p = SendPtr(p);
         let active = self.active;
         // `deactivate` (when active) and then `destroy` (the plug-in's drop) on the main thread
-        let _ = on_main(move || {
+        let _ = on_main(plugin.host.main, move || {
             let p = p;
             if active {
                 // SAFETY: an active, stopped plug-in, on the main thread.
