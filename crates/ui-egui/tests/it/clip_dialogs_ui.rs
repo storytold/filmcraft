@@ -1066,7 +1066,9 @@ fn duration_text_edits_speed_and_rejects_invalid_input() {
         d.ok("ui.type", json!({"text": text}));
         d.frames(3);
     }
-    for invalid in ["abc", "00:00:00:00", "-100"] {
+    // a signed duration counts from the clip's, so taking all its frames away leaves none
+    let none_left = format!("-{}", rate.frame_at(original.duration));
+    for invalid in ["abc", "00:00:00:00", none_left.as_str()] {
         type_duration(&mut d, invalid);
         let reply = d.call("ui.dialog.confirm", json!({"dialog": "top"}));
         assert_eq!(reply["ok"], false, "invalid duration must be refused: {reply}");
@@ -1095,6 +1097,41 @@ fn duration_text_edits_speed_and_rejects_invalid_input() {
     d.frames(3);
     d.click("speedDuration.ok");
     assert!((d.v1(0).duration.0 - rate.tick_of(filmcraft_time::parse_timecode("00:00:01:00", rate, false, 0).unwrap()).0).abs() <= 1);
+}
+
+/// A signed Duration adds to or takes from the clip's duration, as the Timeline timecode field does, and not from
+/// zero: +10 on an N-frame clip gives N+10 frames, slower; -10 gives N-10, faster. Typed a key at a time, so the
+/// Speed field each keystroke rewrites must not move the base.
+#[test]
+fn speed_duration_relative_duration_counts_from_the_clips_duration() {
+    let mut d = Driver::demo();
+    let original = d.v1(0);
+    let rate = d.app().session.active_sequence().unwrap().settings.frame_rate;
+    let n = rate.frame_at(original.duration);
+    assert!(n > 10, "the test needs a clip longer than 10 frames");
+    let second = filmcraft_time::parse_timecode("00:00:01:00", rate, false, 0).unwrap();
+    d.exec("timeline.select", json!({"clips": [original.id.0]}));
+    for (keys, frames) in [(vec!["+1", "0"], n + 10), (vec!["-1", "0"], n - 10), (vec!["+00:00:01:00"], n + second)] {
+        d.menu("clip.speedDuration");
+        // the next clip starts where this one ends: a longer clip needs Ripple to push it along
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": "ripple", "value": true}));
+        d.frames(2);
+        d.click("speedDuration.duration");
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        for text in &keys {
+            d.ok("ui.type", json!({"text": text}));
+            d.frames(3);
+        }
+        d.click("speedDuration.ok");
+        assert!(!d.dialog_open("speedDuration"), "{keys:?} is a valid duration and applies");
+        let target = rate.tick_of(frames);
+        assert!((d.v1(0).duration.0 - target.0).abs() <= 1, "{keys:?} gives {frames} frames, not {:?}", d.v1(0).duration);
+        let speed = original.speed * original.duration.0 as f64 / target.0 as f64;
+        assert!((d.v1(0).speed - speed).abs() < 1e-3, "{keys:?} plays at {speed}, not {}", d.v1(0).speed);
+        assert_eq!(d.v1(0).speed > original.speed, frames < n, "a shorter clip plays faster");
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.v1(0).duration, original.duration);
+    }
 }
 
 /// Speed edits retain the command's one-frame minimum without changing the requested speed.
