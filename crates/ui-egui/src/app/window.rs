@@ -161,7 +161,7 @@ impl FilmcraftApp {
             }
         }
         let _ = self.apply_dock(craft::behavior::dock::Action::activate(p));
-        self.ui.focused = p;
+        self.ui.focus_panel(p);
     }
 
     /// Reveal in Project: bring the Project panel forward, showing the bin that holds `item` with

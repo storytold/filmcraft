@@ -24,8 +24,18 @@ impl FilmcraftApp {
         if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
         }
-        for fired in std::mem::take(&mut self.fired) {
+        for (panel, fired) in std::mem::take(&mut self.fired) {
+            // A floating window borrows focus for this command only. Keep a focus change
+            // made by the command itself, such as switching to the Source Monitor.
+            let previous = self.ui.focused;
+            let focus_revision = self.ui.focus_revision;
+            if let Some(panel) = panel {
+                self.ui.focused = panel;
+            }
             self.run_fired(ctx, fired);
+            if panel == Some(self.ui.focused) && focus_revision == self.ui.focus_revision {
+                self.ui.focused = previous;
+            }
         }
         crate::panels::multicam::after_input(self, ctx);
     }
@@ -232,7 +242,7 @@ mod tests {
     use crate::FilmcraftApp;
 
     fn press(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, phase: FirePhase) {
-        app.fired.push(Fired::new(CommandRef::new(id), FireSource::Key, phase, 0.0));
+        app.fired.push((None, Fired::new(CommandRef::new(id), FireSource::Key, phase, 0.0)));
         app.handle_shortcuts(ctx);
     }
 
@@ -240,6 +250,32 @@ mod tests {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
         FilmcraftApp::new(session, &egui::Context::default())
+    }
+
+    #[test]
+    fn a_floating_command_keeps_explicit_focus_on_its_own_panel() {
+        use crate::dock::PanelKind;
+
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        app.ui.focused = PanelKind::Source;
+        let fire = |app: &mut FilmcraftApp, panel, id| {
+            app.fired.push((Some(panel), Fired::new(CommandRef::new(id), FireSource::Key, FirePhase::Press, 0.0)));
+            app.handle_shortcuts(&ctx);
+        };
+        let playing = app.playback.playing;
+        fire(&mut app, PanelKind::Timeline, "playback.toggle");
+        assert_ne!(app.playback.playing, playing);
+        assert_eq!(app.ui.focused, PanelKind::Source, "ordinary playback command only borrows focus");
+        fire(&mut app, PanelKind::Timeline, "playback.toggle");
+        fire(&mut app, PanelKind::Project, "edit.selectAll");
+        assert_eq!(app.ui.focused, PanelKind::Source, "ordinary panel command only borrows focus");
+        fire(&mut app, PanelKind::Project, "window.openSearch");
+        assert_eq!(app.ui.focused, PanelKind::Project, "opening Search deliberately focuses Project");
+        app.ui.focused = PanelKind::Source;
+        fire(&mut app, PanelKind::Program, "view.fullScreenProgram");
+        assert!(app.ui.fullscreen_program);
+        assert_eq!(app.ui.focused, PanelKind::Program, "cinema mode deliberately focuses Program");
     }
 
     /// Holding Space sends one press and then OS key repeats: Play/Stop runs once, not once per repeat, or playback
