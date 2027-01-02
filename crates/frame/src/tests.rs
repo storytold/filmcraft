@@ -631,3 +631,125 @@ fn device_picture_with_a_whole_frame_crop_stays_on_the_device() {
         assert!(matches!(f.cropped(r).data, PixelData::Nv12(_)), "{r:?}");
     }
 }
+
+/// The value of a `cw`×`ch` chroma plane at pixel `x`, `y` of its `w`×`h` picture, by plain bilinear
+/// interpolation between the centres of the samples (the edges hold).
+fn chroma_at(plane: &[f64], (cw, ch): (usize, usize), (w, h): (usize, usize), x: usize, y: usize) -> f64 {
+    let place = |i: usize, len: usize, sub: usize| ((i as f64 + 0.5) * sub as f64 / len as f64 - 0.5).clamp(0.0, sub as f64 - 1.0);
+    let (fx, fy) = (place(x, w, cw), place(y, h, ch));
+    let s = |x: usize, y: usize| plane[y.min(ch - 1) * cw + x.min(cw - 1)];
+    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+    let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
+    (s(x0, y0) * (1.0 - tx) + s(x0 + 1, y0) * tx) * (1.0 - ty) + (s(x0, y0 + 1) * (1.0 - tx) + s(x0 + 1, y0 + 1) * tx) * ty
+}
+
+/// A `w`×`h` frame of `bits` bits whose samples come from `code(plane, index)` (planes 0 to 2, and 3
+/// for alpha), a share of the highest code.
+fn planar(size: (usize, usize), chroma: Chroma, bits: u32, range: Range, alpha: bool, code: &dyn Fn(usize, usize) -> f64) -> VideoFrame {
+    let (w, h) = size;
+    let (sx, sy) = chroma.shifts();
+    let c = w.div_ceil(1 << sx) * h.div_ceil(1 << sy);
+    let top = f64::from((1u32 << bits) - 1);
+    let plane = |p: usize, n: usize| -> Vec<u16> { (0..n).map(|i| (code(p, i) * top).round() as u16).collect() };
+    let planes = [plane(0, w * h), plane(1, c), plane(2, c)];
+    let alpha = alpha.then(|| plane(3, w * h));
+    let bytes = |p: Vec<u16>| Arc::new(p.into_iter().map(|v| v as u8).collect::<Vec<u8>>());
+    let data = if bits == 8 {
+        PixelData::Yuv8 { planes: planes.map(bytes), chroma, alpha: alpha.map(bytes) }
+    } else {
+        PixelData::Yuv16 { planes: planes.map(Arc::new), chroma, bits, alpha: alpha.map(Arc::new) }
+    };
+    VideoFrame { data, color: ColorInfo { range, ..ColorInfo::REC709 }, ..VideoFrame::transparent_f32(w as u32, h as u32) }
+}
+
+/// The planes of a planar frame as the values they stand for: luma, both chromas and alpha.
+fn signals(f: &VideoFrame) -> [Vec<f64>; 4] {
+    let (planes, bits, alpha): ([Vec<u32>; 3], u32, Option<Vec<u32>>) = match &f.data {
+        PixelData::Yuv8 { planes, alpha, .. } => {
+            let wide = |p: &Arc<Vec<u8>>| p.iter().map(|v| u32::from(*v)).collect();
+            (planes.each_ref().map(wide), 8, alpha.as_ref().map(wide))
+        }
+        PixelData::Yuv16 { planes, bits, alpha, .. } => {
+            let wide = |p: &Arc<Vec<u16>>| p.iter().map(|v| u32::from(*v)).collect();
+            (planes.each_ref().map(wide), *bits, alpha.as_ref().map(wide))
+        }
+        _ => panic!("not planar"),
+    };
+    let range = f.color.range;
+    let c = |p: &[u32]| p.iter().map(|&v| f64::from(normalize_c(v, bits, range))).collect();
+    let top = f64::from((1u32 << bits) - 1);
+    [
+        planes[0].iter().map(|&v| f64::from(normalize_y(v, bits, range))).collect(),
+        c(&planes[1]),
+        c(&planes[2]),
+        alpha.map_or(Vec::new(), |a| a.iter().map(|&v| f64::from(v) / top).collect()),
+    ]
+}
+
+#[test]
+fn full_chroma_is_the_bilinear_picture_of_every_planar_format() {
+    // every sample unlike its neighbours, clear of the ends of the code range
+    let busy = |p: usize, i: usize| 0.1 + 0.8 * ((i * (7 + 6 * p) + p * 5) % 23) as f64 / 22.0;
+    for bits in [8, 10, 16] {
+        for chroma in [Chroma::C420, Chroma::C422] {
+            for range in [Range::Limited, Range::Full] {
+                for alpha in [false, true] {
+                    for (w, h) in [(16, 10), (15, 9)] {
+                        let what = format!("{bits}-bit {chroma:?} {range:?} alpha {alpha} {w}x{h}");
+                        let f = planar((w, h), chroma, bits, range, alpha, &busy);
+                        let full = f.with_full_chroma().unwrap_or_else(|| panic!("{what}: left as it is"));
+                        assert_eq!((full.width, full.height, full.color), (f.width, f.height, f.color), "{what}");
+                        let PixelData::Yuv16 { chroma: Chroma::C444, bits: deep, .. } = full.data else { panic!("{what}: {}", full.format_label()) };
+                        let (was, now) = (signals(&f), signals(&full));
+                        assert_eq!(now.each_ref().map(Vec::len), [w * h, w * h, w * h, if alpha { w * h } else { 0 }], "{what}");
+                        for k in [0, 3] {
+                            assert!(was[k].iter().zip(&now[k]).all(|(a, b)| (a - b).abs() < 1e-5), "{what}: plane {k} changed");
+                        }
+                        // half a code of the new planes is what rounding may take
+                        let slack = 0.51 * f64::from(normalize_c(1, deep, range) - normalize_c(0, deep, range)) + 1e-6;
+                        let (sx, sy) = chroma.shifts();
+                        let small = (w.div_ceil(1 << sx), h.div_ceil(1 << sy));
+                        for k in [1, 2] {
+                            for i in 0..w * h {
+                                let want = chroma_at(&was[k], small, (w, h), i % w, i / w);
+                                assert!((now[k][i] - want).abs() <= slack, "{what}: plane {k} at {}, {}: {} for {want}", i % w, i / w, now[k][i]);
+                            }
+                        }
+                        // one chroma value everywhere: nothing to interpolate, the same picture as before
+                        let flat = planar((w, h), chroma, bits, range, alpha, &|p, i| if p == 1 || p == 2 { 0.2 + 0.3 * p as f64 } else { busy(p, i) });
+                        let (a, b) = (flat.to_linear_f32(), flat.with_full_chroma().expect("subsampled").to_linear_f32());
+                        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-4), "{what}: constant chroma");
+                    }
+                }
+            }
+        }
+    }
+    assert!(planar((4, 4), Chroma::C444, 10, Range::Limited, false, &busy).with_full_chroma().is_none(), "4:4:4 has its chroma in full");
+    assert!(VideoFrame::transparent_f32(4, 4).with_full_chroma().is_none());
+}
+
+#[test]
+fn full_chroma_leaves_a_picture_with_short_planes_or_no_pixels_alone() {
+    let cut = |mut f: VideoFrame, plane: usize, len: usize| {
+        match &mut f.data {
+            PixelData::Yuv8 { planes, alpha, .. } => Arc::make_mut(if plane == 3 { alpha.as_mut().unwrap() } else { &mut planes[plane] }).truncate(len),
+            PixelData::Yuv16 { planes, alpha, .. } => Arc::make_mut(if plane == 3 { alpha.as_mut().unwrap() } else { &mut planes[plane] }).truncate(len),
+            _ => panic!("not planar"),
+        }
+        f
+    };
+    for bits in [8, 10] {
+        let whole = || planar((8, 8), Chroma::C420, bits, Range::Limited, true, &|_, _| 0.5);
+        assert!(whole().with_full_chroma().is_some());
+        for (plane, len) in [(0, 28), (1, 15), (2, 15), (3, 40)] {
+            assert!(cut(whole(), plane, len).with_full_chroma().is_none(), "{bits}-bit, plane {plane} cut to {len} samples");
+        }
+        for (w, h) in [(0, 8), (8, 0), (0, 0)] {
+            let empty = planar((w, h), Chroma::C420, bits, Range::Limited, true, &|_, _| 0.5);
+            assert!(empty.with_full_chroma().is_none(), "{bits}-bit, {w}x{h}");
+            // and one that says it is empty but carries samples
+            let hollow = VideoFrame { width: w as u32, height: h as u32, ..whole() };
+            assert!(hollow.with_full_chroma().is_none(), "{bits}-bit, {w}x{h} with the planes of 8x8");
+        }
+    }
+}

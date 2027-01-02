@@ -666,7 +666,9 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
             return true;
         }
     }
-    // CPU-rendered layer (standard effects): drawn by the GPU as a pre-rendered canvas image.
+    // CPU-rendered layer (standard effects): drawn by the GPU as a pre-rendered canvas image. Its video's chroma is
+    // read as the shader reads it in the layers it draws itself ([`RenderOptions::smooth_chroma`]).
+    let opts = RenderOptions { smooth_chroma: true, ..opts };
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
     if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
         out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
