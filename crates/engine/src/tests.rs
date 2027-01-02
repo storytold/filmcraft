@@ -24,6 +24,36 @@ fn clip_ids(s: &Session, track: usize) -> Vec<u64> {
 }
 
 #[test]
+fn cdl_null_id_is_omitted_for_a_single_correction() {
+    let mut s = demo_unlocked();
+    let clip = clip_ids(&s, 0)[0];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("one.cc");
+    std::fs::write(&path, "<ColorCorrection><SatNode><Saturation>0.5</Saturation></SatNode></ColorCorrection>").unwrap();
+    s.execute("cdl.import", json!({"clip":clip, "path":path, "id":null})).unwrap();
+}
+
+#[test]
+fn cdl_disabled_grade_is_neither_replaced_nor_exported() {
+    let mut s = demo_unlocked();
+    let clip = clip_ids(&s, 0)[0];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("one.cc");
+    let original = "<ColorCorrection><SatNode><Saturation>0.25</Saturation></SatNode></ColorCorrection>";
+    std::fs::write(&path, original).unwrap();
+    s.execute("effects.apply", json!({"clips":[clip],"effect":"asc_cdl"})).unwrap();
+    let effects = &s.active_sequence().unwrap().video_tracks[0].items[0].effects;
+    let index = effects.iter().position(|e| e.effect == "asc_cdl").unwrap();
+    s.execute("effects.toggleEnabled", json!({"clip":clip,"index":index})).unwrap();
+    let before = s.project.clone();
+    let out = dir.path().join("out.cdl");
+    assert!(s.execute("cdl.export", json!({"clip":clip,"path":out})).is_err());
+    assert!(!out.exists());
+    assert!(s.execute("cdl.import", json!({"clip":clip,"path":path})).is_err());
+    assert_eq!(s.project, before);
+}
+
+#[test]
 fn asc_cdl_files_select_update_round_trip_and_undo() {
     let mut s = demo_unlocked();
     let clip = clip_ids(&s, 0)[0];

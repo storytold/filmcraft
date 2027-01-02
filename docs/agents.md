@@ -156,7 +156,9 @@ new keys start as linear. Use `effects.setInterpolation` with `interpolation` to
 ### Exchange ASC CDL corrections
 
 `cdl.import {"clip":42,"path":"looks.ccc","id":"night"}` reads one inline color correction
-from a UTF-8 `.cc`, `.ccc` or `.cdl` file (up to 4 MiB). Omit `id` for a single correction.
+from a UTF-8 `.cc`, `.ccc` or `.cdl` file (up to 4 MiB). Omit `id` or pass `null` for a single correction.
+When a decision list includes external references, name an inline correction by `id`.
+Both commands refuse a disabled ASC CDL effect. Enable it first.
 A correction may supply just SOP or just saturation. The other uses identity values.
 The command adds or updates the video clip’s ASC CDL effect in one undo step. It refuses ambiguous
 matches, animated parameters and values outside the effect’s range.

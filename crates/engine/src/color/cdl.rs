@@ -64,7 +64,12 @@ fn parse(xml: &str, id: Option<&str>) -> Result<Grade> {
         }
         "ColorDecisionList" => {
             for decision in root.children().filter(|n| n.has_tag_name("ColorDecision")) {
-                select(child(decision, "ColorCorrection")?)?;
+                if let Some(cc) = optional_child(decision, "ColorCorrection")? {
+                    select(cc)?;
+                } else if id.is_none() || optional_child(decision, "ColorCorrectionRef")?.is_none() {
+                    // Without an explicit id we cannot silently skip an external grade.
+                    return Err(bad(IMPORT, "missing ColorCorrection"));
+                }
             }
         }
         _ => return Err(bad(IMPORT, "expected a ColorCorrection, ColorCorrectionCollection or ColorDecisionList")),
@@ -117,6 +122,9 @@ fn target<'a>(s: &'a Session, p: &Value, cmd: &str) -> Result<(ClipId, Option<&'
     if matches.next().is_some() {
         return Err(bad(cmd, "the clip has multiple ASC CDL effects"));
     }
+    if effect.is_some_and(|e| !e.enabled) {
+        return Err(bad(cmd, "enable the clip's ASC CDL effect before exchanging its grade"));
+    }
     if effect.is_some_and(|e| e.params.values().any(|p| p.is_animated())) {
         return Err(bad(cmd, "CDL files require a static correction. This effect has keyframes"));
     }
@@ -137,7 +145,7 @@ pub(super) fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let (path, _) = file(p, IMPORT)?;
     let id = match p.get("id") {
         Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
-        None => None,
+        None | Some(Value::Null) => None,
         _ => return Err(bad(IMPORT, "id must be a nonempty string")),
     };
     let bytes = s.services.read_file_bounded(path, 4 * 1024 * 1024).map_err(|e| bad(IMPORT, format!("{path}: {e}")))?;
@@ -198,6 +206,19 @@ pub(super) fn export(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_cdl_decision_can_follow_an_external_reference() {
+        let xml = r#"<ColorDecisionList>
+            <ColorDecision><ColorCorrectionRef ref="outside"/></ColorDecision>
+            <ColorDecision><ColorCorrection id="here"><SatNode><Saturation>0.7</Saturation></SatNode></ColorCorrection></ColorDecision>
+        </ColorDecisionList>"#;
+        assert_eq!(parse(xml, Some("here")).unwrap()[9], 0.7);
+        assert!(parse(xml, None).is_err());
+        assert!(parse(xml, Some("outside")).is_err());
+        let broken = xml.replace(r#"<ColorCorrectionRef ref="outside"/>"#, "");
+        assert!(parse(&broken, Some("here")).is_err());
+    }
 
     #[test]
     fn partial_corrections_default_only_the_missing_node() {
