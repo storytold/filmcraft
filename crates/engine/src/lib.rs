@@ -286,6 +286,12 @@ pub trait Services: Send + Sync {
     fn export_in_memory(&self) -> bool {
         false
     }
+    /// Refuse `path` before a command creates it, when this host confines writes. The default
+    /// allows every path. A derived export name (an AAF mixdown beside the document) is checked
+    /// here, because it is not the path the command was given.
+    fn confine_write(&self, _path: &str) -> std::io::Result<()> {
+        Ok(())
+    }
     /// The kind, size and date of one file (the Home page's recent projects). `None`: the host
     /// cannot tell without reading the file, so the details stay unknown.
     fn file_entry(&self, _path: &str) -> Option<std::io::Result<media_browser::DirEntry>> {
@@ -295,6 +301,11 @@ pub trait Services: Send + Sync {
     /// derives them from [`Services::list_dir`] (every name a file).
     fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
         self.list_dir(dir).map(|r| r.map(|names| names.into_iter().map(|name| media_browser::DirEntry { name, ..Default::default() }).collect()))
+    }
+    /// The entries of a folder an export writes into, listed to pick free names. A host that confines
+    /// access may allow its write folder here, which [`Services::list_entries`] does not allow.
+    fn list_output_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
+        self.list_entries(dir)
     }
     /// Drives and network locations (Media Browser ▸ Local Drives / Network).
     fn volumes(&self) -> Vec<media_browser::Volume> {
@@ -682,6 +693,11 @@ pub struct Session {
     pub state: EditorState,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
+    /// File access is limited to chosen folders (`filmcraft-cli mcp --automation-read-root`): work
+    /// that picks its own folder and bypasses [`Self::services`] (ingest) is skipped.
+    pub files_confined: bool,
+    /// Canonical read/write root pair that confined this session, to reject incompatible reconfiguration.
+    pub files_confined_roots: Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>,
     pub events: Vec<Event>,
     /// Commands executed (for macros/debugging): (id, params).
     pub journal: Vec<(String, Value)>,
@@ -867,6 +883,7 @@ impl Session {
         }
     }
 
+    /// An untitled, empty project with nothing done yet, reading and writing through `services`.
     pub fn new(services: Arc<dyn Services>) -> Self {
         Self {
             project: Arc::new(Project::new("Untitled")),
@@ -891,6 +908,8 @@ impl Session {
             },
             media: Arc::new(MediaPool::default()),
             services,
+            files_confined: false,
+            files_confined_roots: None,
             events: Vec::new(),
             journal: Vec::new(),
             jobs: Vec::new(),

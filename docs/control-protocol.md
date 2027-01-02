@@ -264,8 +264,7 @@ authenticates once with the challenge handshake (`auth.challenge {clientNonce}` 
 path (setup for both routes: [agents.md § Setting up an MCP client](agents.md#setting-up-an-mcp-client)).
 Plain `mcp` drives the open window while agents may use FilmCraft (above); while they may but
 FilmCraft is closed, When FilmCraft Is Closed (`--when-closed`) opens it, works headless or answers
-an error; while they may not, it works headless; `--headless` (or `--demo` / `--project p.fcproj`) always runs an in-process session, not
-confined to folders yet. `--bridge 127.0.0.1:9886` to an app started with `--control` still works
+an error; while they may not, it works headless; `--headless` (or `--demo` / `--project p.fcproj`) always runs an in-process session, confined to folders only when given `--automation-read-root` and `--automation-write-root` (see [agents.md § File confinement](agents.md#file-confinement)). Refusing to start without both flags is still missing. `--bridge 127.0.0.1:9886` to an app started with `--control` still works
 for now; it is deprecated. Tools: `command_list`, `command_run`,
 `command_batch`, `doc_inspect`, `render_preview`, `project_inspect`, `sequence_inspect`, `media_import`,
 `render_frame`, `ui_inspect`, `ui_elements`, `ui_click`, `ui_drag`, `ui_key`, `ui_type`, `ui_screenshot`,

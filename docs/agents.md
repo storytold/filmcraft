@@ -17,8 +17,83 @@ command, so you register the command and its arguments with the client once. It 
 | Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; still works for now, prints a deprecation line |
 
 `--data-dir DIR` names the data folder (user presets; in live mode also where the app publishes its
-connection and keeps Settings). Any other option is rejected (exit 2): there are no folder-confinement
-flags such as `--automation-read-root` yet, so the server can read and write wherever the user can.
+connection and keeps Settings). File-confinement flags are documented below. Any other option is
+rejected (exit 2).
+
+**File confinement** (#985, as in VectorCraft and EffectCraft). Start the server with
+`--automation-read-root DIR` and/or `--automation-write-root DIR` (each an existing folder; a
+missing or non-folder one is a usage error, exit 2). A command may then only read files under a
+read root and only write files under a write root. A root left out grants no access of its kind;
+with neither flag, nothing is confined. While confined:
+
+- Paths must be absolute. Each is resolved (links followed, `..` below a missing folder refused) and
+  must land inside the root, or the tool returns an error naming the root so the agent can correct
+  itself. The named file parameters, any string under a path-like key, and any other absolute path
+  in the parameters are all checked.
+- On Windows, a network path (`\\host\share\x`, `\\?\UNC\…`, `\\host@SSL\…`), a `\\.\` device or a
+  `\\?\` volume is refused before any file call, because even looking at it would contact that host
+  and send it your Windows credentials. So is a link leading to one, and a reserved device name such
+  as `NUL` or `COM1:`. The one exception is a share that a root itself stands on: when a root is
+  `\\host\share\media`, paths on that server and share (in any spelling or case) work, and no other
+  network path does.
+- `mediaBrowser.navigate` with `up`, `back` or `forward` is refused: they go to a folder that no path
+  names. Give the folder as `path`.
+- `file.exportAaf` and `file.exportOmf` also write a folder named after `path` with ` Media` or
+  ` Audio Files` added, beside it. That folder is checked too, so with the write root itself as `path`
+  the export is refused: give a file name inside the root.
+- Every command has to be known to stay inside the roots. One that isn't is refused, and so are
+  commands that can't be kept inside them, each with its reason: render previews, proxies, Project
+  Manager, XMP sidecars, ingest, recovery, and adding to the app's libraries.
+- A command must name its destination where it would otherwise pick one: `tts.create` and
+  `tts.edit` need `dir`; `audio.voiceover.stop` needs `dir` unless `{"discard":true}` is passed;
+  `file.save`, `file.saveAsTemplate` and `graphics.template.export` need `path`.
+- A command that writes is refused while the folder it writes in, or any folder below that or
+  reached through a link from there, holds a link leading out of the write root: exports choose the
+  final file names after the check, so any name there could be used. A write that would have to
+  look at over a million files and folders this way is refused too.
+- Headless sessions enforce the read root when footage is opened, so footage inside the write root
+  but outside the read root fails to open. `media.status` reports `unreadable` when a normal
+  media-source open records the failure, and remains `online` before that or when a failed open does
+  not set the offline status (for example, opening the original only for audio behind a proxy with
+  fewer audio streams). `media.findMissing` can still omit that footage even after the failed open,
+  because its existence check accepts either root (via `file_size`).
+- Window modes (`live` connected to the open app, or `--bridge`) enforce the command checks before
+  each command reaches the app, and refuse the UI-driving tools (`ui_click`, `ui_drag`, `ui_key`,
+  `ui_type`, `ui_control`), since they could drive the app's file dialogs past the roots. The app
+  itself is not confined: footage a project names is opened wherever it is, so only open projects
+  whose media you would let the agent read. The same holds for what the app does by itself, such as
+  Auto Save, which is why that has to be off.
+- Window modes also refuse every `export.queue.*` command, because the app's queue can hold exports
+  its user added to anywhere. Use `file.exportMedia` or `export.quick`, which are checked.
+  They refuse `file.revert` too, which reads the app's project from wherever it's saved.
+- Window modes refuse every command that names files while the app's project has ingest on, which
+  would copy what is imported to a folder of its own. Turn ingest off in the app's Project Settings.
+  The server checks that and then sends the command, one command at a time. Another client of the
+  same app, or the person at its keyboard, can still turn ingest on in between, so confine an app that
+  nobody else is driving.
+- A headless session skips ingest while confined: `file.import` still adds the files, without copying
+  or transcoding them, and its result says so in `ingest.skipped`. An import is not a media copy.
+- Folder preferences (`general.defaultOutputFolder`, `mediaCache.location`, `mediaCache.databaseLocation`) must be given as an
+  absolute folder; empty or null is refused, because it would pick a default folder beside the
+  project, and a bare name would be read against the server's working folder.
+- The app's Auto Save writes a folder beside the open project, and with `autoSave.saveCurrentProject` over the
+  project itself, wherever it lives. A window command is refused until both `autoSave.enabled` and
+  `autoSave.saveCurrentProject` are off in the app's settings, and `prefs.set` can't turn either on, nor can
+  `prefs.reset` without a category or with `autoSave`, which put the defaults back. A
+  headless session can't be confined while its autosave worker runs (the CLI never starts one).
+- Window modes import media files only: each named path must be a file, not a folder named like one. The app would add a preset file to its library, write a
+  document's audio beside it, and take all that a folder holds. `captions.import` still reads
+  captions, `file.importAaf` still imports a document inside both roots, and a headless session
+  can import documents.
+
+A path is checked and opened a moment later. Another program on the same computer that changes a
+folder in between can redirect the open outside the root: the roots keep an agent to the files it
+was given, and don't stop other local programs. On a shared server, run the agent under an account
+that other users can't write to, and put both roots in folders other users can't change.
+
+Not confined: the `--project` file the server was started with (the footage it names is), temporary
+files, the settings and libraries the app keeps in its data folder, and the desktop app's own
+panels. For a server shared between people, give each one their own `--data-dir`.
 
 ### Setting up an MCP client
 
@@ -70,10 +145,9 @@ now; it is deprecated.
 { "mcpServers": { "filmcraft-headless": { "command": "/abs/path/to/filmcraft-cli", "args": ["mcp", "--headless"] } } }
 ```
 
-Headless `mcp` is **not confined to folders yet**: it reads and writes wherever your user account
-can, and `--automation-read-root` / `--automation-write-root` don't exist yet
-([#4289](https://github.com/storytold/filmcraft/pull/4289)). Run it only for agents you trust with
-those files.
+Without `--automation-read-root` / `--automation-write-root`, headless `mcp` reads and writes
+wherever your user account can. Pass those flags (see **File confinement** above) to hold an agent
+to specific folders. Refusing to start without both flags is still missing, so `mcp` still starts without them.
 
 ### Agents in the open window
 
@@ -99,10 +173,10 @@ those files.
   Closed decides (`--when-closed launch|headless|error` overrides it): open FilmCraft and wait for it,
   work without a window, or answer with an error that says to open it. A session that went headless
   stays headless, so the project doesn't move under the agent.
-- `agent_folders` tells the agent where to put files for FilmCraft and where it saves:
-  Settings › AI Integrations' folders, else `Documents/ArtCraft/Agents/FilmCraft`. FilmCraft does not
-  hold agents to them yet (`"confined": false`); the folder lock is
-  [#4289](https://github.com/storytold/filmcraft/pull/4289).
+- `agent_folders` tells the agent where to put files for FilmCraft and where it saves. With both root
+  flags it reports those roots and `"confined": true`, and FilmCraft enforces them. Without them it reports
+  Settings › AI Integrations' folders, else `Documents/ArtCraft/Agents/FilmCraft`, with `"confined": false`:
+  FilmCraft does not refuse paths outside them, and the agent must stay inside them itself.
 - Only the person changes Settings › AI Integrations: `prefs.set` and `prefs.reset` refuse the
   `integrations` keys, `ui.set` refuses them in the Settings dialog's draft, and the dialog's OK
   puts back values that control input (`ui.click`, `ui.type`, `ui.key`) changed, so an agent can't

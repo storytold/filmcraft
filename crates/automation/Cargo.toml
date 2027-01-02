@@ -14,6 +14,7 @@ workspace = true
 # shared live client) and the control channel's challenge handshake (`automation`).
 craft = { workspace = true, features = ["automation", "jsonrpc-async-lines", "control-protocol", "control-agents"] }
 filmcraft-engine = { workspace = true }
+filmcraft-media = { workspace = true }
 filmcraft-time = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

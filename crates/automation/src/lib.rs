@@ -16,11 +16,17 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod bridge;
+pub mod confined_services;
 pub mod live;
 pub mod long_job;
+pub mod roots;
 pub mod server;
 
+#[cfg(test)]
+mod scratch;
+
 pub use bridge::BridgeClient;
+pub use roots::AutomationRoots;
 pub use server::FilmcraftMcp;
 
 #[derive(Debug, thiserror::Error)]

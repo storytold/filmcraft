@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::live::{Live, LiveConfig, Target};
+use crate::roots::AutomationRoots;
 use crate::{AutomationError, BridgeClient, png_rgba};
 
 pub enum Backend {
@@ -30,6 +31,12 @@ pub(crate) enum On {
     Session(Arc<Mutex<Session>>),
     App(Arc<BridgeClient>),
 }
+
+/// The bridge tools that drive the live app's input: while file access is confined they are
+/// refused, since they could drive its file dialogs past the roots. `ui_control` is refused with
+/// them (it calls any control-channel method, `ui.set` included, which can point the app's
+/// exports and scratch disks anywhere).
+const DRIVING_UI: &[&str] = &["ui.click", "ui.drag", "ui.key", "ui.type"];
 
 /// A panic payload as text.
 fn panic_message(p: Box<dyn std::any::Any + Send>) -> String {
@@ -50,6 +57,12 @@ pub struct FilmcraftMcp {
     /// Bridge `render_frame` moves the app's one playhead and screenshots the one Program monitor, so
     /// calls (which MCP clients may send in parallel) take turns instead of seeing each other's frame.
     render_lock: Arc<tokio::sync::Mutex<()>>,
+    /// While confined, bridge commands take turns: the check that the app's ingest is off and the command it
+    /// lets through are two requests, and a `file.open` sent in parallel could turn ingest on between them.
+    confined_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The folders commands may read and write (`--automation-read-root/--automation-write-root`);
+    /// `None`: nothing is confined.
+    roots: Option<Arc<AutomationRoots>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -211,15 +224,80 @@ fn wrap(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpError> {
 }
 
 impl FilmcraftMcp {
+    /// A server on an in-process `session`, with nothing confined.
     pub fn headless(session: Session) -> Self {
-        Self { backend: Arc::new(Backend::Headless(Arc::new(Mutex::new(session)))), render_lock: Arc::default(), tool_router: Self::tool_router() }
+        Self {
+            backend: Arc::new(Backend::Headless(Arc::new(Mutex::new(session)))),
+            render_lock: Arc::default(),
+            confined_lock: Arc::default(),
+            roots: None,
+            tool_router: Self::tool_router(),
+        }
     }
+    /// A server on the app listening at `addr`, with nothing confined.
     pub fn bridge(addr: &str) -> Result<Self, AutomationError> {
-        Ok(Self { backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))), render_lock: Arc::default(), tool_router: Self::tool_router() })
+        Ok(Self {
+            backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))),
+            render_lock: Arc::default(),
+            confined_lock: Arc::default(),
+            roots: None,
+            tool_router: Self::tool_router(),
+        })
+    }
+
+    /// Confine an in-process session's file services to `roots`, refusing if jobs, autosave, or
+    /// queued exports are already active.
+    fn confine_session(s: &Arc<Mutex<Session>>, roots: &Arc<AutomationRoots>) -> Result<(), AutomationError> {
+        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let pair = roots.resolved_pair();
+        if g.files_confined {
+            if g.files_confined_roots.as_ref() != Some(&pair) {
+                return Err(AutomationError::BadRequest("session is already confined to different automation roots".into()));
+            }
+            return Ok(());
+        }
+        if g.jobs.iter().any(|j| j.result.lock().unwrap_or_else(PoisonError::into_inner).is_none()) {
+            return Err(AutomationError::BadRequest("confine the session before starting jobs".into()));
+        }
+        // The worker saves into a folder beside the open project, or the project itself, which no check here sees.
+        if g.persistence.is_some() {
+            return Err(AutomationError::BadRequest("stop the autosave worker before confining the session".into()));
+        }
+        // Queued exports keep the paths they were given, and starting one doesn't check them again.
+        if !g.export_queue.items.is_empty() {
+            return Err(AutomationError::BadRequest("confine the session before queueing exports".into()));
+        }
+        g.services = Arc::new(crate::confined_services::ConfinedServices::new(g.services.clone(), roots.clone()));
+        // Sources opened so far (`--project`) read through the old services: open them again.
+        g.media.clear();
+        g.files_confined = true;
+        g.files_confined_roots = Some(pair);
+        Ok(())
+    }
+
+    /// Confine the files commands may read and write (`#985`): every command run through this
+    /// server, on any backend, must keep its file parameters inside the roots, and a headless
+    /// session's own file access is checked too. `None` (the default) leaves everything as it is.
+    ///
+    /// An error if a headless session already has a job running, since the job keeps the sources
+    /// it opened and nothing here can reach them, or has anything in its export queue, since each
+    /// item keeps its own output path. Confine the session before starting either, as the CLI does.
+    pub fn with_roots(mut self, roots: Option<Arc<AutomationRoots>>) -> Result<Self, AutomationError> {
+        if let (Some(r), Backend::Headless(s)) = (&roots, &*self.backend) {
+            Self::confine_session(s, r)?;
+        }
+        self.roots = roots;
+        Ok(self)
     }
     /// Plain `mcp`: the open window while agents may use it, otherwise headless ([`crate::live`]).
     pub fn live(config: LiveConfig) -> Self {
-        Self { backend: Arc::new(Backend::Live(Arc::new(Live::new(config)))), render_lock: Arc::default(), tool_router: Self::tool_router() }
+        Self {
+            backend: Arc::new(Backend::Live(Arc::new(Live::new(config)))),
+            render_lock: Arc::default(),
+            confined_lock: Arc::default(),
+            roots: None,
+            tool_router: Self::tool_router(),
+        }
     }
 
     pub async fn serve_stdio(self) -> Result<(), AutomationError> {
@@ -260,14 +338,67 @@ impl FilmcraftMcp {
         }
     }
 
-    /// Run an engine command on whichever backend.
+    /// Run an engine command on whichever backend. With roots in force, the command's file
+    /// parameters are checked first: one outside them is an error the agent can act on.
     pub async fn run(&self, id: &str, params: Value) -> Result<Value, AutomationError> {
         let on = self.on().await?;
         self.run_on(&on, id, params).await
     }
 
-    /// Run an engine command where `on` says.
+    /// Run an engine command where `on` says, enforcing automation roots when configured.
     pub(crate) async fn run_on(&self, on: &On, id: &str, params: Value) -> Result<Value, AutomationError> {
+        let _turn = match (&self.roots, on) {
+            (Some(_), On::App(_)) => Some(self.confined_lock.lock().await),
+            _ => None,
+        };
+        let params = match self.roots.clone() {
+            Some(roots) => {
+                let on_app = matches!(on, On::App(_));
+                if on_app {
+                    AutomationRoots::check_bridge_command(id, &params).map_err(AutomationError::BadRequest)?;
+                } else if let On::Session(s) = on {
+                    Self::confine_session(s, &roots)?;
+                }
+                // The check of a write walks folders, which doesn't belong on an async worker.
+                let id_owned = id.to_string();
+                let checked = tokio::task::spawn_blocking(move || {
+                    roots.check_command(&id_owned, &params)?;
+                    // Only now, with the paths inside the roots, may the files themselves be looked at.
+                    if on_app {
+                        roots.check_bridge_media_files(&id_owned, &params)?;
+                    }
+                    Ok::<_, String>(params)
+                })
+                .await
+                .map_err(join_error)?
+                .map_err(AutomationError::BadRequest)?;
+                // A session in the app isn't confined, so its ingest would still run. Only a clear "off" will do.
+                if let On::App(b) = on
+                    && AutomationRoots::names_files(id)
+                    && b.execute("project.inspect", json!({})).await?.get("ingestEnabled") != Some(&Value::Bool(false))
+                {
+                    return Err(AutomationError::BadRequest(format!(
+                        "`{id}` is not available while file access is confined and ingest is on in the app's project: \
+                         it copies what is imported to a folder of its own. Turn ingest off in the app's Project Settings first"
+                    )));
+                }
+                checked
+            }
+            None => params,
+        };
+        // The app's Auto Save writes into a folder beside the open project, or over the project, wherever it lives, and
+        // the person at its keyboard can turn it on at any time. Only a clear "off" will do, so both settings are asked
+        // before every command.
+        if self.roots.is_some()
+            && let On::App(b) = on
+        {
+            for key in ["autoSave.enabled", "autoSave.saveCurrentProject"] {
+                if b.execute("prefs.get", json!({"key": key})).await? != Value::Bool(false) {
+                    let why = format!("the app's Auto Save writes beside the open project, wherever it lives: turn off `{key}` in its settings first");
+                    return Err(AutomationError::BadRequest(why));
+                }
+            }
+        }
         match on {
             On::Session(s) => {
                 let s = s.clone();
@@ -328,7 +459,16 @@ impl FilmcraftMcp {
         }
     }
 
+    /// Call `method` on the live app: refused for [`DRIVING_UI`] while confined, an error without a window.
     async fn ui(&self, method: &str, params: Value) -> Result<CallToolResult, McpError> {
+        if let Some(roots) = &self.roots
+            && DRIVING_UI.contains(&method)
+        {
+            return Ok(fail(format!(
+                "`{method}` is not available while file access is confined ({}): the live app's file dialogs could write outside the roots",
+                roots.describe()
+            )));
+        }
         match self.app().await {
             Ok(b) => wrap(b.call(method, params).await),
             Err(e) => Ok(fail(e)),
@@ -453,6 +593,7 @@ impl FilmcraftMcp {
         description = "Render the active sequence's frame (at `seconds` or the playhead) and return it as PNG.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
+    /// Render the active sequence frame at `seconds` (or the playhead), confining a headless session first when roots are set.
     async fn render_frame(&self, Parameters(p): Parameters<RenderParams>) -> Result<CallToolResult, McpError> {
         let max = p.max_side.unwrap_or(960);
         let on = match self.on().await {
@@ -461,7 +602,11 @@ impl FilmcraftMcp {
         };
         match on {
             On::Session(s) => {
+                let roots = self.roots.clone();
                 let r = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AutomationError> {
+                    if let Some(roots) = &roots {
+                        Self::confine_session(&s, roots)?;
+                    }
                     let g = s.lock().unwrap_or_else(PoisonError::into_inner);
                     // read-only: render at `seconds` without moving the playhead (#114)
                     let t = p.seconds.map_or_else(|| g.playhead(), filmcraft_time::Tick::from_seconds_f64);
@@ -579,6 +724,7 @@ impl FilmcraftMcp {
         description = "Live app: screenshot of the window or one panel (PNG).",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
+    /// A PNG of the live app or one panel; bridge mode only.
     async fn ui_screenshot(&self, Parameters(p): Parameters<ShotParams>) -> Result<CallToolResult, McpError> {
         match self.app().await {
             Ok(b) => self.screenshot(&b, p.panel, p.max_side.unwrap_or(1600)).await,
@@ -591,7 +737,14 @@ impl FilmcraftMcp {
         description = "Live app: call any control-channel method directly (ui.set, ui.scroll, ui.timeline.hit, ui.timeline.locate, ui.playback, ui.panel.show, ui.menu.list, …).",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
+    /// Any control-channel method; refused outright while confined.
     async fn ui_control(&self, Parameters(p): Parameters<ControlParams>) -> Result<CallToolResult, McpError> {
+        if let Some(roots) = &self.roots {
+            return Ok(fail(format!(
+                "ui_control is not available while file access is confined ({}): the live app's file dialogs could write outside the roots",
+                roots.describe()
+            )));
+        }
         self.ui(&p.method, p.params.unwrap_or(json!({}))).await
     }
 
@@ -600,6 +753,7 @@ impl FilmcraftMcp {
         description = "Where FilmCraft opens and saves files for agents. Put files FilmCraft should open in read_folder (or a folder below it) and find what it saves in write_folder. Both are usually FilmCraft's agent folder in Documents/ArtCraft/Agents; the person may have set others in Settings > AI Integrations. null means there is no such folder now. `confined` says whether FilmCraft holds agents to these folders.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
+    /// Report the folders agents should use and whether automation roots are enforced.
     async fn agent_folders(&self) -> Result<CallToolResult, McpError> {
         let folders = match &*self.backend {
             Backend::Live(live) => match live.current() {
@@ -611,7 +765,7 @@ impl FilmcraftMcp {
             },
             Backend::Headless(_) | Backend::Bridge(_) => json!({"read_folder": null, "write_folder": null}),
         };
-        Ok(ok_json(&folders_reply(folders)))
+        Ok(ok_json(&folders_reply(folders, self.roots.as_deref())))
     }
 }
 
@@ -623,13 +777,20 @@ fn headless_folders(f: &craft::control::agents::HeadlessFolders) -> craft::contr
     folders
 }
 
-/// `agent_folders`' answer: the folders, and that FilmCraft does not hold agents to them yet, so the
-/// agent is not told a limit is enforced that isn't.
-fn folders_reply(mut folders: Value) -> Value {
-    folders["confined"] = json!(false);
-    folders["note"] = json!(
-        "Use these folders for the files you give FilmCraft and the files you ask it to save. FilmCraft does not yet refuse paths outside them, so stay inside them yourself."
-    );
+/// `agent_folders`' answer: reports the active automation roots and `"confined": true` when roots
+/// are set, or the configured folders with `"confined": false` when unconfined.
+fn folders_reply(mut folders: Value, roots: Option<&AutomationRoots>) -> Value {
+    if let Some(roots) = roots {
+        folders["read_folder"] = json!(roots.read_root().and_then(std::path::Path::to_str));
+        folders["write_folder"] = json!(roots.write_root().and_then(std::path::Path::to_str));
+        folders["confined"] = json!(true);
+        folders["note"] = json!(format!("FilmCraft enforces these automation roots: {}.", roots.describe()));
+    } else {
+        folders["confined"] = json!(false);
+        folders["note"] = json!(
+            "Use these folders for the files you give FilmCraft and the files you ask it to save. FilmCraft does not yet refuse paths outside them, so stay inside them yourself."
+        );
+    }
     folders
 }
 
@@ -689,10 +850,16 @@ fn cache_hints(context: &rmcp::service::RequestContext<rmcp::RoleServer>, ttl_ms
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FilmcraftMcp {
+    /// The server's capabilities and instructions, which name the roots in force.
     fn get_info(&self) -> rmcp::model::ServerConfig {
+        // Tell the agent what it may touch, so a rejection names something it can act on.
+        let mut instructions = INSTRUCTIONS.to_string();
+        if let Some(roots) = &self.roots {
+            instructions.push_str(&format!(" File access is confined: {}.", roots.describe()));
+        }
         rmcp::model::ServerConfig::new(rmcp::model::ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(rmcp::model::Implementation::new("filmcraft", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS.to_string())
+            .with_instructions(instructions)
     }
 
     /// Strict arguments and long exports in front of the tool router.

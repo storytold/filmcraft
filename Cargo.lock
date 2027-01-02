@@ -4180,6 +4180,7 @@ dependencies = [
  "base64 0.23.1",
  "craft",
  "filmcraft-engine",
+ "filmcraft-media",
  "filmcraft-time",
  "image",
  "rmcp",
