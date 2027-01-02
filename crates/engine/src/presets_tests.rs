@@ -757,3 +757,38 @@ fn a_preset_without_a_point_places_it_like_a_new_effect() {
     assert_eq!(points(b), applied, "presets.apply");
     assert_eq!(points(c), applied, "presets.applyEffect");
 }
+
+/// #4840: without keyframes, a preset keeps the values the panels show: the clip's last frame when
+/// the playhead is past the clip, and the moving time on a frame hold that doesn't freeze filters.
+#[test]
+fn save_without_keyframes_keeps_the_value_the_panels_show() {
+    let (mut s, clips) = demo();
+    let a = clips[0];
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "gaussian_blur"})).unwrap();
+    let it = item(&s, a);
+    let bi = it.effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    let last = s.sequence_rate().snap(it.end() - Tick(1));
+    let saved = |s: &mut Session, keys: [(Tick, f64); 2], playhead: Tick| {
+        s.edit_sequence("Test", |q, _, _| {
+            let p = q.find_item_mut(a).unwrap().1.effects[bi].param_mut("blurriness").unwrap();
+            p.keyframes.clear();
+            for (t, v) in keys {
+                p.put_keyframe(t, ParamValue::Float(v));
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.set_playhead(playhead);
+        s.execute("presets.save", json!({"clip": a.0, "name": "shown", "keyframes": "none", "effects": [bi]})).unwrap();
+        s.presets.find("shown").unwrap().effects[0].f64_at("blurriness", Tick::ZERO)
+    };
+    let tail = it.source_time_at(it.end() - Tick(1));
+    assert_eq!(saved(&mut s, [(it.source_time_at(last), 40.0), (tail, 0.0)], it.end()), 40.0);
+
+    s.edit_sequence("Test", |q, _, _| {
+        q.find_item_mut(a).unwrap().1.frame_hold = Some(it.source_in);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(saved(&mut s, [(it.source_in, 0.0), (it.source_time_at(last), 40.0)], last), 40.0, "the blur animates through the hold");
+}

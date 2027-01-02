@@ -325,3 +325,31 @@ fn escape_during_an_insert_drag_in_a_touch_pass_records_nothing() {
     let keys = session.active_sequence().unwrap().audio_tracks[0].lane_keyframes("fx.0.cutoff");
     assert!(keys.is_empty(), "the cancelled drag wrote no automation: {keys:?}");
 }
+
+/// #4840: with the playhead past the clip, the editor shows the clip's last frame, where its edits
+/// put their keyframes, not the tick before the out point.
+#[test]
+fn the_editor_shows_the_last_frame_past_the_clip() {
+    use filmcraft_time::Tick;
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("parametric_eq");
+    d.click("effectControls.effect.parametric_eq.edit");
+    d.frames(3);
+    let node = |d: &mut Driver| d.element("fxEditor.parametric_eq.node.mid").expect("the band's node")[1];
+    let flat = node(&mut d);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let it = &seq["audio"][0]["items"][0];
+    let end = Tick(it["start"].as_i64().unwrap() + it["duration"].as_i64().unwrap());
+    let last = d.app().session.sequence_rate().snap(end - Tick(1));
+    for (t, gain) in [(last, 12.0), (end - Tick(1), -12.0)] {
+        d.exec("effects.addKeyframe", json!({"clip": clip, "effect": "parametric_eq", "param": "mid_gain", "time": t.0}));
+        d.exec("effects.setParam", json!({"clip": clip, "effect": "parametric_eq", "param": "mid_gain", "value": gain, "time": t.0}));
+    }
+    d.exec("playhead.set", json!({"time": last.0}));
+    d.frames(3);
+    let on_last = node(&mut d);
+    assert!(on_last < flat - 5.0, "a boost raises the node: {on_last}, flat {flat}");
+    d.exec("playhead.set", json!({"time": end.0}));
+    d.frames(3);
+    assert!((node(&mut d) - on_last).abs() < 1.0, "the same value past the clip");
+}
