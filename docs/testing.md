@@ -17,6 +17,24 @@ changes process-wide state (a global switch, pool, panic hook or fault injection
 stays a binary of its own in `tests/`. Select one file's tests with its module path:
 `cargo test -p filmcraft-codecs --test it mxf_oracle::`.
 
+## Testing natural voices
+
+The default desktop build includes built-in voices. To test Text to Speech with the
+Kokoro support used by native release packages, run
+
+```sh
+cargo run --locked -p filmcraft --features filmcraft/neural-voices
+```
+
+Open **Window ▸ Text to Speech** and select a natural voice. On first use, choose
+**Download natural voices** and confirm the download. Once the voices are installed,
+choose **Hear this voice** to check playback.
+
+For the synthesis tests, set `FILMCRAFT_KOKORO_DIR` to the downloaded model directory
+containing `config.json`, `kokoro-v1_0.pth` and either `af_heart.pt` or `voices/af_heart.pt`.
+Run `cargo test --locked -p filmcraft-tts --features kokoro`. The tests that need the
+model return early when the directory or voice file is missing.
+
 ## Windows UI integration tests on many-core machines
 
 Prefer `cargo nextest run -p filmcraft-ui-egui`. The repository supports nextest (version

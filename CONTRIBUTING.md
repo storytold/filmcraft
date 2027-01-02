@@ -10,6 +10,10 @@ Thanks for helping. Before you start:
    the checks, commit conventions, and how to add commands, effects,
    transitions, codecs, panels and assets.
 
+Testing Text to Speech? The default desktop build has built-in voices only. See
+[Testing natural voices](docs/testing.md#testing-natural-voices) to run with the voices
+available in native release packages.
+
 More reading: [docs/architecture.md](docs/architecture.md), [docs/testing.md](docs/testing.md),
 [docs/agents.md](docs/agents.md), [ROADMAP.md](ROADMAP.md).
 
