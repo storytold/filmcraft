@@ -389,6 +389,9 @@ pub(crate) fn spawn(s: &mut Session, job: crate::Job, wait: bool, name: &str, ru
     } else {
         crate::export_tools::spawn_job(s, id, name, run)?;
     }
+    if wait && let Some(e) = crate::export_tools::job_error(s, id) {
+        return Err(EngineError::Other(e));
+    }
     Ok(id)
 }
 

@@ -72,6 +72,29 @@ fn collect_files_copies_used_media_and_opens() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A collect whose copy fails while the caller waits fails the command with the job's error, so
+/// a script does not go on as if the project had been collected (#6767).
+#[cfg(unix)]
+#[test]
+fn a_waited_collect_whose_copy_fails_returns_its_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp_dir("pm-copy-fails");
+    let (mut s, _, _) = project(&root);
+    let locked = root.join("Media").join("b.mov");
+    let mode = |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    if std::fs::File::open(&locked).is_ok() {
+        // running as a user the mode does not bind (root)
+        mode(0o644);
+        return;
+    }
+    let dest = root.join("Collected");
+    let r = s.execute("file.projectManager", json!({"destination": dest.to_string_lossy(), "wait": true}));
+    mode(0o644);
+    let e = r.expect_err("the copy of b.mov failed");
+    assert!(e.to_string().contains("b.mov"), "{e}");
+}
+
 #[test]
 fn project_manager_keeps_media_used_only_by_script_takes() {
     let root = tmp_dir("pm-script-only-media");
