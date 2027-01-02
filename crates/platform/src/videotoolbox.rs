@@ -661,12 +661,11 @@ impl VideoDecoder for VtDecoder {
         if let StreamInfo::Nal(info) = &self.info
             && info.codec == NalCodec::Hevc
         {
-            let types = info.nal_types(sample);
-            let irap = types.iter().any(|t| (16..=23).contains(t));
+            let irap = info.nal_types(sample).any(|t| (16..=23).contains(&t));
             if irap {
                 // CRA / BLA starting a run: its RASL pictures reference pictures we never decoded.
-                self.skip_rasl = self.first && types.iter().any(|t| (16..=21).contains(t) && !(19..=20).contains(t));
-            } else if self.skip_rasl && types.iter().any(|t| matches!(t, 8 | 9)) {
+                self.skip_rasl = self.first && info.nal_types(sample).any(|t| (16..=21).contains(&t) && !(19..=20).contains(&t));
+            } else if self.skip_rasl && info.nal_types(sample).any(|t| matches!(t, 8 | 9)) {
                 self.first = false;
                 return Ok(Vec::new());
             }

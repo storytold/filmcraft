@@ -11,22 +11,30 @@ const START_CODE: [u8; 4] = [0, 0, 0, 1];
 /// sample then has what it needs. Errors on a malformed sample: lengths that run past its end,
 /// empty NAL units or bytes after the last unit.
 pub fn to_annex_b(info: &NalStreamInfo, sample: &[u8], headers: bool) -> Result<Vec<u8>, String> {
-    let nals = info.nals(sample);
-    let used = nals.iter().try_fold(0usize, |a, n| a.checked_add(n.len())?.checked_add(info.length_size)).ok_or("sample size overflows")?;
-    if nals.is_empty() || used != sample.len() || nals.iter().any(|n| n.is_empty()) {
-        return Err("malformed length-prefixed sample".into());
+    const MALFORMED: &str = "malformed length-prefixed sample";
+    // One walk checks the units and a second copies them: a list of a damaged sample's units can be
+    // many times its size.
+    let (mut units, mut payload, mut in_band) = (0usize, 0usize, false);
+    for n in info.nals(sample) {
+        let &header = n.first().ok_or(MALFORMED)?;
+        units += 1;
+        payload += n.len();
+        in_band |= info.is_parameter_set(info.nal_type(header));
     }
-    let in_band = nals.iter().any(|n| n.first().is_some_and(|&h| info.is_parameter_set(info.nal_type(h))));
+    let used = units.checked_mul(info.length_size).and_then(|prefixes| prefixes.checked_add(payload)).ok_or("sample size overflows")?;
+    if units == 0 || used != sample.len() {
+        return Err(MALFORMED.into());
+    }
     let add_headers = headers && !in_band;
     let prefix: usize = if add_headers { info.parameter_sets.iter().map(|p| p.len() + START_CODE.len()).sum() } else { 0 };
-    let mut out = Vec::with_capacity(prefix + sample.len() + nals.len() * START_CODE.len());
+    let mut out = Vec::with_capacity(prefix + payload + units * START_CODE.len());
     if add_headers {
         for p in &info.parameter_sets {
             out.extend_from_slice(&START_CODE);
             out.extend_from_slice(p);
         }
     }
-    for n in nals {
+    for n in info.nals(sample) {
         out.extend_from_slice(&START_CODE);
         out.extend_from_slice(n);
     }
@@ -72,6 +80,34 @@ mod tests {
         assert_eq!(to_annex_b(&i, &own, true).unwrap(), [0, 0, 0, 1, 0x67, 5, 0, 0, 0, 1, 0x65, 9]);
         // two-byte lengths
         assert_eq!(to_annex_b(&info(2, NalCodec::H264), &[0, 2, 0x65, 9], false).unwrap(), [0, 0, 0, 1, 0x65, 9]);
+    }
+
+    #[test]
+    fn spare_room_does_not_grow_with_the_units() {
+        let i = info(1, NalCodec::H264);
+        let spare = |s: &[u8]| {
+            let out = to_annex_b(&i, s, true).unwrap();
+            out.capacity() - out.len()
+        };
+        let many: Vec<u8> = std::iter::repeat_n([1, 0x41], 1 << 16).flatten().collect();
+        assert!(spare(&many) <= spare(&[1, 0x41]), "{} bytes spare after {} units", spare(&many), 1 << 16);
+    }
+
+    /// 32 MiB of zeros with 1-byte lengths: as many empty units as bytes.
+    const ZERO_SAMPLE: usize = 1 << 25;
+
+    /// Run alone by `a_zero_sample_is_refused_in_little_memory`, which measures its memory.
+    #[test]
+    #[ignore = "run alone by a_zero_sample_is_refused_in_little_memory, which measures its memory"]
+    fn refuse_a_zero_sample() {
+        assert!(to_annex_b(&info(1, NalCodec::Hevc), &vec![0u8; ZERO_SAMPLE], true).is_err());
+    }
+
+    /// A malformed sample is refused without listing its units: it costs little beyond holding it.
+    #[test]
+    fn a_zero_sample_is_refused_in_little_memory() {
+        let Some(peak) = filmcraft_testkit::memory::peak_of_test_alone("annexb::tests::refuse_a_zero_sample") else { return };
+        assert!(peak < 2 * ZERO_SAMPLE as u64, "refusing a {ZERO_SAMPLE} byte sample peaked at {peak} bytes");
     }
 
     #[test]
