@@ -120,8 +120,7 @@ pub fn linear_to_srgb(v: f32) -> f32 {
 pub fn to_linear(v: f32, t: Transfer) -> f32 {
     match t {
         Transfer::Srgb => srgb_to_linear(v),
-        // Premiere treats Rec.709 as display gamma 2.4 in its colour-managed pipeline; the
-        // sRGB curve is visually identical for UI previews and keeps round-trips exact.
+        // Match the SDR encode for round trips. InputTransform handles Rec. 709 in HDR.
         Transfer::Bt709 => srgb_to_linear(v),
         Transfer::Linear => v,
         Transfer::Pq => pq_eotf(v) * 100.0,

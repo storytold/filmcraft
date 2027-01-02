@@ -290,6 +290,7 @@ pub fn gamut_compress(c: [f32; 3]) -> [f32; 3] {
 pub struct InputTransform {
     pub source: ColorSpace,
     pub table: DecodeTable,
+    bt1886: bool,
     matrix: [[f32; 3]; 3],
     identity_matrix: bool,
     /// The HLG OOTF and the scale from its display's peak into the output's units.
@@ -330,7 +331,15 @@ impl InputTransform {
         let compress = wider && src.is_log();
         let l = wg.luma();
         let desaturate = (wider && !src.is_log()).then(|| [l[0] as f32, l[1] as f32, l[2] as f32]);
-        InputTransform { source: src, table: DecodeTable::for_curve(curve, range), matrix: to_f32(&m), identity_matrix, hlg, tone, compress, desaturate }
+        // BT.2408 SDR-in-HDR: decode the display signal relative to reference white.
+        // On an SDR sequence the matching sRGB encode still cancels the normal decode.
+        let bt1886 = src == ColorSpace::Rec709 && pipe.working.is_hdr();
+        let table = if bt1886 {
+            DecodeTable::new(0.0, 1.0, 4096, |v| f64::from(craft_color::bt1886_eotf(v as f32, 1.0, 0.0)))
+        } else {
+            DecodeTable::for_curve(curve, range)
+        };
+        InputTransform { source: src, table, bt1886, matrix: to_f32(&m), identity_matrix, hlg, tone, compress, desaturate }
     }
 
     /// Whether anything happens after the per-channel table.
@@ -370,7 +379,7 @@ impl InputTransform {
 
     /// The transform as plain numbers for a shader, which evaluates the curve and the tone
     /// mapping directly instead of sampling the tables. `None` for what a shader does not do: log
-    /// curves and the camera-gamut compression.
+    /// curves, BT.1886 and the camera-gamut compression.
     pub fn gpu_params(&self) -> Option<GpuInputParams> {
         let curve = match self.source.curve() {
             Curve::Sdr | Curve::Srgb => GpuCurve::Sdr,
@@ -379,7 +388,7 @@ impl InputTransform {
             Curve::Hlg => GpuCurve::Hlg,
             Curve::Log(_) => return None,
         };
-        if self.compress {
+        if self.compress || self.bt1886 {
             return None;
         }
         Some(GpuInputParams {
@@ -784,6 +793,26 @@ mod tests {
         // log curves and camera-gamut compression stay on the CPU
         for cs in ColorSpace::ALL.into_iter().filter(|c| c.is_log()) {
             assert_eq!(p(cs), None, "{cs:?}");
+        }
+    }
+
+    #[test]
+    fn rec709_shadows_in_hdr_use_display_gamma() {
+        // #4141: neutral 10-bit limited-range Y = 152, decoded from the legal range 64..940.
+        let signal = (152.0_f32 - 64.0) / 876.0;
+        let sdr = InputTransform::new(ColorSpace::Rec709, Range::Limited, &ColorPipeline::REC709, None);
+        let preview = sdr.convert([signal; 3]);
+        assert!((preview[0] - srgb_to_linear(signal)).abs() < 1e-6);
+        for (working, expected_y) in [(WorkingSpace::Rec2100Pq, 186.1), (WorkingSpace::Rec2100Hlg, 142.1)] {
+            let pipe = hdr(working);
+            let input = InputTransform::new(ColorSpace::Rec709, Range::Limited, &pipe, None);
+            let grey = input.convert([signal; 3]);
+            let output = OutputTransform::new(&pipe, working.output_space());
+            let y = 64.0 + 876.0 * output.encode(grey)[0];
+            assert!((y - expected_y).abs() < 1.0, "{working:?}: Y = {y}");
+            let srgb = InputTransform::new(ColorSpace::Srgb, Range::Full, &pipe, None);
+            let still = srgb.convert([signal; 3]);
+            assert!((still[0] - preview[0]).abs() < 1e-6 && still[0] > grey[0]);
         }
     }
 

@@ -133,8 +133,8 @@ pub fn apply3(m: &[[f32; 3]; 3], c: [f32; 3]) -> [f32; 3] {
 /// How a colour space's signal becomes light.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Curve {
-    /// Display-referred SDR (BT.709 / BT.1886 / sRGB) — decoded with the sRGB curve like the rest
-    /// of the pipeline; 1.0 = SDR white.
+    /// Display-referred SDR. Uses the sRGB curve by default. For Rec. 709 input in HDR,
+    /// the input transform uses BT.1886 instead. 1.0 = SDR white.
     Sdr,
     Srgb,
     Linear,
