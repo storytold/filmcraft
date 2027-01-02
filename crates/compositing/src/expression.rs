@@ -144,14 +144,20 @@ pub fn validate_expression(text: &str, time_seconds: f64, layer_time_seconds: f6
     evaluate_value_with(text, time_seconds, layer_time_seconds, None, base, None).map(|_| ())
 }
 
-/// Validate an expression in a project's composition context (so layer/exposed/comp references
-/// resolve) against the property's base value at `time`.
-pub fn validate_expression_for_property(project: &Project, comp_id: ItemId, layer: &Layer, prop: &Property, time: Tick, text: &str) -> Result<(), String> {
+/// Evaluate an expression in a project's composition context (so layer/exposed/comp references
+/// resolve) against the property's base value at `time`, returning the resulting property value.
+pub fn evaluate_expression_for_property(project: &Project, comp_id: ItemId, layer: &Layer, prop: &Property, time: Tick, text: &str) -> Result<Value, String> {
     let comp = project.comp(comp_id).ok_or_else(|| "compositing comp is missing".to_string())?;
     let ctx = EvalCtx::new(project, comp_id, comp, time);
     let base = prop.value_at(layer.layer_time(time));
     let resolver = HostResolver::new(&ctx, layer, prop.uid);
-    evaluate_value_with(text, time.seconds(), layer.layer_time(time).seconds(), Some(CompMetrics::of(comp)), &base, Some(&resolver)).map(|_| ())
+    evaluate_value_with(text, time.seconds(), layer.layer_time(time).seconds(), Some(CompMetrics::of(comp)), &base, Some(&resolver))
+}
+
+/// Validate an expression in a project's composition context (so layer/exposed/comp references
+/// resolve) against the property's base value at `time`.
+pub fn validate_expression_for_property(project: &Project, comp_id: ItemId, layer: &Layer, prop: &Property, time: Tick, text: &str) -> Result<(), String> {
+    evaluate_expression_for_property(project, comp_id, layer, prop, time, text).map(|_| ())
 }
 
 fn evaluate_value_with(

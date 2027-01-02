@@ -4134,3 +4134,25 @@
 	Oscillate	Oscilación
 	Time ramp	Rampa temporal
 	Hue cycle	Ciclo de tono
+	Track method	Método de seguimiento
+	Preview: {value}	Vista previa: {value}
+	Expression error: {error}	Error de expresión: {error}
+	Save preset	Guardar ajuste preestablecido
+	Remove preset	Eliminar ajuste preestablecido
+	Saved expression preset {name}	Ajuste preestablecido de expresión guardado: {name}
+	Updated expression preset {name}	Ajuste preestablecido de expresión actualizado: {name}
+	Removed expression preset {name}	Ajuste preestablecido de expresión eliminado: {name}
+	Time Remap	Remapeo temporal
+	Enable Time Remap	Activar remapeo temporal
+	Animate Time Remap	Animar remapeo temporal
+	Freeze Frame	Congelar fotograma
+	Disable Time Remap	Desactivar remapeo temporal
+	Work area	Área de trabajo
+	Work area start	Inicio del área de trabajo
+	Work area end	Fin del área de trabajo
+	Add marker	Añadir marcador
+	Remove marker	Eliminar marcador
+	Marker {n}	Marcador {n}
+	Motion path	Trayectoria de movimiento
+	In spatial handle	Tirador espacial entrante
+	Out spatial handle	Tirador espacial saliente

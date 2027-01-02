@@ -13,11 +13,13 @@
 //! `compositing.flatten.format|profile|width|height|alpha|start|duration|fps|audio`,
 //! `compositing.mask.tangent.<i>.in|out` and `compositing.mask.feather.<i>.point|handle`
 //! (Bézier and variable feather handles on the selected mask), `compositing.mask.track` controls,
-//! `compositing.expr.<uid>` expression fields (`compositing.expr.<uid>.preset` and its options),
+//! `compositing.expr.<uid>` expression fields (`compositing.expr.<uid>.preset` and its options,
+//! `compositing.expr.<uid>.preset.name|save|remove`, `compositing.expr.<uid>.status`),
 //! and the keyframe graph editor
 //! (`compositing.graph`, `compositing.graph.handle.in|out.<uid>.<time>`, `compositing.key.copy|paste`).
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use craft::behavior::{EditEvent, EditPolicy};
@@ -32,7 +34,9 @@ use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{FieldLook, NumberField, NumberFit, TextField};
 use egui::{Color32, ColorImage, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2};
-use filmcraft_engine::compositing::{EXPRESSION_PRESETS, ExpressionCompletion, ViewOverride, ViewPreset, complete_expression, preset_expression};
+use filmcraft_engine::compositing::{
+    EXPRESSION_PRESETS, ExpressionCompletion, MaskTrackTarget, ViewOverride, ViewPreset, complete_expression, preset_expression,
+};
 use filmcraft_engine::time::TICKS_PER_SECOND;
 use serde_json::{Value, json};
 
@@ -271,6 +275,42 @@ struct GraphMarquee {
 }
 
 #[derive(Clone)]
+struct GraphSpatialDrag {
+    target_id: u64,
+    uid: u64,
+    time: i64,
+    side: TangentSide,
+    key: [f64; 3],
+    inner: [f32; 4],
+    bounds: [f64; 4],
+    current: [f64; 3],
+    continuous: bool,
+}
+
+#[derive(Clone)]
+struct GraphMarkerDrag {
+    target_id: u64,
+    layer: u64,
+    index: usize,
+    start_ticks: i64,
+    current_ticks: i64,
+    duration: i64,
+    inner: [f32; 4],
+}
+
+#[derive(Clone)]
+struct GraphWorkAreaDrag {
+    target_id: u64,
+    edge: u8,
+    start_ticks: i64,
+    end_ticks: i64,
+    current_start: i64,
+    current_end: i64,
+    duration: i64,
+    inner: [f32; 4],
+}
+
+#[derive(Clone)]
 struct MaskFeatherDrag {
     target_id: u64,
     layer: u64,
@@ -345,6 +385,13 @@ impl Default for ViewState {
     }
 }
 
+#[derive(Clone, Default)]
+struct ExpressionDraft {
+    text: String,
+    valid: bool,
+    message: String,
+}
+
 struct PanelState {
     selected: Option<u64>,
     selected_mask: Option<u64>,
@@ -355,6 +402,10 @@ struct PanelState {
     graph_drag: Option<GraphHandleDrag>,
     graph_key_drag: Option<GraphKeyDrag>,
     graph_marquee: Option<GraphMarquee>,
+    graph_spatial_drag: Option<GraphSpatialDrag>,
+    graph_marker_drag: Option<GraphMarkerDrag>,
+    graph_work_area_drag: Option<GraphWorkAreaDrag>,
+    selected_marker: Option<usize>,
     key_dimension: usize,
     view_preset: ViewPreset,
     view_camera: Option<u64>,
@@ -397,6 +448,9 @@ struct PanelState {
     flatten_audio: String,
     mask_track_start: String,
     mask_track_end: String,
+    mask_track_method: String,
+    expression_preset_names: BTreeMap<u64, String>,
+    expression_drafts: BTreeMap<u64, ExpressionDraft>,
 }
 
 impl Default for PanelState {
@@ -411,6 +465,10 @@ impl Default for PanelState {
             graph_drag: None,
             graph_key_drag: None,
             graph_marquee: None,
+            graph_spatial_drag: None,
+            graph_marker_drag: None,
+            graph_work_area_drag: None,
+            selected_marker: None,
             key_dimension: 0,
             view_preset: ViewPreset::ActiveCamera,
             view_camera: None,
@@ -453,6 +511,9 @@ impl Default for PanelState {
             flatten_audio: "all".into(),
             mask_track_start: String::new(),
             mask_track_end: String::new(),
+            mask_track_method: "positionScaleRotation".to_string(),
+            expression_preset_names: BTreeMap::new(),
+            expression_drafts: BTreeMap::new(),
         }
     }
 }
@@ -796,6 +857,20 @@ impl Completer for ExpressionCompleter {
     }
 }
 
+fn validate_expression_draft(app: &mut FilmcraftApp, target: &Value, layer: u64, uid: u64, text: &str, time_seconds: f64) -> ExpressionDraft {
+    if text.trim().is_empty() {
+        return ExpressionDraft { text: text.to_string(), valid: true, message: String::new() };
+    }
+    let params = target_with(target, json!({"layer": layer, "uid": uid, "expression": text, "time": time_seconds}));
+    match app.session.execute("compositing.expression.validate", params) {
+        Ok(value) if value["valid"].as_bool().unwrap_or(false) => {
+            ExpressionDraft { text: text.to_string(), valid: true, message: format_value(&value["value"]) }
+        }
+        Ok(value) => ExpressionDraft { text: text.to_string(), valid: false, message: value["error"].as_str().unwrap_or("invalid expression").to_string() },
+        Err(error) => ExpressionDraft { text: text.to_string(), valid: false, message: error.to_string() },
+    }
+}
+
 fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, ctx: &TargetCtx, layer: u64, prop: &Value) {
     let target = &ctx.target;
     let time_seconds = ctx.time_seconds;
@@ -865,12 +940,20 @@ fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, ctx: &TargetCtx, layer: u64,
     if prop["animatable"].as_bool().unwrap_or(false) {
         let expression = prop["expression"].as_str().unwrap_or("").to_string();
         let is_color = prop["kind"] == json!("color");
+        let project_presets = app.session.project.expression_presets.clone();
         Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+            let stored_draft = STATE.with(|s| s.borrow().expression_drafts.get(&uid).cloned());
+            let mut draft_text = stored_draft.as_ref().map(|draft| draft.text.clone()).unwrap_or_else(|| expression.clone());
             let out = TextField::new(tl!("Expression"), Bind::given(expression.clone()).policy(EditPolicy::OnCommit))
                 .complete(ExpressionCompleter::from_context(ctx))
                 .complete_on_enter()
                 .automation_key(format!("compositing.expr.{uid}"))
                 .show(ui);
+            for event in &out.events {
+                if let EditEvent::Update { value, .. } | EditEvent::Set { after: value, .. } | EditEvent::Commit { after: value, .. } = event {
+                    draft_text = value.clone();
+                }
+            }
             if let Some(text) = out.events.committed() {
                 let next = text.trim();
                 if next != expression {
@@ -878,20 +961,44 @@ fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, ctx: &TargetCtx, layer: u64,
                     run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": value})));
                 }
             }
+            let current_draft = draft_text.trim().to_string();
+            if !current_draft.is_empty() && current_draft != expression.trim() {
+                let draft = match stored_draft {
+                    Some(draft) if draft.text == draft_text => draft,
+                    _ => validate_expression_draft(app, target, layer, uid, &draft_text, time_seconds),
+                };
+                STATE.with(|s| s.borrow_mut().expression_drafts.insert(uid, draft.clone()));
+                let message =
+                    if draft.valid { tlf!("Preview: {value}", value = draft.message) } else { tlf!("Expression error: {error}", error = draft.message) };
+                Text::new(message).shade(Shade::Muted).automation_key(format!("compositing.expr.{uid}.status")).show(ui);
+            } else if current_draft == expression.trim() || out.escaped {
+                STATE.with(|s| s.borrow_mut().expression_drafts.remove(&uid));
+            }
             let mut preset_entries = vec![Entry::new(String::new(), tl!("Presets").to_string())];
             let preset_entry =
                 |id: &str, label: String| Entry::new(id.to_string(), label).key(id).full_key(format!("compositing.expr.{uid}.preset.option.{id}"));
             for preset in EXPRESSION_PRESETS.iter().filter(|preset| !preset.color_only || is_color) {
                 preset_entries.push(preset_entry(preset.id, crate::i18n::t(preset.label).to_string()));
             }
+            for (index, preset) in project_presets.iter().enumerate().filter(|(_, preset)| !preset.color_only || is_color) {
+                let value = format!("custom:{index}");
+                preset_entries
+                    .push(Entry::new(value.clone(), preset.name.clone()).key(value).full_key(format!("compositing.expr.{uid}.preset.option.custom.{index}")));
+            }
             if let Some(pick) = Select::new(tl!("Preset"), Bind::given(String::new()), &preset_entries)
                 .automation_key(format!("compositing.expr.{uid}.preset"))
                 .show(ui)
                 .value()
                 .cloned()
-                && let Some(preset) = preset_expression(&pick, is_color)
             {
-                run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": preset})));
+                let preset = if let Some(index) = pick.strip_prefix("custom:").and_then(|value| value.parse::<usize>().ok()) {
+                    project_presets.get(index).filter(|preset| !preset.color_only || is_color).map(|preset| preset.expression.clone())
+                } else {
+                    preset_expression(&pick, is_color).map(str::to_owned)
+                };
+                if let Some(preset) = preset {
+                    run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": preset})));
+                }
             }
             if Button::new(tl!("Example")).variant(craft::theme::Variant::GHOST).automation_key(format!("compositing.expr.{uid}.example")).show(ui).clicked() {
                 run(app, "compositing.prop.set", target_with(target, json!({"layer": layer, "uid": uid, "expression": "value + sin(time * 2) * 10"})));
@@ -906,6 +1013,47 @@ fn property_ui(ui: &mut Ui, app: &mut FilmcraftApp, ctx: &TargetCtx, layer: u64,
                 app.ui.status = tl!("Expression help").to_string();
             }
         });
+        if !expression.trim().is_empty() {
+            Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+                let mut preset_name = STATE.with(|s| s.borrow().expression_preset_names.get(&uid).cloned().unwrap_or_default());
+                let out =
+                    TextField::new(tl!("Preset name"), Bind::bound(&mut preset_name)).automation_key(format!("compositing.expr.{uid}.preset.name")).show(ui);
+                let _ = out;
+                let trimmed = preset_name.trim().to_string();
+                STATE.with(|s| s.borrow_mut().expression_preset_names.insert(uid, preset_name.clone()));
+                let saved = project_presets.iter().any(|preset| preset.name == trimmed);
+                let can_save = !trimmed.is_empty() && !expression.trim().is_empty();
+                if Button::new(tl!("Save preset"))
+                    .variant(craft::theme::Variant::GHOST)
+                    .enabled(can_save)
+                    .automation_key(format!("compositing.expr.{uid}.preset.save"))
+                    .show(ui)
+                    .clicked()
+                {
+                    let params = target_with(
+                        target,
+                        json!({"layer": layer, "uid": uid, "name": trimmed, "expression": expression, "colorOnly": is_color, "time": time_seconds}),
+                    );
+                    if let Some(value) = run(app, "compositing.expressionPreset.add", params) {
+                        app.ui.status = if value["updated"].as_bool().unwrap_or(false) {
+                            tlf!("Updated expression preset {name}", name = trimmed)
+                        } else {
+                            tlf!("Saved expression preset {name}", name = trimmed)
+                        };
+                    }
+                }
+                if Button::new(tl!("Remove preset"))
+                    .variant(craft::theme::Variant::GHOST)
+                    .enabled(saved)
+                    .automation_key(format!("compositing.expr.{uid}.preset.remove"))
+                    .show(ui)
+                    .clicked()
+                    && run(app, "compositing.expressionPreset.remove", json!({"name": trimmed})).is_some()
+                {
+                    app.ui.status = tlf!("Removed expression preset {name}", name = trimmed);
+                }
+            });
+        }
     }
 }
 
@@ -2217,11 +2365,47 @@ struct KeyStrip {
     local_ticks: i64,
     duration: i64,
     layer: u64,
+    work_area: Option<(f64, f64)>,
+    markers: Vec<Value>,
 }
 
 fn keyframe_strip(app: &mut FilmcraftApp, ui: &mut Ui, strip: KeyStrip, props: &[Value]) {
-    let KeyStrip { target, target_id: clip, clip_start, local_ticks, duration, layer } = strip;
+    let KeyStrip { target, target_id: clip, clip_start, local_ticks, duration, layer, work_area, markers } = strip;
     Text::new(tl!("Keyframes")).role(TypeRole::Heading).show(ui);
+    let time_remap = props.iter().find(|p| p["path"].as_str() == Some("timeRemap"));
+    let local_seconds = local_ticks as f64 / TICKS_PER_SECOND as f64;
+    Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+        Text::new(tl!("Time Remap")).shade(Shade::Muted).show(ui);
+        if time_remap.is_none() {
+            if Button::new(tl!("Enable Time Remap")).variant(craft::theme::Variant::GHOST).automation_key("compositing.timeRemap.enable").show(ui).clicked() {
+                run(app, "compositing.timeRemap", target_with(&target, json!({"layer": layer, "enabled": true, "time": local_seconds})));
+            }
+        } else {
+            if Button::new(tl!("Animate Time Remap")).variant(craft::theme::Variant::GHOST).automation_key("compositing.timeRemap.animate").show(ui).clicked()
+                && let Some(value) = run(app, "compositing.timeRemap", target_with(&target, json!({"layer": layer, "enabled": true, "animate": true})))
+                && let Some(uid) = value["property"]["uid"].as_u64()
+            {
+                select_key_state(uid, 0, false);
+            }
+            if Button::new(tl!("Freeze Frame")).variant(craft::theme::Variant::GHOST).automation_key("compositing.timeRemap.freeze").show(ui).clicked() {
+                run(app, "compositing.timeRemap", target_with(&target, json!({"layer": layer, "enabled": true, "freeze": true, "time": local_seconds})));
+            }
+            if Button::new(tl!("Disable Time Remap")).variant(craft::theme::Variant::GHOST).automation_key("compositing.timeRemap.disable").show(ui).clicked() {
+                run(app, "compositing.timeRemap", target_with(&target, json!({"layer": layer, "enabled": false})));
+            }
+        }
+    });
+    if work_area.is_some() {
+        Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+            Text::new(tl!("Work area")).shade(Shade::Muted).show(ui);
+            if Button::new(tl!("Work area start")).variant(craft::theme::Variant::GHOST).automation_key("compositing.workArea.start").show(ui).clicked() {
+                run(app, "compositing.workArea", target_with(&target, json!({"startSeconds": local_seconds})));
+            }
+            if Button::new(tl!("Work area end")).variant(craft::theme::Variant::GHOST).automation_key("compositing.workArea.end").show(ui).clicked() {
+                run(app, "compositing.workArea", target_with(&target, json!({"endSeconds": local_seconds})));
+            }
+        });
+    }
     let animated: Vec<&Value> = props.iter().filter(|p| p["animated"].as_bool().unwrap_or(false)).collect();
     if animated.is_empty() {
         Text::new(tl!("Key an animatable property at the playhead to see its keys here.")).shade(Shade::Muted).show(ui);
@@ -2324,7 +2508,7 @@ fn keyframe_strip(app: &mut FilmcraftApp, ui: &mut Ui, strip: KeyStrip, props: &
             }
         });
     }
-    graph_editor(app, ui, GraphCtx { target: &target, clip_id: clip, local_ticks, duration, layer, props });
+    graph_editor(app, ui, GraphCtx { target: &target, clip_id: clip, local_ticks, duration, layer, props, work_area, markers: &markers });
 }
 
 struct TargetCtx {
@@ -2388,6 +2572,8 @@ fn context(app: &FilmcraftApp) -> Option<TargetCtx> {
             st.selected = None;
             st.drag = None;
             st.pan_drag = None;
+            st.expression_preset_names.clear();
+            st.expression_drafts.clear();
         }
         if st.drag.as_ref().is_some_and(|d| d.clip != target_id || !layers.iter().any(|l| l["id"].as_u64() == Some(d.layer))) {
             st.drag = None;
@@ -3315,20 +3501,44 @@ fn masks_controls(app: &mut FilmcraftApp, ui: &mut Ui, ctx: &TargetCtx) {
                     run(app, "compositing.mask.set", target_with(&ctx.target, json!({"layer": layer_id, "uid": uid, "opacity": next})));
                 }
             });
-            if ctx.clip_opt.is_some() {
-                let (mut track_start, mut track_end) = STATE.with(|s| {
+            let track_target = ctx
+                .clip_opt
+                .map(|clip| MaskTrackTarget::Clip(filmcraft_project::ClipId(clip)))
+                .or_else(|| ctx.composition_item.map(|item| MaskTrackTarget::Composition(filmcraft_project::ItemId(item))));
+            if track_target.is_some() {
+                let (mut track_start, mut track_end, mut method) = STATE.with(|s| {
                     let st = s.borrow();
-                    (st.mask_track_start.clone(), st.mask_track_end.clone())
+                    (st.mask_track_start.clone(), st.mask_track_end.clone(), st.mask_track_method.clone())
                 });
-                let running = ctx.clip_opt.and_then(|clip| {
+                let running = track_target.and_then(|target| {
                     app.session
                         .compositing_mask_jobs
                         .iter()
-                        .find(|pending| pending.clip.0 == clip && pending.layer == layer_id && pending.mask_uid == uid)
+                        .find(|pending| pending.target == target && pending.layer == layer_id && pending.mask_uid == uid)
                         .map(|pending| pending.job)
                 });
+                let method_entries: Vec<Entry<String>> = [
+                    ("position", tl!("Position")),
+                    ("positionRotation", tl!("Position & Rotation")),
+                    ("positionScaleRotation", tl!("Position, Scale & Rotation")),
+                ]
+                .into_iter()
+                .map(|(value, label)| {
+                    Entry::new(value.to_string(), label.to_string()).key(value).full_key(format!("compositing.mask.track.method.option.{value}"))
+                })
+                .collect();
                 Row::new().fill_width().wrap(true).show(ui, |ui, _| {
                     Text::new(tl!("Track mask")).shade(Shade::Muted).show(ui);
+                    if running.is_none()
+                        && let Some(pick) = Select::new(tl!("Track method"), Bind::given(method.clone()), &method_entries)
+                            .automation_key("compositing.mask.track.method")
+                            .show(ui)
+                            .value()
+                            .cloned()
+                        && pick != method
+                    {
+                        method = pick;
+                    }
                     if let Some(job) = running {
                         if Button::new(tl!("Stop tracking"))
                             .variant(craft::theme::Variant::GHOST)
@@ -3352,7 +3562,7 @@ fn masks_controls(app: &mut FilmcraftApp, ui: &mut Ui, ctx: &TargetCtx) {
                             track_end = text.trim().to_string();
                         }
                         let track_params = |direction: &str| -> Value {
-                            let mut params = json!({"layer": layer_id, "uid": uid, "direction": direction});
+                            let mut params = json!({"layer": layer_id, "uid": uid, "direction": direction, "method": method});
                             if !track_start.is_empty() {
                                 params["startSeconds"] = flatten_number_or_text(&track_start);
                             }
@@ -3381,6 +3591,7 @@ fn masks_controls(app: &mut FilmcraftApp, ui: &mut Ui, ctx: &TargetCtx) {
                     let mut st = s.borrow_mut();
                     st.mask_track_start = track_start;
                     st.mask_track_end = track_end;
+                    st.mask_track_method = method;
                 });
             }
             let vertices = mask_vertices(mask);
@@ -3539,6 +3750,16 @@ pub fn controls(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
             Text::new(tl!("Enable layer compositing in the Compositing panel to edit effects.")).shade(Shade::Muted).show(ui);
             return;
         }
+        let work_area = ctx
+            .doc
+            .as_ref()
+            .and_then(|doc| filmcraft_engine::compositing::document_settings(doc).ok())
+            .and_then(|settings| Some((settings["workAreaStartSeconds"].as_f64()?, settings["workAreaEndSeconds"].as_f64()?)));
+        let markers = ctx
+            .selected
+            .and_then(|id| ctx.layers.iter().find(|layer| layer["id"].as_u64() == Some(id)))
+            .and_then(|layer| layer["markers"].as_array().cloned())
+            .unwrap_or_default();
         keyframe_strip(
             app,
             ui,
@@ -3549,6 +3770,8 @@ pub fn controls(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
                 local_ticks: ctx.local_ticks,
                 duration: ctx.duration,
                 layer: layer_id,
+                work_area,
+                markers,
             },
             &ctx.props,
         );
@@ -3799,6 +4022,8 @@ struct GraphCtx<'a> {
     duration: i64,
     layer: u64,
     props: &'a [Value],
+    work_area: Option<(f64, f64)>,
+    markers: &'a [Value],
 }
 
 fn delete_keys_action(app: &mut FilmcraftApp, target: &Value, layer: u64, props: &[Value]) -> bool {
@@ -3844,8 +4069,98 @@ fn move_selected_keys_action(app: &mut FilmcraftApp, target: &Value, layer: u64,
     run(app, "compositing.key.moveMany", target_with(target, json!({"layer": layer, "moves": entries}))).is_some()
 }
 
+#[derive(Clone, Copy)]
+struct GraphWidgetsCtx {
+    clip_id: u64,
+    layer: u64,
+    inner: Rect,
+    duration: i64,
+    accent: Color32,
+    muted: Color32,
+}
+
+fn graph_work_area_ui(ui: &mut Ui, painter: &egui::Painter, ctx: GraphWidgetsCtx, work_area: Option<(f64, f64)>) {
+    let GraphWidgetsCtx { clip_id, inner, duration, accent, muted, .. } = ctx;
+    let x_of = |ticks: i64| inner.min.x + ticks.clamp(0, duration.max(1)) as f32 / duration.max(1) as f32 * inner.width();
+    let work_area_base = work_area.map(|(start, end)| {
+        let start = (start * TICKS_PER_SECOND as f64).round() as i64;
+        let end = (end * TICKS_PER_SECOND as f64).round() as i64;
+        (start.clamp(0, duration.max(1)), end.clamp(0, duration.max(1)))
+    });
+    let work_area_drag = STATE.with(|s| s.borrow().graph_work_area_drag.clone()).filter(|drag| drag.target_id == clip_id);
+    let work_area_shown = work_area_drag.as_ref().map(|drag| (drag.current_start, drag.current_end)).or(work_area_base);
+    if let Some((start, end)) = work_area_base {
+        let (shown_start, shown_end) = work_area_shown.unwrap_or((start, end));
+        let x0 = x_of(shown_start);
+        let x1 = x_of(shown_end);
+        painter.rect_filled(Rect::from_min_max(pos2(x0, inner.min.y), pos2(x1.max(x0 + 1.0), inner.min.y + 4.0)), 0.0, accent);
+        for (edge, x, key, label) in
+            [(0u8, x0, "compositing.graph.workArea.start", tl!("Work area start")), (1u8, x1, "compositing.graph.workArea.end", tl!("Work area end"))]
+        {
+            painter.line_segment([pos2(x, inner.min.y), pos2(x, inner.max.y)], egui::Stroke::new(1.0, muted));
+            let grip = Rect::from_center_size(pos2(x, inner.min.y + 2.0), vec2(12.0, 16.0));
+            let handle_response = ui.interact(grip, ui.make_persistent_id(("compositing.graph.workArea", clip_id, edge)), Sense::click_and_drag());
+            crate::automation::access_widget(&handle_response, key, label);
+            if handle_response.drag_started() {
+                STATE.with(|s| {
+                    s.borrow_mut().graph_work_area_drag = Some(GraphWorkAreaDrag {
+                        target_id: clip_id,
+                        edge,
+                        start_ticks: start,
+                        end_ticks: end,
+                        current_start: start,
+                        current_end: end,
+                        duration,
+                        inner: [inner.min.x, inner.min.y, inner.width(), inner.height()],
+                    });
+                });
+            }
+        }
+    }
+}
+
+fn graph_markers_ui(ui: &mut Ui, painter: &egui::Painter, ctx: GraphWidgetsCtx, markers: &[Value]) {
+    let GraphWidgetsCtx { clip_id, layer, inner, duration, accent, .. } = ctx;
+    let x_of = |ticks: i64| inner.min.x + ticks.clamp(0, duration.max(1)) as f32 / duration.max(1) as f32 * inner.width();
+    let marker_drag = STATE.with(|s| s.borrow().graph_marker_drag.clone()).filter(|drag| drag.target_id == clip_id);
+    for (index, marker) in markers.iter().enumerate() {
+        let time = marker["time"].as_i64().unwrap_or(0);
+        let shown_time = marker_drag.as_ref().filter(|drag| drag.layer == layer && drag.index == index).map_or(time, |drag| drag.current_ticks);
+        let x = x_of(shown_time);
+        let selected = STATE.with(|s| s.borrow().selected_marker == Some(index));
+        let color = if selected { Color32::WHITE } else { accent };
+        painter.line_segment([pos2(x, inner.min.y), pos2(x, inner.max.y)], egui::Stroke::new(1.0, color));
+        let tip = pos2(x, inner.max.y - 2.0);
+        let triangle = vec![tip, pos2(x - 5.0, tip.y - 9.0), pos2(x + 5.0, tip.y - 9.0)];
+        painter.add(egui::Shape::convex_polygon(triangle, color, egui::Stroke::new(1.0, Color32::BLACK)));
+        let marker_response = ui.interact(
+            Rect::from_center_size(pos2(x, inner.max.y - 7.0), vec2(14.0, 16.0)),
+            ui.make_persistent_id(("compositing.graph.marker", clip_id, layer, index)),
+            Sense::click_and_drag(),
+        );
+        crate::automation::access_widget(&marker_response, &format!("compositing.graph.marker.{index}"), &tlf!("Marker {n}", n = index + 1));
+        let marker_dragging = STATE.with(|s| s.borrow().graph_marker_drag.is_some());
+        if marker_response.clicked() && !marker_dragging {
+            STATE.with(|s| s.borrow_mut().selected_marker = Some(index));
+        }
+        if marker_response.drag_started() {
+            STATE.with(|s| {
+                s.borrow_mut().graph_marker_drag = Some(GraphMarkerDrag {
+                    target_id: clip_id,
+                    layer,
+                    index,
+                    start_ticks: time,
+                    current_ticks: time,
+                    duration,
+                    inner: [inner.min.x, inner.min.y, inner.width(), inner.height()],
+                });
+            });
+        }
+    }
+}
+
 fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
-    let GraphCtx { target, clip_id, local_ticks, duration, layer, props } = ctx;
+    let GraphCtx { target, clip_id, local_ticks, duration, layer, props, work_area, markers } = ctx;
     let active_uid = STATE.with(|s| {
         let st = s.borrow();
         st.selected_key.map(|(uid, _)| uid).or_else(|| st.selected_keys.last().map(|(uid, _)| *uid))
@@ -3859,6 +4174,7 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
     };
     let uid = prop["uid"].as_u64().unwrap_or(0);
     let name = prop["name"].as_str().unwrap_or("");
+    let local_seconds = local_ticks as f64 / TICKS_PER_SECOND as f64;
     if !STATE.with(|s| {
         let st = s.borrow();
         st.selected_key.is_some() || !st.selected_keys.is_empty()
@@ -3876,6 +4192,24 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
         }
         if Button::new(tl!("Delete keys")).variant(craft::theme::Variant::GHOST).automation_key("compositing.key.delete").show(ui).clicked() {
             delete_keys_action(app, target, layer, props);
+        }
+        if Button::new(tl!("Add marker")).variant(craft::theme::Variant::GHOST).automation_key("compositing.marker.add").show(ui).clicked()
+            && let Some(value) = run(app, "compositing.marker.add", target_with(target, json!({"layer": layer, "time": local_seconds})))
+            && let Some(index) = value["index"].as_u64()
+        {
+            STATE.with(|s| s.borrow_mut().selected_marker = Some(index as usize));
+        }
+        let selected_marker = STATE.with(|s| s.borrow().selected_marker);
+        if Button::new(tl!("Remove marker"))
+            .variant(craft::theme::Variant::GHOST)
+            .enabled(selected_marker.is_some())
+            .automation_key("compositing.marker.remove")
+            .show(ui)
+            .clicked()
+            && let Some(index) = selected_marker
+            && run(app, "compositing.marker.remove", target_with(target, json!({"layer": layer, "index": index}))).is_some()
+        {
+            STATE.with(|s| s.borrow_mut().selected_marker = None);
         }
     });
     let keys = prop["keyframes"].as_array().cloned().unwrap_or_default();
@@ -3931,6 +4265,12 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
     let x_of = |ticks: i64| inner.min.x + ticks.clamp(0, duration.max(1)) as f32 / duration.max(1) as f32 * inner.width();
     let y_of = |value: f64| inner.max.y - ((value.clamp(value_min, value_max) - value_min) / (value_max - value_min)) as f32 * inner.height();
     let point_of = |time: i64, value: f64| pos2(x_of(time), y_of(value));
+    let graph_ctx = GraphWidgetsCtx { clip_id, layer, inner, duration, accent, muted };
+    graph_work_area_ui(ui, &painter, graph_ctx, work_area);
+    let selected_marker_count = markers.len();
+    if STATE.with(|s| s.borrow().selected_marker.is_some_and(|index| index >= selected_marker_count)) {
+        STATE.with(|s| s.borrow_mut().selected_marker = None);
+    }
     painter.line_segment([pos2(x_of(local_ticks), inner.min.y), pos2(x_of(local_ticks), inner.max.y)], egui::Stroke::new(1.0, muted));
     for pair in keys.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
@@ -4012,6 +4352,7 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
             });
         }
     }
+    graph_markers_ui(ui, &painter, graph_ctx, markers);
     let selected_keys: Vec<(u64, i64)> = STATE.with(|s| {
         let st = s.borrow();
         if st.selected_keys.is_empty() { st.selected_key.into_iter().collect() } else { st.selected_keys.clone() }
@@ -4085,6 +4426,9 @@ fn graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: GraphCtx<'_>) {
             handles: &handles,
         },
     );
+    if prop["spatial"].as_bool().unwrap_or(false) && dims >= 2 {
+        spatial_graph_editor(app, ui, SpatialCtx { target, clip_id, layer, uid, keys: &keys, selected_keys: &selected_keys });
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -4185,8 +4529,66 @@ fn active_graph_marquee(response: &egui::Response, input: GraphInput<'_>) -> boo
     true
 }
 
+fn active_graph_aux_drags(app: &mut FilmcraftApp, ui: &Ui, input: GraphInput<'_>) -> bool {
+    let GraphInput { target, clip_id, layer, .. } = input;
+    let (pointer, down) = ui.input(|i| (i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()), i.pointer.primary_down()));
+    if let Some(mut drag) = STATE.with(|s| s.borrow().graph_marker_drag.clone()).filter(|drag| drag.target_id == clip_id) {
+        if down && let Some(pointer) = pointer {
+            let ticks = (((pointer.x - drag.inner[0]) / drag.inner[2].max(1.0)) * drag.duration.max(1) as f32).round() as i64;
+            drag.current_ticks = ticks.clamp(0, drag.duration.max(1));
+            STATE.with(|s| s.borrow_mut().graph_marker_drag = Some(drag.clone()));
+        }
+        if !down {
+            let done = STATE.with(|s| s.borrow_mut().graph_marker_drag.take());
+            if let Some(done) = done
+                && done.current_ticks != done.start_ticks
+            {
+                run(
+                    app,
+                    "compositing.marker.set",
+                    target_with(target, json!({"layer": done.layer, "index": done.index, "time": done.current_ticks as f64 / TICKS_PER_SECOND as f64})),
+                );
+            }
+        }
+        return true;
+    }
+    if let Some(mut drag) = STATE.with(|s| s.borrow().graph_work_area_drag.clone()).filter(|drag| drag.target_id == clip_id) {
+        if down && let Some(pointer) = pointer {
+            let ticks = (((pointer.x - drag.inner[0]) / drag.inner[2].max(1.0)) * drag.duration.max(1) as f32).round() as i64;
+            let ticks = ticks.clamp(0, drag.duration.max(1));
+            if drag.edge == 0 {
+                drag.current_start = ticks.min(drag.current_end - 1);
+            } else {
+                drag.current_end = ticks.max(drag.current_start + 1);
+            }
+            STATE.with(|s| s.borrow_mut().graph_work_area_drag = Some(drag.clone()));
+        }
+        if !down {
+            let done = STATE.with(|s| s.borrow_mut().graph_work_area_drag.take());
+            if let Some(done) = done
+                && (done.current_start != done.start_ticks || done.current_end != done.end_ticks)
+            {
+                run(
+                    app,
+                    "compositing.workArea",
+                    target_with(
+                        target,
+                        json!({
+                            "startSeconds": done.current_start as f64 / TICKS_PER_SECOND as f64,
+                            "endSeconds": done.current_end as f64 / TICKS_PER_SECOND as f64,
+                        }),
+                    ),
+                );
+            }
+        }
+        return true;
+    }
+    let _ = layer;
+    false
+}
+
 fn handle_graph_input(app: &mut FilmcraftApp, ui: &Ui, response: &egui::Response, input: GraphInput<'_>) {
-    if active_graph_key_drag(app, ui, input) || active_graph_marquee(response, input) {
+    if active_graph_aux_drags(app, ui, input) || active_graph_key_drag(app, ui, input) || active_graph_marquee(response, input) {
         return;
     }
     let GraphInput { target, clip_id, layer, uid, dim, local_ticks, duration, props, keys, value_min, value_max, graph, inner, handles } = input;
@@ -4344,6 +4746,215 @@ fn handle_graph_input(app: &mut FilmcraftApp, ui: &Ui, response: &egui::Response
         }
         if delete {
             delete_keys_action(app, target, layer, props);
+        }
+    }
+}
+
+fn spatial_handle_vector(key: &Value, field: &str) -> [f64; 3] {
+    let component = |index: usize| key.get(field).and_then(Value::as_array).and_then(|values| values.get(index)).and_then(Value::as_f64).unwrap_or(0.0);
+    [component(0), component(1), component(2)]
+}
+
+fn spatial_key_point(key: &Value) -> [f64; 2] {
+    let values = key.get("value").and_then(Value::as_array);
+    let x = values.and_then(|values| values.first()).and_then(Value::as_f64).unwrap_or(0.0);
+    let y = values.and_then(|values| values.get(1)).and_then(Value::as_f64).unwrap_or(0.0);
+    [x, y]
+}
+
+struct SpatialCtx<'a> {
+    target: &'a Value,
+    clip_id: u64,
+    layer: u64,
+    uid: u64,
+    keys: &'a [Value],
+    selected_keys: &'a [(u64, i64)],
+}
+
+fn spatial_graph_editor(app: &mut FilmcraftApp, ui: &mut Ui, ctx: SpatialCtx<'_>) {
+    let SpatialCtx { target, clip_id, layer, uid, keys, selected_keys } = ctx;
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut include = |x: f64, y: f64| {
+        if x.is_finite() && y.is_finite() {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+    };
+    for key in keys {
+        let [x, y] = spatial_key_point(key);
+        include(x, y);
+        for field in ["spatialHandleIn", "spatialHandleOut"] {
+            let handle = spatial_handle_vector(key, field);
+            include(x + handle[0], y + handle[1]);
+        }
+    }
+    if !min_x.is_finite() || !max_x.is_finite() || !min_y.is_finite() || !max_y.is_finite() {
+        return;
+    }
+    if (max_x - min_x).abs() < 1e-9 {
+        min_x -= 1.0;
+        max_x += 1.0;
+    }
+    if (max_y - min_y).abs() < 1e-9 {
+        min_y -= 1.0;
+        max_y += 1.0;
+    }
+    let pad_x = (max_x - min_x) * 0.15;
+    let pad_y = (max_y - min_y) * 0.15;
+    let (min_x, max_x, min_y, max_y) = (min_x - pad_x, max_x + pad_x, min_y - pad_y, max_y + pad_y);
+    let width = ui.available_width().max(140.0);
+    let (canvas, response) = ui.allocate_exact_size(vec2(width, 112.0), Sense::click_and_drag());
+    crate::automation::access_region(ui, "compositing.graph.path", canvas, tl!("Motion path"));
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let tokens = env.tokens.tokens();
+    let accent = Color32::from_rgba_unmultiplied(
+        tokens.color.accent.solid.0[0],
+        tokens.color.accent.solid.0[1],
+        tokens.color.accent.solid.0[2],
+        tokens.color.accent.solid.0[3],
+    );
+    let inner = canvas.shrink(8.0);
+    let painter = ui.painter_at(canvas);
+    painter.rect_filled(canvas, 3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 80));
+    let to_screen = |point: [f64; 2]| -> Pos2 {
+        pos2(
+            inner.min.x + ((point[0] - min_x) / (max_x - min_x)) as f32 * inner.width(),
+            inner.min.y + ((point[1] - min_y) / (max_y - min_y)) as f32 * inner.height(),
+        )
+    };
+    for pair in keys.windows(2) {
+        let a = spatial_key_point(&pair[0]);
+        let b = spatial_key_point(&pair[1]);
+        let out_a = spatial_handle_vector(&pair[0], "spatialHandleOut");
+        let in_b = spatial_handle_vector(&pair[1], "spatialHandleIn");
+        let p0 = to_screen(a);
+        let p1 = to_screen([a[0] + out_a[0], a[1] + out_a[1]]);
+        let p2 = to_screen([b[0] + in_b[0], b[1] + in_b[1]]);
+        let p3 = to_screen(b);
+        let mut points = Vec::new();
+        for step in 0..=24 {
+            let t = step as f32 / 24.0;
+            let u = 1.0 - t;
+            let x = u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x;
+            let y = u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y;
+            points.push(pos2(x, y));
+        }
+        painter.add(egui::Shape::line(points, egui::Stroke::new(1.8, accent)));
+    }
+    for key in keys {
+        let time = key["time"].as_i64().unwrap_or(0);
+        let selected = selected_keys.contains(&(uid, time));
+        let point = to_screen(spatial_key_point(key));
+        painter.circle_filled(point, if selected { 5.0 } else { 4.0 }, if selected { Color32::WHITE } else { accent });
+        painter.circle_stroke(point, 5.0, egui::Stroke::new(1.0, Color32::BLACK));
+    }
+    let active = STATE.with(|s| s.borrow().graph_spatial_drag.clone()).filter(|drag| drag.target_id == clip_id && drag.uid == uid);
+    for key in keys {
+        let time = key["time"].as_i64().unwrap_or(0);
+        if !selected_keys.contains(&(uid, time)) {
+            continue;
+        }
+        let base = spatial_key_point(key);
+        for (side, field, label) in
+            [(TangentSide::In, "spatialHandleIn", tl!("In spatial handle")), (TangentSide::Out, "spatialHandleOut", tl!("Out spatial handle"))]
+        {
+            let mut handle = spatial_handle_vector(key, field);
+            let active_side = active.as_ref().filter(|drag| drag.time == time && drag.side == side);
+            if let Some(drag) = active_side {
+                handle = drag.current;
+            }
+            if handle[0].abs() <= 1e-9 && handle[1].abs() <= 1e-9 && active_side.is_none() {
+                continue;
+            }
+            let key_point = to_screen(base);
+            let handle_point = to_screen([base[0] + handle[0], base[1] + handle[1]]);
+            painter.line_segment([key_point, handle_point], egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 170)));
+            painter.circle_filled(handle_point, 4.5, if active_side.is_some() { Color32::WHITE } else { accent });
+            painter.circle_stroke(handle_point, 4.5, egui::Stroke::new(1.0, Color32::BLACK));
+            crate::automation::access_region(
+                ui,
+                &format!("compositing.graph.spatial.{}.{uid}.{time}", side.key()),
+                Rect::from_center_size(handle_point, vec2(14.0, 14.0)),
+                label,
+            );
+        }
+    }
+    if response.drag_started()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+        let mut best: Option<(i64, TangentSide, [f64; 3], f32)> = None;
+        for key in keys {
+            let time = key["time"].as_i64().unwrap_or(0);
+            if !selected_keys.contains(&(uid, time)) {
+                continue;
+            }
+            let base = spatial_key_point(key);
+            for (side, field) in [(TangentSide::In, "spatialHandleIn"), (TangentSide::Out, "spatialHandleOut")] {
+                let handle = spatial_handle_vector(key, field);
+                if handle[0].abs() <= 1e-9 && handle[1].abs() <= 1e-9 {
+                    continue;
+                }
+                let point = to_screen([base[0] + handle[0], base[1] + handle[1]]);
+                let distance = point.distance(press);
+                if distance <= 14.0 && best.is_none_or(|best| distance < best.3) {
+                    best = Some((time, side, handle, distance));
+                }
+            }
+        }
+        if let Some((time, side, handle, _)) = best
+            && let Some(key) = keys.iter().find(|key| key["time"].as_i64() == Some(time))
+        {
+            let base = spatial_key_point(key);
+            let continuous = !ui.input(|i| i.modifiers.alt);
+            STATE.with(|s| {
+                s.borrow_mut().graph_spatial_drag = Some(GraphSpatialDrag {
+                    target_id: clip_id,
+                    uid,
+                    time,
+                    side,
+                    key: [base[0], base[1], 0.0],
+                    inner: [inner.min.x, inner.min.y, inner.width(), inner.height()],
+                    bounds: [min_x, max_x, min_y, max_y],
+                    current: handle,
+                    continuous,
+                });
+            });
+            response.request_focus();
+        }
+    }
+    if response.dragged()
+        && let Some(mut drag) = STATE.with(|s| s.borrow().graph_spatial_drag.clone()).filter(|drag| drag.target_id == clip_id && drag.uid == uid)
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let x = drag.bounds[0] + f64::from((pointer.x - drag.inner[0]) / drag.inner[2].max(1.0)) * (drag.bounds[1] - drag.bounds[0]);
+        let y = drag.bounds[2] + f64::from((pointer.y - drag.inner[1]) / drag.inner[3].max(1.0)) * (drag.bounds[3] - drag.bounds[2]);
+        drag.current = [x - drag.key[0], y - drag.key[1], 0.0];
+        STATE.with(|s| s.borrow_mut().graph_spatial_drag = Some(drag));
+    }
+    if response.drag_stopped() {
+        let done = STATE.with(|s| s.borrow_mut().graph_spatial_drag.take());
+        if let Some(done) = done.filter(|drag| drag.target_id == clip_id && drag.uid == uid) {
+            run(
+                app,
+                "compositing.key.spatial",
+                target_with(
+                    target,
+                    json!({
+                        "layer": layer,
+                        "uid": uid,
+                        "time": done.time as f64 / TICKS_PER_SECOND as f64,
+                        "side": done.side.key(),
+                        "vector": [done.current[0], done.current[1], 0.0],
+                        "continuous": done.continuous,
+                    }),
+                ),
+            );
         }
     }
 }

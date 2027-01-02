@@ -154,6 +154,22 @@ pub struct Project {
     /// projects without it read as empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub compositing: BTreeMap<ClipId, serde_json::Value>,
+    /// User-saved compositing expression presets, kept with the project. Optional field: older
+    /// builds ignore it, and projects without it read as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expression_presets: Vec<ProjectExpressionPreset>,
+}
+
+/// A user-saved compositing expression preset stored in the project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectExpressionPreset {
+    /// Name shown in the expression preset picker.
+    pub name: String,
+    /// Expression text written to the property when picked.
+    pub expression: String,
+    /// Whether the preset only applies to color properties.
+    #[serde(default)]
+    pub color_only: bool,
 }
 
 /// The absolute paths a project file keeps beside a media item's relative ones
@@ -239,6 +255,7 @@ impl Project {
             graphic_styles: Vec::new(),
             palettes: Vec::new(),
             compositing: BTreeMap::new(),
+            expression_presets: Vec::new(),
         }
     }
 

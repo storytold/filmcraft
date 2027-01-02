@@ -944,9 +944,18 @@ fn compositing_mask_tracking_controls_run_over_the_clip() {
     let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
     d.exec("compositing.mask.add", json!({"layer": layer, "kind": "path", "vertices": [[8.0, 8.0], [40.0, 8.0], [24.0, 28.0]]}));
     d.frames(4);
-    for id in ["compositing.mask.track.start", "compositing.mask.track.end", "compositing.mask.track", "compositing.mask.track.backward"] {
+    for id in [
+        "compositing.mask.track.start",
+        "compositing.mask.track.end",
+        "compositing.mask.track.method",
+        "compositing.mask.track",
+        "compositing.mask.track.backward",
+    ] {
         assert!(d.has(id), "the selected compositing mask shows {id}");
     }
+    d.click("compositing.mask.track.method");
+    d.click("compositing.mask.track.method.option.positionRotation");
+    d.frames(2);
     for (id, value) in [("compositing.mask.track.start", "0"), ("compositing.mask.track.end", "0.1")] {
         d.click(id);
         d.ok("ui.key", json!({"key": "Cmd+A"}));
@@ -960,6 +969,184 @@ fn compositing_mask_tracking_controls_run_over_the_clip() {
     let listed = d.exec("compositing.mask.list", json!({"layer": layer}));
     assert!(listed["masks"][0]["pathKeys"].as_u64().unwrap() >= 1, "the tracked range writes mask path keys: {listed}");
     assert!(d.app().session.compositing_mask_jobs.is_empty(), "the finished tracking job settles");
+}
+
+#[test]
+fn graph_editor_edits_spatial_tangents_time_remap_markers_and_work_area() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#0000FF", "seconds": 2})).unwrap();
+    let item = matte["item"].as_u64().expect("color matte item");
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let seq = s.state.active_sequence.expect("sequence open");
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.ensure");
+    d.frames(4);
+    d.click("compositing.add.solid");
+    d.frames(3);
+    let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
+    d.exec("compositing.key.add", json!({"layer": layer, "path": "transform/position", "time": 0.0, "value": [10.0, 10.0]}));
+    d.exec("compositing.key.add", json!({"layer": layer, "path": "transform/position", "time": 0.5, "value": [50.0, 10.0]}));
+    d.frames(4);
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    let position = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/position").unwrap().clone();
+    let pos_uid = position["uid"].as_u64().unwrap();
+    assert_eq!(position["spatial"], json!(true));
+    assert!(d.has("compositing.graph.path"), "spatial properties show their motion path");
+    let spatial_handle = format!("compositing.graph.spatial.out.{pos_uid}.0");
+    assert!(d.has(&spatial_handle), "the selected spatial key exposes its tangent handles");
+    let rect = d.element(&spatial_handle).expect("spatial handle rect");
+    let center = (f64::from(rect[0]) + f64::from(rect[2]) / 2.0, f64::from(rect[1]) + f64::from(rect[3]) / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": center.0, "y": center.1}, "to": {"x": center.0, "y": center.1 + 24.0}, "steps": 6}));
+    d.frames(4);
+    let edited = d.exec("compositing.properties", json!({"layer": layer}));
+    let key0 = edited["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(pos_uid)).unwrap()["keyframes"][0].clone();
+    assert_eq!(key0["spatialAuto"], json!(false), "dragging a motion-path handle sets manual tangents: {key0}");
+    assert!(key0["spatialOut"][1].as_f64().unwrap().abs() > 0.01, "the dragged tangent gained a vertical component: {key0}");
+
+    assert!(d.has("compositing.timeRemap.enable"), "time remap can be enabled from the keyframe editor");
+    d.click("compositing.timeRemap.enable");
+    d.frames(4);
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    assert!(props["properties"].as_array().unwrap().iter().any(|p| p["path"] == "timeRemap"));
+    d.click("compositing.timeRemap.animate");
+    d.frames(4);
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    let remap = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "timeRemap").unwrap().clone();
+    assert_eq!(remap["animated"], json!(true));
+    assert_eq!(remap["keyframes"].as_array().map(Vec::len), Some(2), "animate writes two linear keys: {remap}");
+    assert!(d.has("compositing.graph"), "the graph editor shows the animated time remap");
+    d.click("compositing.timeRemap.freeze");
+    d.frames(4);
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    let remap = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "timeRemap").unwrap().clone();
+    assert_eq!(remap["animated"], json!(false), "freeze collapses time remap to a held frame: {remap}");
+    d.click("compositing.timeRemap.disable");
+    d.frames(4);
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    assert!(!props["properties"].as_array().unwrap().iter().any(|p| p["path"] == "timeRemap"));
+
+    d.click("compositing.marker.add");
+    d.frames(4);
+    let layers = d.exec("compositing.status", json!({}))["layers"].clone();
+    let markers = layers.as_array().unwrap().iter().find(|l| l["id"] == json!(layer)).unwrap()["markers"].as_array().unwrap().clone();
+    assert_eq!(markers.len(), 1, "the graph editor adds a layer marker at the playhead");
+    let marker_id = "compositing.graph.marker.0";
+    assert!(d.has(marker_id), "the layer marker is drawn in the graph editor");
+    let rect = d.element(marker_id).expect("marker rect");
+    let center = (f64::from(rect[0]) + f64::from(rect[2]) / 2.0, f64::from(rect[1]) + f64::from(rect[3]) / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": center.0, "y": center.1}, "to": {"x": center.0 + 42.0, "y": center.1}, "steps": 6}));
+    d.frames(4);
+    let layers = d.exec("compositing.status", json!({}))["layers"].clone();
+    let markers = layers.as_array().unwrap().iter().find(|l| l["id"] == json!(layer)).unwrap()["markers"].as_array().unwrap().clone();
+    assert!(markers[0]["time"].as_i64().unwrap() > 0, "dragging moved the marker later: {markers:?}");
+    d.click(marker_id);
+    d.frames(2);
+    d.click("compositing.marker.remove");
+    d.frames(4);
+    let layers = d.exec("compositing.status", json!({}))["layers"].clone();
+    let markers = layers.as_array().unwrap().iter().find(|l| l["id"] == json!(layer)).unwrap()["markers"].as_array().unwrap().clone();
+    assert!(markers.is_empty(), "Remove marker deletes the selected layer marker: {markers:?}");
+
+    d.exec("playhead.set", json!({"seconds": 0.25}));
+    d.frames(2);
+    d.click("compositing.workArea.start");
+    d.exec("playhead.set", json!({"seconds": 0.5}));
+    d.frames(2);
+    d.click("compositing.workArea.end");
+    d.frames(4);
+    let status = d.exec("compositing.status", json!({}));
+    assert!((status["workAreaStartSeconds"].as_f64().unwrap() - 0.25).abs() < 0.01, "{status}");
+    assert!((status["workAreaEndSeconds"].as_f64().unwrap() - 0.5).abs() < 0.01, "{status}");
+    assert!(d.has("compositing.graph.workArea.start") && d.has("compositing.graph.workArea.end"), "the graph editor exposes work-area handles");
+    let end_rect = d.element("compositing.graph.workArea.end").expect("work-area end handle");
+    let end_center = (f64::from(end_rect[0]) + f64::from(end_rect[2]) / 2.0, f64::from(end_rect[1]) + f64::from(end_rect[3]) / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": end_center.0, "y": end_center.1}, "to": {"x": end_center.0 + 24.0, "y": end_center.1}, "steps": 6}));
+    d.frames(4);
+    let status = d.exec("compositing.status", json!({}));
+    assert!(status["workAreaEndSeconds"].as_f64().unwrap() > 0.5, "dragging the graph work-area handle extends the work area: {status}");
+}
+
+#[test]
+fn expression_field_validates_live_and_saves_project_presets() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#0000FF", "seconds": 2})).unwrap();
+    let item = matte["item"].as_u64().expect("color matte item");
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let seq = s.state.active_sequence.expect("sequence open");
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let mut d = Driver::open(s, builder());
+    d.ok("ui.set", json!({"workspace": "Compositing"}));
+    d.frames(4);
+    d.click("compositing.ensure");
+    d.frames(4);
+    d.click("compositing.add.solid");
+    d.frames(3);
+    let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    let uid = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap();
+    let key = format!("compositing.expr.{uid}");
+    let status_key = format!("{key}.status");
+    let status_label = |d: &mut Driver| -> String {
+        d.elements(&status_key)
+            .into_iter()
+            .find(|element| element["id"] == json!(status_key))
+            .and_then(|element| element["label"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    d.click(&key);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "value +"}));
+    d.frames(3);
+    let error = status_label(&mut d).to_lowercase();
+    assert!(error.contains("error") || error.contains("erreur"), "typing an invalid expression shows a live error: {error}");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "value * 2"}));
+    d.frames(3);
+    let preview = status_label(&mut d);
+    assert!(preview.to_lowercase().contains("preview") || preview.to_lowercase().contains("aperçu"), "a valid draft shows a live preview: {preview}");
+    assert!(preview.contains("200"), "the preview evaluates the draft against the property: {preview}");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(4);
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    assert_eq!(props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["expression"], json!("value * 2"));
+    let name_key = format!("{key}.preset.name");
+    assert!(d.has(&name_key), "a property with an expression can save a project preset");
+    d.click(&name_key);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Double"}));
+    d.click(&format!("{key}.preset.save"));
+    d.frames(4);
+    let saved = d.app().session.project.expression_presets.clone();
+    assert_eq!(saved.len(), 1, "the preset is stored with the project");
+    assert_eq!((saved[0].name.as_str(), saved[0].expression.as_str()), ("Double", "value * 2"));
+    let listed = d.exec("compositing.expression.presets", json!({}));
+    assert!(listed["custom"].as_array().unwrap().iter().any(|preset| preset["name"] == json!("Double")));
+    d.click(&format!("{key}.clear"));
+    d.frames(4);
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    assert!(props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["expression"].is_null());
+    d.click(&format!("{key}.preset"));
+    d.click(&format!("{key}.preset.option.custom.0"));
+    d.frames(4);
+    let props = d.exec("compositing.properties", json!({"layer": layer}));
+    assert_eq!(
+        props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["expression"],
+        json!("value * 2"),
+        "the saved project preset applies from the picker"
+    );
+    d.click(&name_key);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Double"}));
+    d.click(&format!("{key}.preset.remove"));
+    d.frames(4);
+    assert!(d.app().session.project.expression_presets.is_empty(), "Remove preset deletes the project preset");
 }
 
 #[test]

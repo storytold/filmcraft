@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::{
-    BinId, ClipId, FileStamp, ItemId, ItemKind, Label, LinkedEffectCraftFile, MediaClip, MediaRef, ParamValue, Project, SequenceComposition,
+    BinId, ClipId, FileStamp, ItemId, ItemKind, Label, LinkedEffectCraftFile, MediaClip, MediaRef, ParamValue, Project, ProjectExpressionPreset,
+    SequenceComposition,
 };
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
@@ -173,12 +174,17 @@ fn status_value(project: &Project, target: CompTarget) -> Result<Value> {
             });
             if let Some(doc) = attached {
                 out["layers"] = json!(filmcraft_compositing::layers(doc).map_err(err)?);
+                if let Ok(settings) = filmcraft_compositing::comp_settings(doc) {
+                    out["workAreaStartSeconds"] = settings["workAreaStartSeconds"].clone();
+                    out["workAreaEndSeconds"] = settings["workAreaEndSeconds"].clone();
+                }
             }
             Ok(out)
         }
         CompTarget::Sequence(item) => {
             let seq = project.sequence(item).ok_or(EngineError::NoSequence)?;
             let comp = seq.composition.as_ref().ok_or_else(|| err(format!("composition {} has no document", item.0)))?;
+            let settings = filmcraft_compositing::comp_settings(&comp.document).map_err(err)?;
             Ok(json!({
                 "composition": item.0,
                 "sequence": item.0,
@@ -189,6 +195,8 @@ fn status_value(project: &Project, target: CompTarget) -> Result<Value> {
                 "duration": comp.duration.0,
                 "seconds": comp.duration.seconds(),
                 "background": comp.background,
+                "workAreaStartSeconds": settings["workAreaStartSeconds"],
+                "workAreaEndSeconds": settings["workAreaEndSeconds"],
                 "linked": comp.linked.as_ref().map(|l| json!({
                     "path": l.path,
                     "stamp": l.stamp,
@@ -461,13 +469,98 @@ fn properties_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": layer, "properties": filmcraft_compositing::properties(doc, layer).map_err(err)?}))
 }
 
-fn expression_presets_cmd(_s: &mut Session, _p: &Value) -> Result<Value> {
+fn expression_presets_cmd(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({
         "presets": EXPRESSION_PRESETS
             .iter()
             .map(|preset| json!({"id": preset.id, "label": preset.label, "expression": preset.expression, "colorOnly": preset.color_only}))
             .collect::<Vec<_>>(),
+        "custom": s
+            .project
+            .expression_presets
+            .iter()
+            .map(|preset| json!({"name": preset.name, "expression": preset.expression, "colorOnly": preset.color_only}))
+            .collect::<Vec<_>>(),
     }))
+}
+
+fn expression_time(p: &Value) -> Result<Tick> {
+    if let Some(seconds) = p.get("time").and_then(Value::as_f64) {
+        if !seconds.is_finite() {
+            return Err(bad("compositing.expression", "`time` must be finite"));
+        }
+        return Ok(Tick::from_seconds_f64(seconds));
+    }
+    if let Some(ticks) = p.get("timeTicks").and_then(Value::as_i64) {
+        return Ok(Tick(ticks));
+    }
+    Ok(Tick::ZERO)
+}
+
+fn expression_validate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "compositing.expression.validate";
+    let target = target(s, p)?;
+    let layer = layer_id(p)?;
+    let doc = doc_ref(&s.project, target)?;
+    let text = match p.get("expression") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(text)) => text.as_str(),
+        Some(_) => return Err(bad(CMD, "`expression` must be a string or null")),
+    };
+    if text.trim().is_empty() {
+        return Ok(json!({"valid": true, "value": Value::Null, "error": Value::Null}));
+    }
+    let at = expression_time(p)?;
+    Ok(match filmcraft_compositing::evaluate_expression_text(doc, layer, p, at, text) {
+        Ok(value) => json!({"valid": true, "value": value, "error": Value::Null}),
+        Err(error) => json!({"valid": false, "value": Value::Null, "error": error}),
+    })
+}
+
+fn expression_preset_add_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "compositing.expressionPreset.add";
+    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(CMD, "need `name`"))?;
+    if name.chars().count() > 64 {
+        return Err(bad(CMD, "`name` is longer than 64 characters"));
+    }
+    let expression = p.get("expression").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).ok_or_else(|| bad(CMD, "need `expression`"))?;
+    let target = target(s, p)?;
+    let layer = layer_id(p)?;
+    let doc = doc_ref(&s.project, target)?;
+    let at = expression_time(p)?;
+    let evaluated =
+        filmcraft_compositing::evaluate_expression_text(doc, layer, p, at, expression).map_err(|error| bad(CMD, format!("invalid expression: {error}")))?;
+    let color_only = p.get("colorOnly").and_then(Value::as_bool).unwrap_or(false);
+    let (name, expression) = (name.to_string(), expression.to_string());
+    if !s.project.expression_presets.iter().any(|preset| preset.name == name) && s.project.expression_presets.len() >= 64 {
+        return Err(bad(CMD, "the project already has 64 saved expression presets"));
+    }
+    let key = name.clone();
+    let updated = s.edit("Save Expression Preset", move |project, _| -> Result<bool> {
+        if let Some(existing) = project.expression_presets.iter_mut().find(|preset| preset.name == key) {
+            existing.expression = expression;
+            existing.color_only = color_only;
+            Ok(true)
+        } else {
+            project.expression_presets.push(ProjectExpressionPreset { name: key, expression, color_only });
+            Ok(false)
+        }
+    })?;
+    Ok(json!({"name": name, "updated": updated, "expression": p["expression"], "value": evaluated}))
+}
+
+fn expression_preset_remove_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "compositing.expressionPreset.remove";
+    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(CMD, "need `name`"))?.to_string();
+    if !s.project.expression_presets.iter().any(|preset| preset.name == name) {
+        return Err(bad(CMD, format!("no saved expression preset named `{name}`")));
+    }
+    let key = name.clone();
+    s.edit("Remove Expression Preset", move |project, _| -> Result<()> {
+        project.expression_presets.retain(|preset| preset.name != key);
+        Ok(())
+    })?;
+    Ok(json!({"removed": name}))
 }
 
 fn prop_set_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -540,6 +633,59 @@ fn key_move_many_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 fn key_remove_many_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = layer_id(p)?;
     edit_doc(s, "Remove Compositing Keyframes", p, |doc| filmcraft_compositing::remove_keys(doc, layer, p))
+}
+
+fn key_spatial_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let layer = layer_id(p)?;
+    edit_doc(s, "Set Compositing Spatial Tangent", p, |doc| filmcraft_compositing::set_key_spatial(doc, layer, p))
+}
+
+fn time_remap_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let layer = layer_id(p)?;
+    edit_doc(s, "Edit Compositing Time Remap", p, |doc| filmcraft_compositing::set_time_remap(doc, layer, p))
+}
+
+fn marker_add_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let layer = layer_id(p)?;
+    edit_doc(s, "Add Compositing Layer Marker", p, |doc| filmcraft_compositing::add_marker(doc, layer, p))
+}
+
+fn marker_set_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let layer = layer_id(p)?;
+    edit_doc(s, "Edit Compositing Layer Marker", p, |doc| filmcraft_compositing::set_marker(doc, layer, p))
+}
+
+fn marker_remove_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let layer = layer_id(p)?;
+    edit_doc(s, "Remove Compositing Layer Marker", p, |doc| filmcraft_compositing::remove_marker(doc, layer, p))
+}
+
+fn work_area_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let has_start = p.get("startSeconds").and_then(Value::as_f64).is_some();
+    let has_end = p.get("endSeconds").and_then(Value::as_f64).is_some();
+    if !has_start && !has_end {
+        let target = target(s, p)?;
+        let doc = doc_ref(&s.project, target)?;
+        let settings = filmcraft_compositing::comp_settings(doc).map_err(err)?;
+        return Ok(json!({
+            "startSeconds": settings["workAreaStartSeconds"],
+            "endSeconds": settings["workAreaEndSeconds"],
+        }));
+    }
+    let mut params = json!({});
+    if let Some(start) = p.get("startSeconds").and_then(Value::as_f64) {
+        if !start.is_finite() {
+            return Err(bad("compositing.workArea", "`startSeconds` must be finite"));
+        }
+        params["workAreaStartSeconds"] = json!(start);
+    }
+    if let Some(end) = p.get("endSeconds").and_then(Value::as_f64) {
+        if !end.is_finite() {
+            return Err(bad("compositing.workArea", "`endSeconds` must be finite"));
+        }
+        params["workAreaEndSeconds"] = json!(end);
+    }
+    edit_doc(s, "Set Compositing Work Area", p, |doc| filmcraft_compositing::update_comp_settings(doc, &params))
 }
 
 fn key_interp_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2389,12 +2535,20 @@ fn compositing_flatten_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// A running roto mask tracking job on a clip's compositing document. Tracked paths are written
-/// as mask path keyframes as they arrive (one merged undo step), see [`poll_mask_track_jobs`].
+/// What a compositing mask tracking job belongs to: a clip's compositing document or a
+/// standalone composition's document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskTrackTarget {
+    Clip(ClipId),
+    Composition(ItemId),
+}
+
+/// A running roto mask tracking job on a compositing document. Tracked paths are written as mask
+/// path keyframes as they arrive (one merged undo step), see [`poll_mask_track_jobs`].
 pub struct PendingMaskTrack {
     pub job: u64,
     pub epoch: u64,
-    pub clip: ClipId,
+    pub target: MaskTrackTarget,
     pub layer: u64,
     pub mask_uid: u64,
     pub keys: Arc<Mutex<Vec<(Tick, Value)>>>,
@@ -2466,13 +2620,20 @@ pub(crate) fn poll_mask_track_jobs(s: &mut Session) {
         };
         if !new.is_empty() {
             let new_count = new.len();
-            let (clip, layer, mask_uid) = {
+            let (target, layer, mask_uid) = {
                 let pending = &s.compositing_mask_jobs[index];
-                (pending.clip, pending.layer, pending.mask_uid)
+                (pending.target, pending.layer, pending.mask_uid)
             };
             let key = format!("compositing-mask-track-{job_id}");
             let result = s.edit_merged("Track Compositing Mask", &key, move |project, _| -> Result<()> {
-                let doc = project.compositing.get_mut(&clip).ok_or_else(|| err("the clip's compositing document is gone"))?;
+                let doc = match target {
+                    MaskTrackTarget::Clip(clip) => project.compositing.get_mut(&clip).ok_or_else(|| err("the clip's compositing document is gone"))?,
+                    MaskTrackTarget::Composition(item) => project
+                        .sequence_mut(item)
+                        .and_then(|seq| seq.composition.as_mut())
+                        .map(|comp| &mut comp.document)
+                        .ok_or_else(|| err("the composition's document is gone"))?,
+                };
                 for (time, path) in new {
                     filmcraft_compositing::set_mask_path_key(doc, layer, mask_uid, time, &path).map_err(err)?;
                 }
@@ -2500,13 +2661,15 @@ pub(crate) fn poll_mask_track_jobs(s: &mut Session) {
     }
 }
 
-/// `compositing.mask.track`: track a layer mask's contour over the clip's source footage across a
-/// clip-local timeline range and write the solved mask paths as path keyframes.
+/// `compositing.mask.track`: track a layer mask's contour over a clip's source footage or a
+/// standalone composition's rendered frames across a local timeline range and write the solved
+/// mask paths as path keyframes.
 fn compositing_mask_track_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "compositing.mask.track";
     let target = target(s, p)?;
-    let CompTarget::Clip { seq: seq_id, clip } = target else {
-        return Err(bad(CMD, "roto mask tracking needs a clip with a compositing document and source media; open the clip on a timeline"));
+    let track_target = match target {
+        CompTarget::Clip { clip, .. } => MaskTrackTarget::Clip(clip),
+        CompTarget::Sequence(item) => MaskTrackTarget::Composition(item),
     };
     let layer = layer_id(p)?;
     let mask_uid = if let Some(uid) = p.get("uid").or_else(|| p.get("maskUid")).and_then(Value::as_u64) {
@@ -2521,15 +2684,27 @@ fn compositing_mask_track_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         return Err(bad(CMD, "need `uid` (mask uid) or `mask` (mask index)"));
     };
-    if s.compositing_mask_jobs.iter().any(|pending| pending.clip == clip && pending.layer == layer && pending.mask_uid == mask_uid) {
+    if s.compositing_mask_jobs.iter().any(|pending| pending.target == track_target && pending.layer == layer && pending.mask_uid == mask_uid) {
         return Err(bad(CMD, "this mask is already being tracked"));
     }
-    let (clip_start, duration, rate, drop_frame, item, comp_size) = {
-        let seq = s.project.sequence(seq_id).ok_or(EngineError::NoSequence)?;
-        let (_, item) = seq.find_item(clip).ok_or_else(|| bad(CMD, format!("clip {} is not in the active sequence", clip.0)))?;
+    let (clip_start, duration, rate, drop_frame, comp_size) = {
         let doc = doc_ref(&s.project, target)?;
         let comp_size = filmcraft_compositing::comp_size(doc).map_err(err)?;
-        (item.start, item.duration, seq.settings.frame_rate, seq.settings.drop_frame, item.clone(), comp_size)
+        match target {
+            CompTarget::Clip { seq: seq_id, clip } => {
+                let seq = s.project.sequence(seq_id).ok_or(EngineError::NoSequence)?;
+                let (_, item) = seq.find_item(clip).ok_or_else(|| bad(CMD, format!("clip {} is not in the active sequence", clip.0)))?;
+                (item.start, item.duration, seq.settings.frame_rate, seq.settings.drop_frame, comp_size)
+            }
+            CompTarget::Sequence(item) => {
+                let seq = s.project.sequence(item).ok_or_else(|| bad(CMD, format!("item {} is not a composition", item.0)))?;
+                if seq.composition.is_none() {
+                    return Err(bad(CMD, format!("item {} is not a composition", item.0)));
+                }
+                let duration = seq.duration().max(seq.settings.frame_rate.frame_duration());
+                (Tick::ZERO, duration, seq.settings.frame_rate, seq.settings.drop_frame, comp_size)
+            }
+        }
     };
     let frame = rate.frame_duration();
     let direction = p.get("direction").and_then(Value::as_str).unwrap_or("forward");
@@ -2579,10 +2754,40 @@ fn compositing_mask_track_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     if start_path.vertices.len() < 3 {
         return Err(bad(CMD, "roto mask tracking needs a closed path mask with at least three vertices"));
     }
-    let src = s.source(item.item).ok_or_else(|| bad(CMD, "the clip has no media to track"))?;
-    let source_size = filmcraft_render::source_size(&s.project, item.item).ok_or_else(|| bad(CMD, "the clip has no picture"))?;
     const TRACK_MAX_WIDTH: f64 = 960.0;
-    let fetch_scale = (TRACK_MAX_WIDTH / source_size.0.max(1) as f64).min(1.0) as f32;
+    let frames: Box<dyn Fn(Tick) -> Option<(filmcraft_render::track::Prepared, f64)> + Send + Sync> = match target {
+        CompTarget::Clip { seq: seq_id, clip } => {
+            let seq = s.project.sequence(seq_id).ok_or(EngineError::NoSequence)?;
+            let (_, item) = seq.find_item(clip).ok_or_else(|| bad(CMD, format!("clip {} is not in the active sequence", clip.0)))?;
+            let item = item.clone();
+            let src = s.source(item.item).ok_or_else(|| bad(CMD, "the clip has no media to track"))?;
+            let source_size = filmcraft_render::source_size(&s.project, item.item).ok_or_else(|| bad(CMD, "the clip has no picture"))?;
+            let fetch_scale = (TRACK_MAX_WIDTH / source_size.0.max(1) as f64).min(1.0) as f32;
+            let clip_start_at = clip_start;
+            let end_time = item.end() - Tick(1);
+            Box::new(move |local: Tick| {
+                let timeline = (clip_start_at + local).clamp(clip_start_at, end_time);
+                let media_time = item.source_time_at(timeline);
+                let decoded = src.video_frame(filmcraft_media::FrameRequest { time: media_time, scale: fetch_scale }).ok()?;
+                let gray = filmcraft_render::track::Gray::from_rgba8(decoded.width as usize, decoded.height as usize, &decoded.to_rgba8());
+                Some((filmcraft_render::track::Prepared::new(gray), decoded.width as f64 / f64::from(comp_size.0.max(1))))
+            })
+        }
+        CompTarget::Sequence(item) => {
+            let project = s.project.clone();
+            let provider = s.media.provider(project.clone(), s.services.clone());
+            let scale = (TRACK_MAX_WIDTH / comp_size.0.max(1) as f64).min(1.0) as f32;
+            Box::new(move |local: Tick| {
+                let opts = filmcraft_render::RenderOptions { scale, captions: false, ..Default::default() };
+                let (width, height, rgba) = filmcraft_render::render_sequence_rgba8(&project, item, local, opts, &provider);
+                if width == 0 || height == 0 {
+                    return None;
+                }
+                let gray = filmcraft_render::track::Gray::from_rgba8(width, height, &rgba);
+                Some((filmcraft_render::track::Prepared::new(gray), width as f64 / f64::from(comp_size.0.max(1))))
+            })
+        }
+    };
     let job_id = s.next_job_id();
     let label = format!("Track compositing mask ({})", if backward { "backward" } else { "forward" });
     let job = crate::Job::new(job_id, label, crate::JobKind::Other);
@@ -2597,13 +2802,6 @@ fn compositing_mask_track_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let run = move || {
         use std::sync::atomic::Ordering;
         let t0 = web_time::Instant::now();
-        let gray = |local: Tick| -> Option<(filmcraft_render::track::Prepared, f64)> {
-            let timeline = (clip_start + local).clamp(clip_start, item.end() - Tick(1));
-            let media_time = item.source_time_at(timeline);
-            let decoded = src.video_frame(filmcraft_media::FrameRequest { time: media_time, scale: fetch_scale }).ok()?;
-            let gray = filmcraft_render::track::Gray::from_rgba8(decoded.width as usize, decoded.height as usize, &decoded.to_rgba8());
-            Some((filmcraft_render::track::Prepared::new(gray), decoded.width as f64 / f64::from(comp_size.0.max(1))))
-        };
         let local_at = |step: usize| -> Tick {
             let offset = Tick(frame.0.saturating_mul(step as i64));
             if forward { start_local + offset } else { Tick((start_local.0 - offset.0).max(Tick::ZERO.0)) }
@@ -2612,8 +2810,8 @@ fn compositing_mask_track_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         let mut err: Option<String> = None;
         let mut done = 0u64;
         out.lock().unwrap_or_else(|e| e.into_inner()).push((start_local, mask_path_to_doc(&doc_template, &path)));
-        match gray(local_at(0)) {
-            None => err = Some("can't decode the clip".into()),
+        match frames(start_local) {
+            None => err = Some("can't decode the track source".into()),
             Some((mut previous, mut k_prev)) => {
                 for step in 1..=steps {
                     if progress.cancel.load(Ordering::Relaxed) {
@@ -2621,7 +2819,7 @@ fn compositing_mask_track_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                         break;
                     }
                     let local = local_at(step);
-                    let Some((next, k)) = gray(local) else {
+                    let Some((next, k)) = frames(local) else {
                         err = Some(format!("can't decode frame {step}"));
                         break;
                     };
@@ -2655,7 +2853,7 @@ fn compositing_mask_track_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    let pending = PendingMaskTrack { job: job_id, epoch: s.document_epoch, clip, layer, mask_uid, keys, applied: 0 };
+    let pending = PendingMaskTrack { job: job_id, epoch: s.document_epoch, target: track_target, layer, mask_uid, keys, applied: 0 };
     s.compositing_mask_jobs.push(pending);
     let wait = crate::commands::bool_p(p, "wait").unwrap_or(false);
     if wait || cfg!(target_arch = "wasm32") {
@@ -2771,8 +2969,8 @@ pub fn preview_rgba8_view(
 }
 
 pub use filmcraft_compositing::{
-    ViewOverride, ViewPreset, comp_size, effects_catalog, exposed_controls as document_exposed_controls, layer_box, layers as document_layers,
-    masks as document_masks, properties as document_properties, trackers as document_trackers,
+    ViewOverride, ViewPreset, comp_settings as document_settings, comp_size, effects_catalog, exposed_controls as document_exposed_controls, layer_box,
+    layers as document_layers, masks as document_masks, properties as document_properties, trackers as document_trackers,
 };
 
 /// The clip's compositing document, for direct UI previews.
@@ -3028,6 +3226,23 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("compositing.properties", "Compositing Layer Properties", r#"{"clip":id?,"composition":id?,"item":id?,"layer":n}"#, always, properties_cmd, false),
         spec("compositing.expression.presets", "Compositing Expression Presets", r#"{}"#, always, expression_presets_cmd, false),
         spec(
+            "compositing.expression.validate",
+            "Validate Compositing Expression",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"uid":n?,"path":str?,"expression":str|null,"time":f?,"timeTicks":i?}"#,
+            always,
+            expression_validate_cmd,
+            false,
+        ),
+        spec(
+            "compositing.expressionPreset.add",
+            "Save Compositing Expression Preset",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"uid":n?,"path":str?,"name":str,"expression":str,"colorOnly":bool?,"time":f?,"timeTicks":i?}"#,
+            always,
+            expression_preset_add_cmd,
+            true,
+        ),
+        spec("compositing.expressionPreset.remove", "Remove Compositing Expression Preset", r#"{"name":str}"#, always, expression_preset_remove_cmd, true),
+        spec(
             "compositing.prop.set",
             "Set Compositing Property",
             r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"path":str?,"uid":n?,"value":any,"time":f?,"key":bool?}"#,
@@ -3073,6 +3288,54 @@ pub fn commands() -> Vec<CommandSpec> {
             r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"keys":[{"uid":n,"timeTicks":i64}]}"#,
             always,
             key_remove_many_cmd,
+            true,
+        ),
+        spec(
+            "compositing.key.spatial",
+            "Set Compositing Spatial Tangent",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"uid":n?,"path":str?,"time":f,"side":"in"|"out"|"both"?,"vector":[x,y,z?]|null?,"x":f?,"y":f?,"z":f?,"continuous":bool?,"auto":bool?}"#,
+            always,
+            key_spatial_cmd,
+            true,
+        ),
+        spec(
+            "compositing.timeRemap",
+            "Edit Compositing Time Remap",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"enabled":bool?,"freeze":bool?,"animate":bool?,"seconds":f?,"time":f?}"#,
+            always,
+            time_remap_cmd,
+            true,
+        ),
+        spec(
+            "compositing.marker.add",
+            "Add Compositing Layer Marker",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"time":f?,"timeTicks":i?,"durationSeconds":f?,"comment":str?,"protected":bool?}"#,
+            always,
+            marker_add_cmd,
+            true,
+        ),
+        spec(
+            "compositing.marker.set",
+            "Edit Compositing Layer Marker",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"index":n,"time":f?,"timeTicks":i?,"durationSeconds":f?,"comment":str?,"protected":bool?}"#,
+            always,
+            marker_set_cmd,
+            true,
+        ),
+        spec(
+            "compositing.marker.remove",
+            "Remove Compositing Layer Marker",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"index":n}"#,
+            always,
+            marker_remove_cmd,
+            true,
+        ),
+        spec(
+            "compositing.workArea",
+            "Set Compositing Work Area",
+            r#"{"clip":id?,"composition":id?,"item":id?,"startSeconds":f?,"endSeconds":f?}"#,
+            always,
+            work_area_cmd,
             true,
         ),
         spec(
@@ -4831,6 +5094,151 @@ mod tests {
         let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": other})).unwrap();
         let other_expr = props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(other_uid)).unwrap();
         assert_eq!(other_expr["expression"], json!("value * 2"), "a refused cycle keeps the previous expression");
+    }
+
+    #[test]
+    fn compositing_graph_spatial_remap_markers_and_work_area_commands() {
+        let mut s = Session::default();
+        let created = s
+            .execute(
+                "composition.create",
+                json!({"name": "Graph Extras", "width": 64, "height": 36, "durationSeconds": 1.0, "fps": 24, "background": "#000000"}),
+            )
+            .unwrap();
+        let comp = ItemId(created["item"].as_u64().unwrap());
+        let layer =
+            s.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [1.0, 0.0, 0.0, 1.0], "size": 0.5})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+        let position = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/position").unwrap().clone();
+        assert_eq!(position["spatial"], json!(true));
+        let pos_uid = position["uid"].as_u64().unwrap();
+        let opacity_uid = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap();
+        s.execute("compositing.key.add", json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": 0.0, "value": [10.0, 10.0]})).unwrap();
+        s.execute("compositing.key.add", json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": 0.5, "value": [50.0, 10.0]})).unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+        let key0 = props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(pos_uid)).unwrap()["keyframes"][0].clone();
+        assert_eq!(key0["spatialAuto"], json!(true));
+        assert!(key0["spatialHandleOut"][0].as_f64().unwrap().abs() > 1.0, "spatial motion-path handles are exposed: {key0}");
+        s.execute(
+            "compositing.key.spatial",
+            json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": 0.0, "side": "out", "vector": [0.0, 20.0], "continuous": true}),
+        )
+        .unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+        let key0 = props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(pos_uid)).unwrap()["keyframes"][0].clone();
+        assert_eq!(key0["spatialAuto"], json!(false));
+        assert_eq!(key0["spatialContinuous"], json!(true));
+        assert_eq!(key0["spatialOut"][1], json!(20.0));
+        assert_eq!(key0["spatialIn"][1], json!(-20.0), "continuous tangents mirror the other side");
+        assert!(
+            s.execute(
+                "compositing.key.spatial",
+                json!({"composition": comp.0, "layer": layer, "uid": opacity_uid, "time": 0.0, "side": "out", "vector": [1.0, 0.0]}),
+            )
+            .is_err(),
+            "non-spatial properties refuse spatial tangents"
+        );
+        s.execute("compositing.key.spatial", json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": 0.0, "auto": true})).unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+        assert_eq!(props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(pos_uid)).unwrap()["keyframes"][0]["spatialAuto"], json!(true));
+
+        let animated =
+            s.execute("compositing.timeRemap", json!({"composition": comp.0, "layer": layer, "enabled": true, "animate": true, "seconds": 0.0})).unwrap();
+        assert_eq!(animated["keys"], json!(2));
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+        let remap = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "timeRemap").unwrap().clone();
+        assert_eq!(remap["animated"], json!(true));
+        s.execute("compositing.timeRemap", json!({"composition": comp.0, "layer": layer, "freeze": true, "time": 0.5})).unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+        let remap = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "timeRemap").unwrap().clone();
+        assert_eq!(remap["animated"], json!(false));
+        assert!((remap["value"].as_f64().unwrap() - 0.5).abs() < 1e-6, "freeze keeps the evaluated source time: {remap}");
+        s.execute("compositing.timeRemap", json!({"composition": comp.0, "layer": layer, "enabled": false})).unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+        assert!(!props["properties"].as_array().unwrap().iter().any(|p| p["path"] == "timeRemap"));
+
+        let added = s.execute("compositing.marker.add", json!({"composition": comp.0, "layer": layer, "time": 0.5, "comment": "Beat"})).unwrap();
+        assert_eq!(added["index"], json!(0));
+        let added = s.execute("compositing.marker.add", json!({"composition": comp.0, "layer": layer, "time": 0.25, "protected": true})).unwrap();
+        assert_eq!(added["index"], json!(0), "markers are sorted by time");
+        let moved = s.execute("compositing.marker.set", json!({"composition": comp.0, "layer": layer, "index": 1, "time": 0.75, "comment": "Cue"})).unwrap();
+        assert_eq!(moved["index"], json!(1));
+        assert_eq!(moved["marker"]["comment"], json!("Cue"));
+        let status = s.execute("compositing.status", json!({"composition": comp.0})).unwrap();
+        let markers = status["layers"].as_array().unwrap().iter().find(|l| l["id"] == json!(layer)).unwrap()["markers"].as_array().unwrap().clone();
+        assert_eq!(markers.len(), 2);
+        assert_eq!(markers[0]["time"], json!(TICKS_PER_SECOND / 4));
+        assert_eq!(markers[0]["protected"], json!(true));
+        assert_eq!(markers[1]["time"], json!(TICKS_PER_SECOND * 3 / 4));
+        let removed = s.execute("compositing.marker.remove", json!({"composition": comp.0, "layer": layer, "index": 0})).unwrap();
+        assert_eq!(removed["markers"].as_array().map(Vec::len), Some(1));
+
+        assert_eq!(s.execute("compositing.workArea", json!({"composition": comp.0})).unwrap()["startSeconds"], json!(0.0));
+        s.execute("compositing.workArea", json!({"composition": comp.0, "startSeconds": 0.25, "endSeconds": 0.75})).unwrap();
+        let area = s.execute("compositing.workArea", json!({"composition": comp.0})).unwrap();
+        assert_eq!(area["startSeconds"], json!(0.25));
+        assert_eq!(area["endSeconds"], json!(0.75));
+        let status = s.execute("compositing.status", json!({"composition": comp.0})).unwrap();
+        assert_eq!(status["workAreaStartSeconds"], json!(0.25));
+        assert_eq!(status["workAreaEndSeconds"], json!(0.75));
+    }
+
+    #[test]
+    fn compositing_mask_tracking_follows_a_standalone_composition() {
+        let (mut s, _clip) = track_session();
+        let media_item = s.project.sequence(s.state.active_sequence.unwrap()).unwrap().video_tracks[0].items[0].item;
+        let created = s
+            .execute(
+                "composition.create",
+                json!({"name": "Roto Composition", "width": 320, "height": 240, "durationSeconds": 1.0, "fps": 24, "background": "#000000"}),
+            )
+            .unwrap();
+        let comp = ItemId(created["item"].as_u64().unwrap());
+        let layer = s
+            .execute(
+                "compositing.layer.add",
+                json!({"composition": comp.0, "kind": "media", "sourceItem": media_item.0, "width": 320, "height": 240, "durationSeconds": 2.0}),
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let rate = FrameRate::FPS_24;
+        let center = track_truth(5.0).apply(Vec2::ZERO);
+        let inverse = track_truth(5.0).inverse().unwrap();
+        let world_points: Vec<Vec2> = (0..8)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * f64::from(i) / 8.0;
+                Vec2::new(center.x + 38.0 * angle.cos(), center.y + 38.0 * angle.sin())
+            })
+            .collect();
+        let object_points: Vec<Vec2> = world_points.iter().map(|point| inverse.apply(*point)).collect();
+        let vertices: Vec<Value> = world_points.iter().map(|point| json!([point.x, point.y])).collect();
+        let mask = s.execute("compositing.mask.add", json!({"composition": comp.0, "layer": layer, "kind": "path", "vertices": vertices})).unwrap();
+        let uid = mask["uid"].as_u64().unwrap();
+        let result = s
+            .execute(
+                "compositing.mask.track",
+                json!({"composition": comp.0, "layer": layer, "uid": uid, "startSeconds": 5.0 / 24.0, "endSeconds": 13.0 / 24.0, "method": "positionScaleRotation", "wait": true}),
+            )
+            .unwrap();
+        assert_eq!(result["frames"], json!(8), "{result}");
+        assert!(s.compositing_mask_jobs.is_empty(), "synchronous tracking settles its job");
+        let listed = s.execute("compositing.mask.list", json!({"composition": comp.0, "layer": layer})).unwrap();
+        assert_eq!(listed["masks"][0]["pathKeys"], json!(9), "one key per frame of range 5..=13");
+        let doc = composition_document_for(&s.project, comp).unwrap();
+        let mut worst = 0.0_f64;
+        for frame in [5i64, 9, 13] {
+            let path = filmcraft_compositing::mask_path_at(doc, layer, uid, rate.tick_of(frame)).unwrap();
+            for (vertex, object) in path["vertices"].as_array().unwrap().iter().zip(&object_points) {
+                let expected = track_truth(frame as f64).apply(*object);
+                let x = vertex[0].as_f64().unwrap();
+                let y = vertex[1].as_f64().unwrap();
+                worst = worst.max((x - expected.x).hypot(y - expected.y));
+            }
+        }
+        assert!(worst < 3.0, "tracked mask follows the rendered composition (max error {worst:.3} px)");
     }
 
     fn track_texture(u: f64, v: f64) -> f64 {

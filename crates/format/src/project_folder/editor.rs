@@ -555,6 +555,7 @@ impl RecordWriter {
             narrations: only(&project.narrations, ids),
             graphic_styles: project.graphic_styles.clone(),
             palettes: project.palettes.clone(),
+            expression_presets: project.expression_presets.clone(),
             ..Project::new(&project.name)
         };
         let mut manifest = Manifest {
@@ -735,6 +736,7 @@ pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, Sa
         graphic_styles,
         palettes,
         compositing,
+        expression_presets,
     } = project;
     Project {
         name: name.clone(),
@@ -754,6 +756,7 @@ pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, Sa
         graphic_styles: graphic_styles.clone(),
         palettes: palettes.clone(),
         compositing: compositing.clone(),
+        expression_presets: expression_presets.clone(),
     }
 }
 

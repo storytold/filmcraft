@@ -375,7 +375,23 @@ fn layer_info(layer: &Layer) -> Value {
         "outPoint": layer.out_point.0,
         "stretch": layer.stretch,
         "effects": effects,
+        "markers": layer_markers_json(&layer.markers),
     })
+}
+
+fn marker_json(m: &effectcraft_project::Marker) -> Value {
+    json!({
+        "time": m.time.0,
+        "duration": m.duration.0,
+        "comment": m.comment,
+        "protected": m.protected,
+        "chapter": m.chapter,
+        "url": m.url,
+    })
+}
+
+fn layer_markers_json(markers: &[effectcraft_project::Marker]) -> Vec<Value> {
+    markers.iter().map(marker_json).collect()
 }
 
 fn parse_matte_kind(text: &str) -> Option<MatteKind> {
@@ -403,7 +419,9 @@ pub fn properties(doc: &Value, layer_id: u64) -> Result<Vec<Value>, String> {
         let keyframes: Vec<Value> = p
             .keys
             .iter()
-            .map(|k| {
+            .enumerate()
+            .map(|(index, k)| {
+                let (handle_in, handle_out) = if p.spatial { effectcraft_keyframe::spatial_handles(&p.keys, index) } else { ([0.0; 3], [0.0; 3]) };
                 json!({
                     "time": k.time.0,
                     "value": k.value.to_json(),
@@ -412,6 +430,12 @@ pub fn properties(doc: &Value, layer_id: u64) -> Result<Vec<Value>, String> {
                     "eased": k.in_interp == Interp::Bezier || k.out_interp == Interp::Bezier,
                     "inEase": k.in_ease.iter().map(|e| json!({"speed": e.speed, "influence": e.influence})).collect::<Vec<_>>(),
                     "outEase": k.out_ease.iter().map(|e| json!({"speed": e.speed, "influence": e.influence})).collect::<Vec<_>>(),
+                    "spatialIn": k.spatial_in,
+                    "spatialOut": k.spatial_out,
+                    "spatialHandleIn": handle_in,
+                    "spatialHandleOut": handle_out,
+                    "spatialAuto": k.spatial_auto,
+                    "spatialContinuous": k.spatial_continuous,
                     "muted": k.muted,
                 })
             })
@@ -431,6 +455,7 @@ pub fn properties(doc: &Value, layer_id: u64) -> Result<Vec<Value>, String> {
             "path": path,
             "name": p.name,
             "group": group,
+            "spatial": p.spatial,
             "effectUid": effect_uid,
             "value": p.value.to_json(),
             "kind": p.value.kind_name(),
@@ -1344,6 +1369,262 @@ pub fn remove_mask(doc: &mut Value, layer_id: u64, mask_uid: u64) -> Result<(), 
     Ok(())
 }
 
+/// Edit a spatial motion-path tangent on a keyframe. `side` is `in` or `out` (or `both`),
+/// `vector` (or `x`, `y`, `z`) is the tangent relative to the key value; `continuous` mirrors
+/// the edited side on the other one, and `auto: true` returns the key to automatic tangents.
+pub fn set_key_spatial(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let target = prop_target(params)?;
+    let t = time_of(params)?.ok_or_else(|| "missing `time`".to_string())?;
+    let side = params.get("side").and_then(Value::as_str).unwrap_or("out").to_ascii_lowercase();
+    if !matches!(side.as_str(), "in" | "out" | "both") {
+        return Err(format!("unknown spatial tangent side `{side}` (in, out or both)"));
+    }
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    let prop = layer.props.prop_mut(&target).ok_or_else(|| format!("no property `{target}` on layer {layer_id}"))?;
+    if !prop.spatial {
+        return Err(format!("property `{target}` is not a spatial motion-path property"));
+    }
+    let key = prop.keys.iter_mut().find(|key| key.time == t).ok_or_else(|| format!("no keyframe at that time on `{target}`"))?;
+    if key.value.dims() < 2 {
+        return Err("spatial tangents need a 2D or 3D keyframe value".into());
+    }
+    if params.get("auto").and_then(Value::as_bool).unwrap_or(false) {
+        key.spatial_auto = true;
+        key.spatial_continuous = false;
+        key.spatial_in = [0.0; 3];
+        key.spatial_out = [0.0; 3];
+    } else {
+        let vector = if let Some(values) = params.get("vector").and_then(Value::as_array) {
+            let component = |index: usize| values.get(index).and_then(Value::as_f64).unwrap_or(0.0);
+            [component(0), component(1), values.get(2).and_then(Value::as_f64).unwrap_or(0.0)]
+        } else {
+            [
+                params.get("x").and_then(Value::as_f64).ok_or_else(|| "need `vector` or `x`, `y`".to_string())?,
+                params.get("y").and_then(Value::as_f64).ok_or_else(|| "need `vector` or `x`, `y`".to_string())?,
+                params.get("z").and_then(Value::as_f64).unwrap_or(0.0),
+            ]
+        };
+        if vector.iter().any(|value| !value.is_finite()) {
+            return Err("spatial tangent values must be finite".into());
+        }
+        let continuous = params.get("continuous").and_then(Value::as_bool).unwrap_or(false);
+        key.spatial_auto = false;
+        key.spatial_continuous = continuous;
+        match side.as_str() {
+            "in" => {
+                key.spatial_in = vector;
+                if continuous {
+                    key.spatial_out = [-vector[0], -vector[1], -vector[2]];
+                }
+            }
+            "out" => {
+                key.spatial_out = vector;
+                if continuous {
+                    key.spatial_in = [-vector[0], -vector[1], -vector[2]];
+                }
+            }
+            _ => {
+                key.spatial_in = vector;
+                key.spatial_out = vector;
+            }
+        }
+    }
+    let out = json!({
+        "time": t.0,
+        "side": side,
+        "spatialIn": key.spatial_in,
+        "spatialOut": key.spatial_out,
+        "spatialAuto": key.spatial_auto,
+        "spatialContinuous": key.spatial_continuous,
+    });
+    *doc = store_doc(&project)?;
+    Ok(out)
+}
+
+fn time_remap_prop_json(prop: &effectcraft_project::Property) -> Value {
+    json!({
+        "uid": prop.uid,
+        "path": "timeRemap",
+        "value": prop.value.to_json(),
+        "keys": prop.keys.len(),
+        "keyframes": prop.keys.iter().map(|key| json!({"time": key.time.0, "value": key.value.to_json()})).collect::<Vec<_>>(),
+    })
+}
+
+/// Enable, disable, freeze or animate a layer's Time Remap. `enabled: false` removes the Time
+/// Remap property; `freeze: true` keeps a single held source time (the current remapped time at
+/// `time`, or `seconds`); `animate: true` adds two linear keys mapping the layer duration at
+/// normal speed when the remap has no keys yet.
+pub fn set_time_remap(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let enabled = params.get("enabled").and_then(Value::as_bool);
+    let freeze = params.get("freeze").and_then(Value::as_bool).unwrap_or(false);
+    let animate = params.get("animate").and_then(Value::as_bool).unwrap_or(false);
+    if enabled == Some(false) && !freeze && !animate {
+        let layer = find_layer_mut(&mut project, layer_id)?;
+        let before = layer.markers.len();
+        let _ = before;
+        layer.props.children.retain(|node| node.match_id() != "timeRemap");
+        *doc = store_doc(&project)?;
+        return Ok(json!({"enabled": false, "frozen": false, "seconds": Value::Null, "keys": 0}));
+    }
+    let time = params.get("time").and_then(Value::as_f64).filter(|value| value.is_finite()).map(Tick::from_seconds_f64).unwrap_or(Tick::ZERO);
+    let seconds = match params.get("seconds").and_then(Value::as_f64) {
+        Some(value) if !value.is_finite() || value < 0.0 => return Err("`seconds` must be a finite time of 0 or more".into()),
+        other => other,
+    };
+    let duration = project.comp(COMP_ITEM).map(|comp| comp.duration).unwrap_or(Tick::from_seconds_f64(1.0));
+    let exists = find_layer(&project, layer_id)?.props.get("timeRemap").is_some();
+    let new_prop = if exists {
+        None
+    } else {
+        let mut next = project.next_id;
+        let prop = {
+            let mut ids = Ids(&mut next);
+            ids.prop("timeRemap", "Time Remap", KV::Scalar(seconds.unwrap_or(time.seconds())))
+        };
+        project.next_id = next;
+        Some(prop)
+    };
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    if let Some(prop) = new_prop {
+        layer.props.children.push(effectcraft_project::Node::Prop(prop));
+    }
+    let prop = layer.props.prop_mut("timeRemap").ok_or_else(|| "Time Remap property vanished".to_string())?;
+    if freeze {
+        let value = match seconds {
+            Some(value) => value,
+            None => {
+                let value = prop.value_at(time).as_f64();
+                if value.is_finite() { value.max(0.0) } else { 0.0 }
+            }
+        };
+        prop.keys.clear();
+        prop.value = KV::Scalar(value);
+        prop.expr = None;
+    } else if let Some(value) = seconds {
+        if prop.keys.is_empty() {
+            prop.value = KV::Scalar(value);
+        } else {
+            prop.set_value_at(time, KV::Scalar(value));
+        }
+    }
+    if animate && prop.keys.is_empty() {
+        let start = {
+            let value = prop.value.as_f64();
+            if value.is_finite() { value.max(0.0) } else { 0.0 }
+        };
+        let span = (duration.seconds().max(1.0)).max(1e-3);
+        prop.value = KV::Scalar(start);
+        prop.keys = vec![Keyframe::new(Tick::ZERO, KV::Scalar(start)), Keyframe::new(duration.max(Tick::from_seconds_f64(1.0)), KV::Scalar(start + span))];
+    }
+    let out = json!({
+        "enabled": true,
+        "frozen": freeze && prop.keys.is_empty(),
+        "seconds": prop.value_at(time).to_json(),
+        "keys": prop.keys.len(),
+        "property": time_remap_prop_json(prop),
+    });
+    *doc = store_doc(&project)?;
+    Ok(out)
+}
+
+fn marker_time_of(params: &Value) -> Result<Option<Tick>, String> {
+    if let Some(seconds) = params.get("time").and_then(Value::as_f64) {
+        if !seconds.is_finite() {
+            return Err("`time` must be finite".into());
+        }
+        return Ok(Some(Tick::from_seconds_f64(seconds)));
+    }
+    if let Some(ticks) = params.get("timeTicks").and_then(Value::as_i64) {
+        return Ok(Some(Tick(ticks)));
+    }
+    Ok(None)
+}
+
+/// Add a marker to a layer (`time` seconds or `timeTicks`, optional `durationSeconds`, `comment`,
+/// `protected`). Returns its sorted index and the layer's markers.
+pub fn add_marker(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let time = marker_time_of(params)?.unwrap_or(Tick::ZERO);
+    let duration = match params.get("durationSeconds").and_then(Value::as_f64) {
+        Some(value) if !value.is_finite() || value < 0.0 => return Err("`durationSeconds` must be finite and 0 or more".into()),
+        Some(value) => Tick::from_seconds_f64(value),
+        None => Tick::ZERO,
+    };
+    let marker = effectcraft_project::Marker {
+        time,
+        duration,
+        comment: params.get("comment").and_then(Value::as_str).unwrap_or("").to_string(),
+        protected: params.get("protected").and_then(Value::as_bool).unwrap_or(false),
+        ..Default::default()
+    };
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    let index = layer.markers.partition_point(|existing| existing.time < time);
+    layer.markers.insert(index, marker);
+    let markers = layer_markers_json(&layer.markers);
+    let added = markers.get(index).cloned().unwrap_or(Value::Null);
+    *doc = store_doc(&project)?;
+    Ok(json!({"index": index, "marker": added, "markers": markers}))
+}
+
+/// Edit a layer marker by sorted index (`time`/`timeTicks`, `durationSeconds`, `comment`,
+/// `protected`). Reorders markers when the time changes and returns the new index.
+pub fn set_marker(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let index = params.get("index").and_then(Value::as_u64).map(|value| value as usize).ok_or_else(|| "need `index`".to_string())?;
+    let time = marker_time_of(params)?;
+    let duration = match params.get("durationSeconds").and_then(Value::as_f64) {
+        Some(value) if !value.is_finite() || value < 0.0 => return Err("`durationSeconds` must be finite and 0 or more".into()),
+        Some(value) => Some(Tick::from_seconds_f64(value)),
+        None => None,
+    };
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    let mut marker = layer.markers.get(index).cloned().ok_or_else(|| format!("no marker {index} on layer {layer_id}"))?;
+    let old_time = marker.time;
+    if let Some(time) = time {
+        marker.time = time;
+    }
+    if let Some(duration) = duration {
+        marker.duration = duration;
+    }
+    if let Some(comment) = params.get("comment").and_then(Value::as_str) {
+        marker.comment = comment.to_string();
+    }
+    if let Some(protected) = params.get("protected").and_then(Value::as_bool) {
+        marker.protected = protected;
+    }
+    let new_index = if marker.time != old_time {
+        layer.markers.remove(index);
+        let at = layer.markers.partition_point(|existing| existing.time < marker.time);
+        layer.markers.insert(at, marker);
+        at
+    } else {
+        let marker = marker.clone();
+        layer.markers[index] = marker;
+        index
+    };
+    let markers = layer_markers_json(&layer.markers);
+    let current = markers.get(new_index).cloned().unwrap_or(Value::Null);
+    *doc = store_doc(&project)?;
+    Ok(json!({"index": new_index, "marker": current, "markers": markers}))
+}
+
+/// Remove a layer marker by sorted index.
+pub fn remove_marker(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let index = params.get("index").and_then(Value::as_u64).map(|value| value as usize).ok_or_else(|| "need `index`".to_string())?;
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    if index >= layer.markers.len() {
+        return Err(format!("no marker {index} on layer {layer_id}"));
+    }
+    layer.markers.remove(index);
+    let markers = layer_markers_json(&layer.markers);
+    *doc = store_doc(&project)?;
+    Ok(json!({"removed": index, "markers": markers}))
+}
+
 /// Set the interpolation (Linear, Hold or Bezier/Easy Ease) of a keyframe. `side` may be
 /// `both` (default), `in` or `out` to set the two sides independently.
 pub fn set_key_interpolation(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
@@ -1632,6 +1913,16 @@ pub fn update_comp_settings(doc: &mut Value, params: &Value) -> Result<Value, St
     let out = comp_settings(&store_doc(&project)?)?;
     *doc = store_doc(&project)?;
     Ok(out)
+}
+
+/// Evaluate expression text against a layer property in a document without storing it, for live
+/// validation/preview. Returns the resulting property value at `time`.
+pub fn evaluate_expression_text(doc: &Value, layer_id: u64, params: &Value, time: Tick, text: &str) -> Result<Value, String> {
+    let project = parse_doc(doc)?;
+    let target = prop_target(params)?;
+    let layer = find_layer(&project, layer_id)?;
+    let prop = layer.props.prop(&target).ok_or_else(|| format!("no property `{target}` on layer {layer_id}"))?;
+    crate::expression::evaluate_expression_for_property(&project, COMP_ITEM, layer, prop, time, text).map(|value| value.to_json())
 }
 
 /// Set a layer property (`path` like `transform/opacity`, or `uid`). With `time` and `key: true`

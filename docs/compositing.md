@@ -332,14 +332,20 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `compositing.layer.add` | `kind`: `solid`, `adjustment`, `text`, `shape`, `camera`, `light`, `null`, `composition`, `media` or `item` (with `sourceItem` for project items); optional `name`, `color`, `size`, `text`, `fontSize`, `lightKind` (`Point`, `Spot`, `Parallel`, `Ambient`, `Environment`) |
 | `compositing.layer.remove` / `.set` / `.move` / `.duplicate` | remove, edit (`name`, `visible`, `solo`, `shy`, `locked`, `adjustment`, `blend`, `parent`, `trackMatte`, `startTime`, `inPoint`, `outPoint` in seconds, `threeD`, `lightKind`), reorder (0 = top), or duplicate a layer |
 | `compositing.mask.list` / `.add` / `.set` / `.remove` | list, add (`kind`: `rectangle`, `ellipse`, `path`; `center`/`size`/`vertices`, `closed`, `inTangents`/`outTangents` per vertex, `featherPoints` `[{segment, t, radius, tension}]`, `mode`, `feather`, `expansion`, `opacity`, `inverted`), edit (vertices, tangents, feather points, mode, feather, expansion, opacity, enabled) or remove a layer mask; list entries include `pathKeys` |
-| `compositing.mask.track` | track a clip compositing layer mask over its source footage across a clip-local timeline range (`layer`, `uid?`|`mask?`, `direction`: `forward`/`backward`, `method`, `startSeconds?`/`endSeconds?`, `startFrame?`/`endFrame?`, `frames?`, `wait?`); writes mask path keyframes in one merged undo step and runs as a progress/cancel background job by default |
+| `compositing.mask.track` | track a compositing layer mask over a clip's source footage or a standalone composition's rendered frames across a local timeline range (`layer`, `uid?`|`mask?`, `direction`: `forward`/`backward`, `method`: `position`/`positionRotation`/`positionScaleRotation`, `startSeconds?`/`endSeconds?`, `startFrame?`/`endFrame?`, `frames?`, `wait?`); writes mask path keyframes in one merged undo step and runs as a progress/cancel background job by default |
 | `compositing.effect.add` / `.remove` | add by effect id or display name; remove by instance `uid` |
 | `compositing.effect.set` / `.reset` / `.move` | enable/disable (`enabled`), reset parameters and keys to defaults (keeping the instance `uid`), or reorder (`to`, 0 = first) an effect |
 | `compositing.effect.catalog` | the effect registry (id, name, category) |
 | `compositing.exposed.list` / `.add` / `.set` / `.remove` | list, expose a layer property as a simplified control, rename or remove an exposed control |
 | `compositing.tracker.list` / `.add` / `.track` / `.apply` / `.stabilize` | list, create (`rotation`/`scale` options for Transform/Stabilize), track preview frames into feature-center/confidence keys, apply the solved motion to a target layer (Position/Rotation/Scale for Transform/Stabilize, or a keyed Corner Pin effect for Affine/Perspective), or add the stabilization effect |
 | `compositing.properties` | flattened editable properties of a layer with paths, values, UI hints, key counts |
-| `compositing.expression.presets` | the expression preset catalogue (`id`, `label`, `expression`, `colorOnly`) offered by the expression field |
+| `compositing.expression.presets` | the built-in expression preset catalogue (`presets`: `id`, `label`, `expression`, `colorOnly`) and the project's saved presets (`custom`: `name`, `expression`, `colorOnly`) |
+| `compositing.expression.validate` | validate and evaluate expression text for a property without storing it (`layer`, `uid?`|`path?`, `expression`, `time?`/`timeTicks?`), returning `{valid, value, error}` for live field feedback |
+| `compositing.expressionPreset.add` / `.remove` | save or update a project expression preset (`layer`, `uid?`|`path?`, `name`, `expression`, `colorOnly?`, validated in the property's context) or remove one by `name`; stored in the project's optional `expression_presets` field |
+| `compositing.key.spatial` | edit a spatial motion-path keyframe tangent (`layer`, `uid?`|`path?`, `time`, `side`: `in`/`out`/`both`, `vector` or `x`/`y`/`z` relative to the key value, `continuous?`, `auto?`) |
+| `compositing.timeRemap` | enable, disable, freeze or animate a layer's Time Remap (`layer`, `enabled?`, `freeze?`, `animate?`, `seconds?`, `time?`) |
+| `compositing.marker.add` / `.set` / `.remove` | add, edit (time, duration, comment, protected; reorders by time) or remove a layer marker in the compositing document (`layer`, `index`, `time?`/`timeTicks?`, `durationSeconds?`, `comment?`, `protected?`) |
+| `compositing.workArea` | read (`startSeconds`, `endSeconds`) or set the compositing document's work area (`startSeconds?`, `endSeconds?`) |
 | `compositing.prop.set` | set `path` or `uid`; with `time` and `key: true` keys it; animated properties key at `time`; `expression` sets or clears (`null`/empty) a simple expression, validated against the property including recursive references and cycles |
 | `compositing.key.add` / `.remove` / `.move` / `.interp` / `.ease` | add or replace, remove, retime, set interpolation (`linear`, `hold`, `bezier`, `ease`, optional `side`: `both`, `in`, `out`) or edit separate in/out Bezier easing handles (`side`, `speed`, `influence`, optional `dimension`) |
 | `compositing.key.paste` | paste copied keys on a layer in one edit (`keys`: `[{path?|uid?, time, value, inInterp?, outInterp?, inEase?, outEase?}]`); used by the graph editor clipboard |
@@ -517,11 +523,17 @@ Current limits (stated rather than hidden):
   step), **Delete keys** / Delete / Backspace removes all selected keys together
   (`compositing.key.removeMany`, one undo step), and **Copy keys**/**Paste keys**
   (`compositing.key.copy|paste`, and Cmd/Ctrl+C/V when the graph has focus) paste copied keys at
-  the playhead on matching property paths in one undo step (`compositing.key.paste`). Keyboard
-  easing value fields remain in the strip. Spatial
-  motion-path tangents, time remap/freeze frame, layer markers and work-area handles are not
-  exposed yet. Timeline zoom/pan uses Zoom buttons and a scrollbar rather than pinch/wheel
-  gestures, and the timeline does not yet have the full native keyboard shortcut set.
+  the playhead on matching property paths in one undo step (`compositing.key.paste`). Spatial
+  motion-path properties also show a motion-path canvas (`compositing.graph.path`) with draggable
+  In/Out tangent handles (`compositing.graph.spatial.in|out.<uid>.<time>`,
+  `compositing.key.spatial`; Alt breaks a continuous tangent). The strip above the graph enables,
+  animates, freezes or disables **Time Remap** (`compositing.timeRemap.enable|animate|freeze|disable`,
+  `compositing.timeRemap`), adds/removes a layer marker at the playhead and shows draggable layer
+  markers (`compositing.graph.marker.<n>`, `compositing.marker.add|set|remove`); **Work area
+  start**/**Work area end** set the document's work area at the playhead and its edge handles
+  (`compositing.graph.workArea.start|end`) drag it (`compositing.workArea`). Keyboard easing value
+  fields remain in the strip. Timeline zoom/pan uses Zoom buttons and a scrollbar rather than
+  pinch/wheel gestures, and the timeline does not yet have the full native keyboard shortcut set.
 - **Export composition…** opens FilmCraft's Export workspace and render queue for the active
   composition sequence; EffectCraft's own `render_queue` output-module settings are not wired.
 - Tracking writes feature-center/confidence keys for the selected tracker and applies the
@@ -529,14 +541,16 @@ Current limits (stated rather than hidden):
   two or more tracked points (or the inverse motion for Stabilize), and a keyed Corner Pin
   effect for Affine/Perspective trackers. **Add stabilization effect** adds the vendored
   `ec.distort.warpstabilizer` effect whose parameters are edited in Controls. Roto contour mask
-  tracking is available on a clip's compositing document: `compositing.mask.track {clip?,
-  layer, uid?|mask?, direction?, method?, startSeconds?/endSeconds?/startFrame?/endFrame?,
-  frames?, wait?}` follows the clip's source footage across the clip-local timeline range and
-  writes the solved mask paths as mask path keyframes (`pathKeys` in `compositing.mask.list`),
-  one merged undo step; the Masks section of Controls has Start/End fields, **Track mask**,
-  **Track backward** and **Stop tracking** (`compositing.mask.track.start|end`,
-  `compositing.mask.track.backward`, `compositing.mask.track.stop`). It tracks clip footage and
-  therefore needs a clip with media; a standalone composition has no source footage to track.
+  tracking is available on a clip's compositing document or a standalone composition:
+  `compositing.mask.track {clip?|composition?|item?, layer, uid?|mask?, direction?, method?,
+  startSeconds?/endSeconds?/startFrame?/endFrame?, frames?, wait?}` follows clip footage or the
+  composition's rendered frames across the local timeline range and writes the solved mask paths
+  as mask path keyframes (`pathKeys` in `compositing.mask.list`), one merged undo step; the
+  Masks section of Controls has Start/End fields, a **Track method** picker, **Track mask**,
+  **Track backward** and **Stop tracking** (`compositing.mask.track.start|end|method`,
+  `compositing.mask.track.backward`, `compositing.mask.track.stop`). A clip needs media; a
+  standalone composition renders its layers at each frame and works when the picture under the
+  mask has detail to track.
 - Exposed controls are stored in the composition's `essential` model and shown in the Controls
   panel; per-instance overrides on nested composition layers remain unavailable because those
   layers are host-resolved footage layers.
@@ -555,12 +569,17 @@ Current limits (stated rather than hidden):
   `distance`, `normalize`, `rgb`, `rgba` and `hsv` (rgb fills a four-channel color with alpha 1).
   The expression field completes variables and constants, functions (inserting `(`), layer
   names and property paths inside `layer("…","…")`, and exposed control names inside
-  `exposed("…")`; Tab or Enter accepts the highlighted suggestion. Presets
+  `exposed("…")`; Tab or Enter accepts the highlighted suggestion. While the field is focused,
+  `compositing.expression.validate` checks the draft and shows a live error or evaluated
+  **Preview** (`compositing.expr.<uid>.status`). Built-in presets
   (`compositing.expression.presets`) are **Oscillate** (`value + sin(time * 2) * 10`),
   **Fade In** (`value * clamp(time, 0, 1)`), **Fade Out**
   (`value * clamp(compDuration - time, 0, 1)`), **Pulse** (`value * (0.5 + 0.5 * sin(time * 6))`),
   **Time ramp** (`value + time * 10`) and, on color properties, **Hue cycle**
-  (`hsv(time * 60, 1, 1)`). Expressions are validated on set in the property's project context
+  (`hsv(time * 60, 1, 1)`). The **Preset name** field with **Save preset**/**Remove preset**
+  (`compositing.expr.<uid>.preset.name|save|remove`, `compositing.expressionPreset.add|remove`)
+  keeps user presets in the project (`expression_presets`, an optional field ignored by older
+  builds) and adds them to the picker. Expressions are validated on set in the property's project context
   (syntax, unknown names, missing layers/controls, recursive references, result dimension and
   finiteness) and rendered through the host; empty or `null` clears one. Strings as results,
   footage, loops, random values and the rest of the EffectCraft expression language are not

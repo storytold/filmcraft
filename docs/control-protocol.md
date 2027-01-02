@@ -184,10 +184,11 @@ accepts `camera`, `light` (`lightKind`), `null`, `composition`, `media` and `ite
 `compositing.mask.list` / `.add` / `.set` /
 `.remove` (rectangle, ellipse, path masks; vertices, closed, `inTangents`/`outTangents`,
 `featherPoints` `[{segment, t, radius, tension}]`, mode, feather, expansion, opacity; list
-includes `pathKeys`), `compositing.mask.track` (track a clip compositing layer mask over its
-source footage across a clip-local timeline range `startSeconds`/`endSeconds` or playhead
-direction/frames, writing mask path keyframes; background job with `wait` and progress/cancel;
-needs a clip with media),
+includes `pathKeys`), `compositing.mask.track` (track a compositing layer mask over a clip's
+source footage or a standalone composition's rendered frames across a local timeline range
+`startSeconds`/`endSeconds` or playhead direction/frames with `method`
+`position`/`positionRotation`/`positionScaleRotation`, writing mask path keyframes; background
+job with `wait` and progress/cancel),
 `compositing.exposed.list` / `.add` / `.set` / `.remove` (exposed property controls),
 `compositing.tracker.list` / `.add` (`rotation`/`scale` options) / `.track` / `.apply`
 (applies Position/Rotation/Scale or a keyed Corner Pin effect for Affine/Perspective) /
@@ -195,9 +196,13 @@ needs a clip with media),
 `compositing.properties` / `.prop.set` (tracker keyframes live in the same property tree),
 `compositing.effect.add {effect}` / `.remove {uid}` / `.set {uid, enabled}` /
 `.reset {uid}` / `.move {uid, to}` / `.catalog`,
-`compositing.properties {layer}` (properties carry `group`, `effectUid` and keyframe
-interpolation fields), `compositing.expression.presets` (the preset catalogue: `id`, `label`,
-`expression`, `colorOnly`), `compositing.prop.set {layer, path?|uid?, value?, time?, key?, expression?}` (`expression`
+`compositing.properties {layer}` (properties carry `group`, `effectUid`, `spatial`, and keyframe
+interpolation, ease and spatial tangent fields), `compositing.expression.presets` (built-in
+`presets`: `id`, `label`, `expression`, `colorOnly`; project-saved `custom`: `name`,
+`expression`, `colorOnly`), `compositing.expression.validate {layer, uid?|path?, expression,
+time?}` (`{valid, value, error}` without storing), `compositing.expressionPreset.add {layer,
+uid?|path?, name, expression, colorOnly?}` / `.remove {name}` (project presets stored in the
+optional project field `expression_presets`), `compositing.prop.set {layer, path?|uid?, value?, time?, key?, expression?}` (`expression`
 sets/clears a validated expression on numeric properties: `value`, `time`, `layerTime`,
 `compWidth`, `compHeight`, `compDuration`, `frameRate`, `pi`, `e`, strings, `layer("Layer","path")`,
 `exposed("Control")`, `+ - * / % ^`, `value[i]`, and functions `abs sin cos tan sqrt floor ceil
@@ -207,7 +212,7 @@ recursively and cycles or chains deeper than 32 levels are refused), `compositin
 inInterp?, outInterp?, inEase?, outEase?}]}`, `compositing.key.moveMany {layer,
 moves:[{uid, fromTicks, toTicks}]}` and `compositing.key.removeMany {layer, keys:[{uid,
 timeTicks}]}` (batch edits in one undo step),
-`compositing.key.add` / `.remove` / `.move` / `.interp` (linear, hold, bezier, ease; `side` both/in/out) / `.ease` (`side`, `speed`, `influence`, optional `dimension`),
+`compositing.key.add` / `.remove` / `.move` / `.interp` (linear, hold, bezier, ease; `side` both/in/out) / `.ease` (`side`, `speed`, `influence`, optional `dimension`) / `.spatial` (`side`, `vector` or `x`/`y`/`z`, `continuous`, `auto`), `compositing.timeRemap {layer, enabled?, freeze?, animate?, seconds?, time?}`, `compositing.marker.add` / `.set` / `.remove` (layer markers at `time`/`timeTicks` with duration, comment, protected; sorted by time), `compositing.workArea {startSeconds?, endSeconds?}` (read when both omitted),
 `compositing.layer.transform {x?, y?, scaleX?,
 scaleY?, rotation?, opacity?}` and `compositing.layer.box {time?}`. `clip` defaults to the
 Timeline selection; times are clip-local seconds. `composition` (or `item`) targets a standalone
