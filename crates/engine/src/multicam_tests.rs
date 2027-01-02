@@ -509,6 +509,28 @@ fn multicam_from_clips_selected_in_the_timeline() {
     assert!(r["item"].as_u64().is_some(), "{r}");
 }
 
+#[test]
+fn merging_sound_alone_keeps_the_reference_audio() {
+    let mut s = Session::default();
+    let sound = |s: &mut Session| ItemId(s.execute("file.newOfflineFile", json!({"video": false, "audio": true})).unwrap()["item"].as_u64().unwrap());
+    let (reference, other) = (sound(&mut s), sound(&mut s));
+    let r = on_items(&mut s, "clip.mergeClips", &[reference, other], json!({"method": "in", "offset": 2, "removeVideoAudio": true})).unwrap();
+    let id = ItemId(r["item"].as_u64().unwrap());
+    let q = s.project.sequence(id).unwrap();
+    assert!(q.video_tracks.is_empty());
+    assert_eq!(q.audio_tracks.len(), 2);
+    let merged = q.merged.as_ref().unwrap();
+    assert_eq!(merged.video, None);
+    assert_eq!(merged.audio, vec![reference, other]);
+    let a = find_clip(q, reference, false);
+    let b = find_clip(q, other, false);
+    assert_eq!(a.link, b.link);
+    assert!(a.link.is_some());
+    assert_eq!(b.start - a.start, q.settings.frame_rate.tick_of(2));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.item(id).is_none());
+}
+
 /// Merge Clips of sound alone runs at the rate its reference plays at: an Interpret Footage rate
 /// stored on sound alone, which a loaded project or an interchange import can hold, places the
 /// sync as it does on a clip with picture.

@@ -595,7 +595,8 @@ fn merge_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| format!("{} - Merged", clips[0].name));
     let video = videos.first().map(|_| clips[0].item);
     let vid_audio = video.is_some() && has_a(&clips[0]) && !remove_video_audio;
-    let audio_items: Vec<usize> = (1..clips.len()).collect();
+    // Only skip the reference here when its picture and optional sound are placed separately.
+    let audio_items: Vec<usize> = (video.is_some() as usize..clips.len()).collect();
     let sounding = audio_items.iter().map(|&i| clips[i].item).chain(vid_audio.then(|| clips[0].item));
     let n_audio = sounding.map(|item| audio_clips(&s.project, item).len()).sum();
     check_audio_tracks(cmd, n_audio)?;
