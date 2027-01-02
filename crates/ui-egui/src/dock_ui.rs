@@ -363,6 +363,8 @@ impl FilmcraftApp {
         // production framed it.
         let config = DockConfig::default()
             .tab_look(PanelTabLook::Underline)
+            // The shared strip ties middle-click closing to the tab's close affordance.
+            .tab_close_buttons(true)
             .panel_menu_icon(craft::behavior::IconId::new("menu"))
             // The three-line mark at the icon size, as production's 12 × 9 hamburger beside the tabs.
             .panel_menu_glyphs(craft::ui::style::GlyphRole::Tool)
@@ -512,12 +514,11 @@ impl FilmcraftApp {
         crate::sequence_tabs::apply(self, &ctx, seq_events);
     }
 
-    /// The Timeline's tabs stand for its open sequences: a close from the dock area (Close Panel,
-    /// a group, window or Close Other Panels item) that would remove the Timeline while a sequence
-    /// is open closes the active sequence instead, and the Timeline stays. The other panels the
-    /// action covers still close.
+    /// A group or window close that includes Timeline closes the active sequence
+    /// and keeps Timeline. Closing the panel tab itself must leave sequences open.
+    /// Each sequence has its own close control beside the panel tab.
     fn close_keeping_timeline(&mut self, action: Action<PanelKind>) -> Vec<Action<PanelKind>> {
-        if self.session.state.active_sequence.is_none() {
+        if self.session.state.active_sequence.is_none() || matches!(action, Action::Close { panel: PanelKind::Timeline, .. }) {
             return vec![action];
         }
         let closed = match self.ui.dock.closed_by(&action) {
