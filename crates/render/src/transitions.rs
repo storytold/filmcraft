@@ -21,6 +21,7 @@
 //! Morph Cut morphs with dense optical flow ([`crate::flow`]) but has no face tracking, and the
 //! Smart Tools / Text transitions are procedural stand-ins (no content analysis, no typed text).
 
+use filmcraft_project::effect::REFERENCE_FADE;
 use filmcraft_project::{EffectInstance, ParamValue};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
@@ -106,13 +107,48 @@ fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern:
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
 }
 
-/// Audio crossfade gains (out, in) for progress p.
-pub fn audio_gains(kind: &str, p: f32) -> (f32, f32) {
-    match kind {
-        "constant_gain" => (1.0 - p, p),
-        "exponential_fade" => ((1.0 - p).powi(3), 1.0 - (1.0 - p).powi(3)),
-        _ => ((p * std::f32::consts::FRAC_PI_2).cos(), (p * std::f32::consts::FRAC_PI_2).sin()),
+/// An audio transition's gain curve, resolved once per transition (not per sample).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioCurve {
+    ConstantPower,
+    ConstantGain,
+    /// Exponential Fade made since #6468 (the `reference_fade` flag): symmetric.
+    ExponentialFade,
+    /// Exponential Fade saved before #6468 (no flag): the incoming side rises at once.
+    SavedExponentialFade,
+}
+
+impl AudioCurve {
+    /// The curve transition `e` draws.
+    pub fn of(e: &EffectInstance) -> Self {
+        match e.effect.as_str() {
+            "constant_gain" => Self::ConstantGain,
+            "exponential_fade" if matches!(e.param(REFERENCE_FADE).map(|flag| &flag.value), Some(ParamValue::Bool(true))) => Self::ExponentialFade,
+            "exponential_fade" => Self::SavedExponentialFade,
+            _ => Self::ConstantPower,
+        }
     }
+}
+
+/// Audio crossfade gains (out, in) of `curve` at progress p.
+pub fn audio_gains(curve: AudioCurve, p: f32) -> (f32, f32) {
+    match curve {
+        AudioCurve::ConstantGain => (1.0 - p, p),
+        AudioCurve::SavedExponentialFade => ((1.0 - p).powi(3), 1.0 - (1.0 - p).powi(3)),
+        AudioCurve::ExponentialFade => (exponential_fade_gain(p), exponential_fade_gain(1.0 - p)),
+        AudioCurve::ConstantPower => ((p * std::f32::consts::FRAC_PI_2).cos(), (p * std::f32::consts::FRAC_PI_2).sin()),
+    }
+}
+
+/// Exponential Fade's outgoing gain: an exponential decay e^(−3.5p), shifted and scaled so it runs
+/// from exactly 1 at p = 0 to exactly 0 at p = 1. The incoming side is its mirror image, so both
+/// sides are about −16.6 dB at the middle. The rate was fitted to a sample-accurate measurement of
+/// the reference's fade (least squares on both tones in 2 ms windows, not the coarser 20 ms table
+/// in #6468); the curve matches that measurement within 0.01 dB down to −30 dB.
+fn exponential_fade_gain(p: f32) -> f32 {
+    const RATE: f32 = 3.5;
+    let end = (-RATE).exp();
+    (((-RATE * p).exp() - end) / (1.0 - end)).max(0.0)
 }
 
 // ---------------------------------------------------------------------------------------------

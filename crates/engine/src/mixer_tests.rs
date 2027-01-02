@@ -551,6 +551,30 @@ fn default_audio_transition_is_used_by_apply() {
     assert_eq!(tr[0].effect.effect, "exponential_fade");
 }
 
+/// #6468: a new Exponential Fade carries the hidden `reference_fade` flag (the symmetric curve),
+/// `sequence.setTransition` refuses to set it, and Reset keeps a transition saved before the
+/// change without it, so it sounds as it did.
+#[test]
+fn reset_leaves_a_saved_exponential_fade_on_its_curve() {
+    let mut s = demo();
+    let clip = a1(&s).items[1].id.0;
+    let id = s.execute("sequence.applyAudioTransition", json!({"clip": clip, "effect": "exponential_fade"})).unwrap()["transition"].as_u64().unwrap();
+    let flag = |s: &Session| a1(s).transitions.iter().find(|t| t.id.0 == id).unwrap().effect.params.get("reference_fade").map(|p| p.value.clone());
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)));
+    assert!(s.execute("sequence.setTransition", json!({"transition": id, "params": {"reference_fade": false}})).is_err());
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)), "Reset keeps a new fade on the new curve");
+    // a transition saved before the change: no flag
+    s.edit_sequence("Old Exponential Fade", |q, _, _| {
+        let tr = q.audio_tracks[0].transitions.iter_mut().find(|t| t.id.0 == id).unwrap();
+        tr.effect.params.remove("reference_fade");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert!(flag(&s).is_none(), "Reset gave the saved fade the new curve");
+}
+
 // ------------------------------------------------------------------------------------- Audio Clip Mixer automation
 
 /// The first clip on A1 and a time range well inside it.

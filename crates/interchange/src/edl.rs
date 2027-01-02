@@ -795,6 +795,9 @@ pub(crate) fn export(p: &Project, seq_id: ItemId, opts: &ExportOptions, report: 
         }
     }
 
+    crate::warn_saved_fades(tracks.iter().map(|&(kind, idx, _)| &seq.tracks(kind)[idx]), report, opts.edl.effect_names);
+    crate::warn_saved_bars(tracks.iter().map(|&(kind, idx, _)| &seq.tracks(kind)[idx]), report, opts.edl.effect_names);
+    crate::warn_saved_brighter(tracks.iter().map(|&(kind, idx, _)| &seq.tracks(kind)[idx]), report, opts.edl.effect_names);
     for (kind, idx, ch) in tracks {
         let context = TrackExport { kind, index: idx, channel: ch, track: &seq.tracks(kind)[idx], rate };
         events.extend(track_events(&mut x, &context, report));
@@ -879,7 +882,13 @@ fn edl_transition(e: &filmcraft_project::EffectInstance, report: &mut Report) ->
             }
         }
         _ => {
-            report.info(format!("transition \"{}\" written as a dissolve with an EFFECT NAME comment", transition_name(e)));
+            // The EFFECT NAME comment is written only when `effect_names` is on (see the callers);
+            // with it off this effect is just `D` and reads back as the plain dissolve, so do not
+            // promise a comment that is not written.
+            report.info(format!(
+                "transition \"{}\" written as a plain dissolve (D), with an EFFECT NAME comment only when effect names are on",
+                transition_name(e)
+            ));
             ("D".into(), name)
         }
     }
@@ -981,6 +990,132 @@ AUD 2\n\
         assert!(shared_edl::parse_event_line("* comment").is_none());
         assert!(shared_edl::parse_tc("01;00;00;02").unwrap().df);
     }
+    /// EDL export/read-back with EFFECT NAME on and off, for a saved (pre-flag) and a current
+    /// Exponential Fade. With names on, the name round-trips and the warning is the curve one;
+    /// with names off only `D` is written, so audio reads back Constant Power and video Cross
+    /// Dissolve, and the warning says so for both variants instead of promising the current curve.
+    #[test]
+    fn edl_effect_names_on_and_off_round_trip_saved_and_current_fades() {
+        const TWO_CUTS: &str = "TITLE: Fades\nFCM: NON-DROP FRAME\n\
+001  A001     A     C        00:00:00:00 00:00:04:00 01:00:00:00 01:00:04:00\n\
+002  A001     A     C        01:00:03:00 01:00:04:00 01:00:03:00 01:00:04:00\n\
+002  A002     A     D 010    00:00:00:00 00:00:04:00 01:00:04:00 01:00:08:00\n";
+        let (mut imp, _) = crate::import(TWO_CUTS.as_bytes(), Format::Edl, None).unwrap();
+        let seq_id = imp.sequences[0];
+        let seq = imp.project.sequence_mut(seq_id).unwrap();
+        assert_eq!(seq.audio_tracks[0].transitions.len(), 1);
+        let make = |saved: bool| {
+            let mut e = find_effect("exponential_fade").unwrap().instance();
+            if saved {
+                e.params.remove(filmcraft_project::effect::REFERENCE_FADE);
+            }
+            e
+        };
+        let firsts: Vec<(bool, bool)> = vec![(true, true), (true, false), (false, true), (false, false)];
+        for (saved, names) in firsts {
+            let seq = imp.project.sequence_mut(seq_id).unwrap();
+            seq.audio_tracks[0].transitions[0].effect = make(saved);
+            let mut opts = ExportOptions::default();
+            opts.edl.effect_names = names;
+            opts.edl.audio_tracks = vec![0];
+            opts.edl.video_track = None;
+            let (bytes, report) = crate::export(&imp.project, seq_id, Format::Edl, &opts).unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            assert_eq!(text.contains("EFFECT NAME"), names, "saved={saved} names={names}:\n{text}");
+            if names {
+                assert!(text.contains("EFFECT NAME: EXPONENTIAL FADE"), "saved={saved}:\n{text}");
+                if saved {
+                    assert!(report.mentions("gets the current curve"), "saved={saved}: {report:?}");
+                } else {
+                    assert!(!report.mentions("Exponential Fade"), "current fade should not warn: {report:?}");
+                }
+            } else {
+                // Names off loses the effect identity of saved and current fades alike: only `D`
+                // is written, so the warning must say so for both, not just the saved variant.
+                assert!(report.mentions("reads back as Constant Power on audio"), "saved={saved}: {report:?}");
+                assert!(!report.mentions("gets the current curve"), "saved={saved}: {report:?}");
+            }
+            let (back, _) = crate::import(text.as_bytes(), Format::Edl, None).unwrap();
+            let back_seq = back.project.sequence(back.sequences[0]).unwrap();
+            let got = &back_seq.audio_tracks[0].transitions[0].effect;
+            assert_eq!(got.effect, if names { "exponential_fade" } else { "constant_power" }, "saved={saved} names={names}");
+            if names && saved {
+                // The name is read back, so the current curve flag is applied on import.
+                assert_eq!(got.params.get(filmcraft_project::effect::REFERENCE_FADE).map(|p| &p.value), Some(&ParamValue::Bool(true)));
+            }
+        }
+    }
+
+    /// The two video effects, saved (pre-flag) and current (flagged), with EFFECT NAME on and off.
+    /// On: the name round-trips and only the saved variant warns, about the shape/comparison it
+    /// gains on read back. Off: only `D` is written, so both variants read back as Cross Dissolve
+    /// and the loss warning must fire for both, naming Cross Dissolve, not the saved shape change.
+    #[test]
+    fn edl_effect_names_on_and_off_round_trip_saved_and_current_video_effects() {
+        const TWO_CUTS: &str = "TITLE: Video effects\nFCM: NON-DROP FRAME\n\
+001  V001     V     C        00:00:00:00 00:00:04:00 01:00:00:00 01:00:04:00\n\
+002  V001     V     C        01:00:03:00 01:00:04:00 01:00:03:00 01:00:04:00\n\
+002  V002     V     D 010    00:00:00:00 00:00:04:00 01:00:04:00 01:00:08:00\n";
+        let (mut imp, _) = crate::import(TWO_CUTS.as_bytes(), Format::Edl, None).unwrap();
+        let seq_id = imp.sequences[0];
+        let seq = imp.project.sequence_mut(seq_id).unwrap();
+        assert_eq!(seq.video_tracks[0].transitions.len(), 1);
+        // (effect id, reference flag, EFFECT NAME text, saved-warning needle, read-back effect)
+        let cases: Vec<(&str, &str, &str, &str, &str)> = vec![
+            ("iris_cross", filmcraft_project::effect::REFERENCE_BARS, "EFFECT NAME: IRIS CROSS", "gets full-length bars", "iris_cross"),
+            (
+                "non_additive_dissolve",
+                filmcraft_project::effect::REFERENCE_BRIGHTER,
+                "EFFECT NAME: NON-ADDITIVE DISSOLVE",
+                "keeps the brighter clip throughout",
+                "non_additive_dissolve",
+            ),
+        ];
+        for (id, flag, effect_name, saved_needle, round_tripped) in cases {
+            let make = |saved: bool| {
+                let mut e = find_effect(id).unwrap().instance();
+                if saved {
+                    e.params.remove(flag);
+                }
+                e
+            };
+            for saved in [true, false] {
+                for names in [true, false] {
+                    let seq = imp.project.sequence_mut(seq_id).unwrap();
+                    seq.video_tracks[0].transitions[0].effect = make(saved);
+                    let mut opts = ExportOptions::default();
+                    opts.edl.effect_names = names;
+                    opts.edl.audio_tracks = vec![];
+                    opts.edl.video_track = Some(0);
+                    let (bytes, report) = crate::export(&imp.project, seq_id, Format::Edl, &opts).unwrap();
+                    let text = String::from_utf8(bytes).unwrap();
+                    assert_eq!(text.contains("EFFECT NAME"), names, "id={id} saved={saved} names={names}:\n{text}");
+                    if names {
+                        assert!(text.contains(effect_name), "id={id} saved={saved}:\n{text}");
+                        if saved {
+                            assert!(report.mentions(saved_needle), "id={id} saved={saved}: {report:?}");
+                        } else {
+                            assert!(!report.mentions("Cross Dissolve"), "current {id} should not warn: {report:?}");
+                        }
+                    } else {
+                        // Both variants lose their identity without a name: `D` alone reads back
+                        // as Cross Dissolve, so the warning must fire for saved and current alike.
+                        assert!(report.mentions("reads back as Cross Dissolve"), "id={id} saved={saved}: {report:?}");
+                        assert!(!report.mentions(saved_needle), "id={id} saved={saved}: {report:?}");
+                    }
+                    let (back, _) = crate::import(text.as_bytes(), Format::Edl, None).unwrap();
+                    let back_seq = back.project.sequence(back.sequences[0]).unwrap();
+                    let got = &back_seq.video_tracks[0].transitions[0].effect;
+                    assert_eq!(got.effect, if names { round_tripped } else { "cross_dissolve" }, "id={id} saved={saved} names={names}");
+                    if names && saved {
+                        // The name is read back, so the current-variant flag is applied on import.
+                        assert_eq!(got.params.get(flag).map(|p| &p.value), Some(&ParamValue::Bool(true)), "id={id}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn shared_parser_preserves_filmcraft_diagnostic_budget() {
         let text = (0..crate::MAX_REPORT_ENTRIES + 10).map(|i| format!("unrecognized-{i}\n")).collect::<String>();

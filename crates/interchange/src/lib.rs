@@ -50,6 +50,68 @@ use serde::{Deserialize, Serialize};
 pub use common::{file_url_to_path, path_to_file_url, resolve_path};
 pub use comp::ExtractedMedia;
 
+/// The sequences the XML writers (FCP7 XML, FCPXML) put in their file: `root` and each sequence a
+/// clip reaches (through subclips too), every sequence once however many clips use it. They write a
+/// nested child at any depth, so the visited set is the only limit. Bins and sequences no clip
+/// reaches are not written, so they are not here. AAF has a depth limit and reuses a nested
+/// composition, so it takes the sequences its composition builder wrote instead (`comp::from_project`).
+fn written_sequences(project: &Project, root: ItemId) -> Vec<&Sequence> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match project.items.get(&id).map(|item| &item.kind) {
+            Some(filmcraft_project::ItemKind::Sequence(seq)) => {
+                out.push(seq.as_ref());
+                pending.extend(seq.all_tracks().flat_map(|t| &t.items).map(|c| c.item));
+            }
+            Some(filmcraft_project::ItemKind::Subclip { parent, .. }) => pending.push(*parent),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn saved_fade(effect: &EffectInstance) -> bool {
+    filmcraft_project::effect::has_reference_fade(&effect.effect)
+        && !matches!(effect.param(filmcraft_project::effect::REFERENCE_FADE).map(|p| &p.value), Some(ParamValue::Bool(true)))
+}
+
+/// The warning for each Exponential Fade saved with FilmCraft's earlier curve that an export writes.
+const SAVED_FADE_WARN: &str =
+    "An Exponential Fade from an older project uses FilmCraft's earlier curve; it gets the current curve when this file is read back.";
+
+/// EDL, FCP7 XML, AAF and OMF name an Exponential Fade without its curve, and one read back from
+/// them gets the current curve (`filmcraft_project::effect::REFERENCE_FADE`). Warn once for each
+/// transition on the exported `tracks` saved before that curve (no flag), whose sound changes.
+/// An EDL without EFFECT NAME comments writes only `D`, so the effect is not named at all on
+/// read back: audio becomes Constant Power and video Cross Dissolve, not an Exponential Fade.
+///
+/// The warning for each Exponential Fade (saved or current) that an EDL without EFFECT NAME
+/// comments loses: only `D` is written, so it reads back as Constant Power on audio and Cross
+/// Dissolve on video, not as an Exponential Fade.
+const UNNAMED_FADE_WARN: &str = "An Exponential Fade is written as a plain dissolve (D) with no EFFECT NAME comment; it reads back as Constant Power on audio and Cross Dissolve on video, not as an Exponential Fade.";
+
+/// Whether an Exponential Fade on `tracks` loses its identity when no EFFECT NAME comment is
+/// written: a saved one loses its curve and its name, a current one loses its name alone.
+/// Used by `warn_saved_fades` only, when `effect_names` is off.
+fn unnamed_fade(effect: &EffectInstance) -> bool {
+    filmcraft_project::effect::has_reference_fade(&effect.effect)
+}
+
+fn warn_saved_fades<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report, effect_names: bool) {
+    if effect_names {
+        let saved = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| saved_fade(&t.effect)).count();
+        report.push_n(Level::Warning, SAVED_FADE_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
+        return;
+    }
+    let unnamed = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| unnamed_fade(&t.effect)).count();
+    report.push_n(Level::Warning, UNNAMED_FADE_WARN, u32::try_from(unnamed).unwrap_or(u32::MAX));
+}
+
 /// Warn once when an export cannot carry exact marker metadata, including nested/source markers.
 fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut Report) {
     if !project.custom_colors.is_empty() {
@@ -89,6 +151,42 @@ fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut R
             return;
         }
     }
+}
+
+fn saved_bars(effect: &EffectInstance) -> bool {
+    filmcraft_project::effect::has_reference_bars(&effect.effect)
+        && !matches!(effect.param(filmcraft_project::effect::REFERENCE_BARS).map(|p| &p.value), Some(ParamValue::Bool(true)))
+}
+
+/// The warning for each Iris Cross saved with its earlier cross that an export writes.
+const SAVED_BARS_WARN: &str = "An Iris Cross from an older project grows its cross from the centre; it gets full-length bars when this file is read back.";
+
+/// EDL, FCP7 XML, FCPXML and AAF name an Iris Cross without its shape, and one read back from them
+/// gets full-length bars (`filmcraft_project::effect::REFERENCE_BARS`). Warn once for each
+/// transition on the exported `tracks` saved before that change (no flag), whose picture changes.
+/// An EDL without EFFECT NAME comments writes only `D`, so an Iris Cross is not named at all on
+/// read back: it becomes Cross Dissolve, not an Iris Cross.
+///
+/// The warning for each Iris Cross (saved or current) that an EDL without EFFECT NAME comments
+/// loses: only `D` is written, so it reads back as Cross Dissolve, not as an Iris Cross.
+const UNNAMED_BARS_WARN: &str =
+    "An Iris Cross is written as a plain dissolve (D) with no EFFECT NAME comment; it reads back as Cross Dissolve, not as an Iris Cross.";
+
+/// Whether an Iris Cross on `tracks` loses its identity when no EFFECT NAME comment is written:
+/// a saved one loses its shape and its name, a current one loses its name alone.
+/// Used by `warn_saved_bars` only, when `effect_names` is off.
+fn unnamed_bars(effect: &EffectInstance) -> bool {
+    filmcraft_project::effect::has_reference_bars(&effect.effect)
+}
+
+fn warn_saved_bars<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report, effect_names: bool) {
+    if effect_names {
+        let saved = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| saved_bars(&t.effect)).count();
+        report.push_n(Level::Warning, SAVED_BARS_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
+        return;
+    }
+    let unnamed = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| unnamed_bars(&t.effect)).count();
+    report.push_n(Level::Warning, UNNAMED_BARS_WARN, u32::try_from(unnamed).unwrap_or(u32::MAX));
 }
 
 /// An interchange format.
@@ -481,6 +579,44 @@ pub(crate) fn bound_start_timecodes(imported: &mut Imported, report: &mut Report
             }
         }
     }
+}
+
+fn saved_brighter(effect: &EffectInstance) -> bool {
+    filmcraft_project::effect::has_reference_brighter(&effect.effect)
+        && !matches!(effect.param(filmcraft_project::effect::REFERENCE_BRIGHTER).map(|p| &p.value), Some(ParamValue::Bool(true)))
+}
+
+/// The warning for each Non-Additive Dissolve saved with its earlier fades that an export writes.
+const SAVED_BRIGHTER_WARN: &str = "A Non-Additive Dissolve from an older project fades each clip before keeping the brighter one; it keeps the brighter clip throughout when this file is read back.";
+
+/// EDL, FCP7 XML, FCPXML and AAF name a Non-Additive Dissolve without how it compares, and one read
+/// back from them keeps the brighter clip throughout (`filmcraft_project::effect::REFERENCE_BRIGHTER`).
+/// Warn once for each transition on the exported `tracks` saved before that change (no flag), whose
+/// picture changes.
+/// An EDL without EFFECT NAME comments writes only `D`, so a Non-Additive Dissolve is not named
+/// at all on read back: it becomes Cross Dissolve, not a Non-Additive Dissolve.
+///
+/// The warning for each Non-Additive Dissolve (saved or current) that an EDL without EFFECT NAME
+/// comments loses: only `D` is written, so it reads back as Cross Dissolve, not as a
+/// Non-Additive Dissolve.
+const UNNAMED_BRIGHTER_WARN: &str =
+    "A Non-Additive Dissolve is written as a plain dissolve (D) with no EFFECT NAME comment; it reads back as Cross Dissolve, not as a Non-Additive Dissolve.";
+
+/// Whether a Non-Additive Dissolve on `tracks` loses its identity when no EFFECT NAME comment is
+/// written: a saved one loses its comparison and its name, a current one loses its name alone.
+/// Used by `warn_saved_brighter` only, when `effect_names` is off.
+fn unnamed_brighter(effect: &EffectInstance) -> bool {
+    filmcraft_project::effect::has_reference_brighter(&effect.effect)
+}
+
+fn warn_saved_brighter<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report, effect_names: bool) {
+    if effect_names {
+        let saved = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| saved_brighter(&t.effect)).count();
+        report.push_n(Level::Warning, SAVED_BRIGHTER_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
+        return;
+    }
+    let unnamed = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| unnamed_brighter(&t.effect)).count();
+    report.push_n(Level::Warning, UNNAMED_BRIGHTER_WARN, u32::try_from(unnamed).unwrap_or(u32::MAX));
 }
 
 fn decode_text(bytes: &[u8]) -> String {
