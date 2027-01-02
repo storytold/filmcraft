@@ -93,6 +93,11 @@ expose the analytic curves for the graphical effect editors. Modulation effects 
 at the beginning of a chain, so a random-access render may differ in LFO phase from continuous
 playback.
 
+Pitch Shifter starts as a one-frame delay at zero semitones, using the same latency as
+its phase vocoder. The first pitch change restores the overlap and phase history from
+the last input frame. Returning to zero keeps the vocoder running so it retains the
+accumulated phase. Reset at zero restores the plain delay.
+
 `effects::premiere_tests` checks every effect: neutral settings are (delayed) identity, output is
 deterministic and latency constant (impulse lands at `latency()`), plus a level / frequency-response
 test on generated tones, noise or impulses and a realtime-factor floor.

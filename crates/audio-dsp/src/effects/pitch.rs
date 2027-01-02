@@ -45,6 +45,8 @@ pub struct PitchShifter {
     target_ratio: f32,
     /// Ratio used by the current frame (glides per frame towards the target).
     ratio: f32,
+    /// Only until the first shift. Gliding back to unity keeps accumulated phase rotations.
+    delay_only: bool,
 }
 
 /// Wrap a phase to (−π, π].
@@ -70,9 +72,34 @@ impl PitchShifter {
             scratch: Scratch { mag: vec![0.0; bins], out_re: vec![0.0; bins], out_im: vec![0.0; bins], peaks: Vec::with_capacity(bins) },
             target_ratio: 1.0,
             ratio: 1.0,
+            delay_only: true,
         };
         s.apply_params(true);
         s
+    }
+
+    /// At unity each frame is the windowed input, with no phase rotation. Recover the
+    /// previous spectrum and the parts of its overlap still due, even mid-hop. No replay
+    /// or extra delay buffer is needed. The first hop already has its full weight.
+    fn leave_delay(&mut self) {
+        for (channel, state) in self.stft.iter_mut().zip(&mut self.state) {
+            let frame = channel.pending_frame();
+            self.spec.analyse(frame);
+            let bins = self.n / 2 + 1;
+            state.last_re.copy_from_slice(&self.spec.re[..bins]);
+            state.last_im.copy_from_slice(&self.spec.im[..bins]);
+            for offset in 0..self.hop {
+                let mut weight = 0.0;
+                for k in (1..OVERLAP).rev() {
+                    let i = k * self.hop + offset;
+                    let w = self.spec.window[i];
+                    // Previous frames contributed at i + hop, i + 2*hop, ... .
+                    weight += w * w;
+                    frame[i] *= weight / (3.0 / 8.0 * OVERLAP as f32);
+                }
+            }
+        }
+        self.delay_only = false;
     }
 
     fn apply_params(&mut self, snap: bool) {
@@ -173,10 +200,27 @@ impl AudioEffect for PitchShifter {
             s.rot.iter_mut().for_each(|v| *v = 0.0);
         }
         self.ratio = self.target_ratio;
+        self.delay_only = self.ratio == 1.0;
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let len = block_len(channels);
         let (n, hop) = (self.n, self.hop);
+        if self.delay_only {
+            if len == 0 {
+                return;
+            }
+            if self.target_ratio == 1.0 {
+                // Keep the frame clock and the entire last input window in sync. Only the
+                // first hop is played before the next tick replaces that window.
+                for (stft, channel) in self.stft.iter_mut().zip(channels) {
+                    for sample in &mut channel[..len] {
+                        *sample = stft.tick(crate::flush32(*sample), hop, &mut |input, out| out.copy_from_slice(input));
+                    }
+                }
+                return;
+            }
+            self.leave_delay();
+        }
         // Hann² summed over 8× overlap = 3/8 · 8 = 3.
         let scale = 1.0 / (n as f32 * 3.0 / 8.0 * OVERLAP as f32);
         let expect = 2.0 * PI * hop as f32 / n as f32;
@@ -306,6 +350,47 @@ mod tests {
             }
         }
         assert!(worst < 1e-5, "relative deviation {worst}");
+    }
+
+    #[test]
+    fn neutral_pitch_delays_exactly_across_partial_blocks_and_reset() {
+        let mut p = PitchShifter::new(SR, 1);
+        let n = p.latency();
+        let mut rng = Rng::new(42);
+        let input: Vec<_> = (0..5 * n).map(|_| rng.uniform()).collect();
+        for chunk in [n, 197] {
+            p.reset();
+            let mut y = input.clone();
+            for block in y.chunks_mut(chunk) {
+                p.process(&mut [block]);
+            }
+            assert!(y[..n].iter().all(|&x| x == 0.0));
+            assert_eq!(y[n..], input[..input.len() - n]);
+        }
+    }
+
+    #[test]
+    fn pitch_automation_after_a_delay_matches_continuous_spectral_processing() {
+        let mut fast = PitchShifter::new(SR, 2);
+        let mut reference = PitchShifter::new(SR, 2);
+        reference.delay_only = false;
+        let mut rng = Rng::new(17);
+        // Switch mid-hop, glide back to unity and change pitch again. The accumulated
+        // rotation of a previously shifted voice must survive the return to unity.
+        for semitones in [0.0, 7.0, 0.0, -3.0] {
+            fast.set_param("semitones", semitones);
+            reference.set_param("semitones", semitones);
+            for _ in 0..43 {
+                let mut noise = || (0..199).map(|_| rng.uniform() * 0.25).collect::<Vec<_>>();
+                let (mut l, mut r) = (noise(), noise());
+                let (mut a, mut b) = (l.clone(), r.clone());
+                fast.process(&mut [&mut l, &mut r]);
+                reference.process(&mut [&mut a, &mut b]);
+                for (got, want) in l.iter().chain(&r).zip(a.iter().chain(&b)) {
+                    assert!((got - want).abs() < 1e-5, "shift {semitones}, got {got}, expected {want}");
+                }
+            }
+        }
     }
 
     #[test]
