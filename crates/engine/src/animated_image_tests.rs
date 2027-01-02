@@ -10,7 +10,7 @@ use crate::Session;
 use crate::media_test_util::tmp_dir;
 
 /// A 16×8 animated GIF: frame `i` is red `40 * i` with its left half transparent, 100 ms each.
-fn write_gif(path: &std::path::Path, frames: u8) {
+pub(crate) fn write_gif(path: &std::path::Path, frames: u8) {
     let mut out = Vec::new();
     {
         let mut e = image::codecs::gif::GifEncoder::new(&mut out);
