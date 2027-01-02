@@ -112,6 +112,8 @@ cargo test -p filmcraft-bitstream --lib \
 # The VP9 and AV1 cases, in a craft-libs checkout (same runner):
 cargo test -p craft-video --lib --features vp9-decode,av1-decode \
   --target wasm32-wasip1 hostile_lengths -- --test-threads=1
+# The H.264 SEI recovery-point walk in codecs (a payloadSize of u32::MAX; same runner):
+cargo test -p filmcraft-codecs --lib --target wasm32-wasip1 sei_tests::hostile_lengths -- --test-threads=1
 # Repeat with --release: wrapping arithmetic is also dangerous without overflow checks.
 ```
 

@@ -204,8 +204,9 @@ fn cropped_pictures_match_ffmpeg() {
 /// file by RASL pictures shown before it, predicted from the GOP before. Asked for first (a clip
 /// trimmed to start on one, the playhead parked on one), such a picture came out black: decoding
 /// started at the CRA after it, which leaves its RASL pictures out. Every frame, asked of a fresh
-/// source and in an order that visits each CRA before its leading pictures, is ffmpeg's, from MP4
-/// and from Matroska.
+/// source and in an order that visits each CRA before its leading pictures, is ffmpeg's, from MP4,
+/// from MP4 without its sync-sample table (every sample then counts as sync, so the CRA is only
+/// found in the bitstream) and from Matroska.
 #[test]
 fn open_gop_leading_pictures_decode_alone() {
     let ff = filmcraft_testkit::require_ffmpeg!();
@@ -232,9 +233,11 @@ fn open_gop_leading_pictures_decode_alone() {
     let frame_bytes = 160 * 96 * 3 / 2;
     let want: Vec<_> = raw.chunks(frame_bytes).map(|f| raw_planes(f, 160, 96, 80, 48, 1)).collect();
     assert_eq!(want.len(), 60);
-    for path in [&mp4, &mkv] {
-        let name = path.file_name().unwrap().to_str().unwrap();
-        let open = || filmcraft_codecs::open_bytes(name, bytes(path)).unwrap();
+    let mut nostss = std::fs::read(&mp4).unwrap();
+    let stss = nostss.windows(4).rposition(|w| w == b"stss").expect("an open-GOP MP4 has a sync-sample table");
+    nostss[stss..stss + 4].copy_from_slice(b"free");
+    for (name, data) in [("open_gop_x265.mp4", bytes(&mp4)), ("open_gop_x265_nostss.mp4", nostss.into()), ("open_gop_x265.mkv", bytes(&mkv))] {
+        let open = || filmcraft_codecs::open_bytes(name, data.clone()).unwrap();
         let rate = open().info().frame_rate();
         let frame = |src: &filmcraft_media::SharedSource, i: usize| {
             let f = src.video_frame(filmcraft_media::FrameRequest::full(rate.tick_of(i as i64))).unwrap_or_else(|e| panic!("{name}: frame {i}: {e}"));
