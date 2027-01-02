@@ -781,6 +781,15 @@ pub struct UiState {
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
+    /// Text panel ▸ Transcript: where the last Previous or Next match landed, as the search highlights it was
+    /// found in, the match's place (from 0), the match count and the search text; the toolbar shows "2 of 7" while the
+    /// highlights are the same (a new search text or any edit of the project makes new ones).
+    #[serde(skip)]
+    pub transcript_find: Option<(std::sync::Arc<Vec<bool>>, usize, usize, String)>,
+    /// Text panel ▸ Transcript: the transcript it was asked in, the word whose paragraph the next passes scroll to the
+    /// top of the view, and how many passes may still ask before giving up; a changed transcript drops it.
+    #[serde(skip)]
+    pub(crate) transcript_reveal: Option<(std::sync::Weak<crate::panels::transcript_cache::Content>, usize, u8)>,
     /// Text panel ▸ Search: the project-wide source transcript query.
     #[serde(default)]
     pub project_transcript_query: String,
@@ -966,6 +975,8 @@ impl Default for UiState {
             caption_followed: None,
             graphics_search: String::new(),
             transcript_search: String::new(),
+            transcript_find: None,
+            transcript_reveal: None,
             project_transcript_query: String::new(),
             play_after_render: true,
             mixer_fx_open: false,

@@ -1439,6 +1439,56 @@ fn search(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"matches": hits, "incomplete": incomplete}))
 }
 
+/// `transcript.findNext`: moves the playhead to the start of the next match of `query` after it
+/// (`backward`: the last one before it), wrapping at either end, so repeated calls step through the
+/// matches. `atPlayhead` also takes a match that starts at the playhead going forward, so the first
+/// step of a new search lands on a match already under it. `current`, the index of the match shown, steps from it
+/// while the playhead is still on it, so matches that start on the same frame are each reached. Seeking only: no
+/// marks and no undo step.
+fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.findNext";
+    let q = str_p(p, "query").ok_or_else(|| bad(cmd, "`query` is required"))?;
+    let backward = bool_p(p, "backward").unwrap_or(false);
+    let at_playhead = bool_p(p, "atPlayhead").unwrap_or(false);
+    let current = u64_p(p, "current").and_then(|n| usize::try_from(n).ok());
+    let words = sequence_words(s);
+    let found = tx::search(&words, q);
+    if found.is_empty() {
+        return Err(bad(cmd, format!("no match for \"{q}\" in the transcript")));
+    }
+    // compared in frames: the playhead lands on the frame nearest a match's first word
+    let rate = s.sequence_rate();
+    let ph = s.playhead();
+    let at = |r: &std::ops::Range<usize>| rate.snap(words[r.start].start);
+    // Matches sharing the playhead's frame are told apart by their place in the list, not by time.
+    let shown = current.filter(|&i| found.get(i).is_some_and(|r| at(r) == ph));
+    let (index, wrapped) = if let Some(i) = shown {
+        let n = found.len();
+        if backward { ((i + n - 1) % n, i == 0) } else { ((i + 1) % n, i + 1 == n) }
+    } else if backward {
+        match found.iter().rposition(|r| at(r) < ph) {
+            Some(i) => (i, false),
+            None => (found.len() - 1, true),
+        }
+    } else {
+        match found.iter().position(|r| if at_playhead { at(r) >= ph } else { at(r) > ph }) {
+            Some(i) => (i, false),
+            None => (0, true),
+        }
+    };
+    let r = &found[index];
+    s.set_playhead(words[r.start].start);
+    Ok(json!({
+        "from": r.start,
+        "to": r.end - 1,
+        "start": words[r.start].start.0,
+        "end": words[r.end - 1].end.0,
+        "index": index,
+        "count": found.len(),
+        "wrapped": wrapped,
+    }))
+}
+
 /// Timeline range of the words `from..=to` (frame-snapped outward).
 fn range_p(s: &Session, p: &Value, cmd: &str) -> Result<TimeRange> {
     let words = sequence_words(s);
@@ -1835,6 +1885,15 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),
         spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
         spec("transcript.search", "Search Transcript", &[], r#"{"query":str,"scope":"sequence|project"?,"limit":1..500?}"#, always, search, false),
+        spec(
+            "transcript.findNext",
+            "Find Next in Transcript",
+            &[],
+            r#"{"query":str,"backward":bool=false,"atPlayhead":bool=false,"current":int?}"#,
+            has_transcript,
+            find_next,
+            false,
+        ),
         spec(
             "transcript.openSearchResult",
             "Open Transcript Search Result",

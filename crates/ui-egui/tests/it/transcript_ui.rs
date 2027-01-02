@@ -224,3 +224,116 @@ fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_
     let opened = d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
     assert_eq!(opened["dialog"], "transcriptExport", "the menu command opens the export dialog: {opened}");
 }
+
+/// Next steps the playhead to each search match in turn, scrolls a match out of view into it and
+/// shows its place; Previous goes back.
+#[test]
+fn transcript_search_next_and_previous_step_to_each_match() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    // 60 paragraphs of three words; "needle" is the middle word of paragraphs 30 and 59, far out of view
+    let paragraphs = 60usize;
+    let words: Vec<Value> = (0..paragraphs * 3)
+        .map(|i| {
+            let text = if i == 30 * 3 + 1 || i == 59 * 3 + 1 { "needle".to_string() } else { format!("w{i}") };
+            json!({"text": text, "start": tk(0.5 + i as f64 * 0.02), "end": tk(0.51 + i as f64 * 0.02), "speaker": (i / 3) % 2})
+        })
+        .collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.ok("engine.execute", json!({"command": "playhead.set", "params": {"time": 0}}));
+    d.frames(4);
+    assert!(d.ids("text.transcript.search.next").is_empty(), "no stepping without search text");
+
+    d.ok("ui.click", json!({"id": "text.transcript.search"}));
+    d.frames(2);
+    d.ok("ui.type", json!({"text": "needle"}));
+    d.frames(3);
+    let heading = |p: usize| format!("text.transcript.paragraph.{p}.heading");
+    let shown = |d: &mut Driver, p: usize| d.ids(&heading(p)).contains(&heading(p));
+    let place = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": "text.transcript.search.place"}))[0]["label"].as_str().unwrap_or_default().to_string();
+    let playhead = |d: &mut Driver| d.harness.state().session.playhead();
+    assert!(!shown(&mut d, 30), "the first match starts out of view");
+    d.snapshot("search-typed");
+
+    let before = playhead(&mut d);
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(90);
+    let first = playhead(&mut d);
+    assert!(first > before, "Next moved the playhead forward");
+    d.snapshot("search-next-1");
+    assert!(shown(&mut d, 30), "the first match's paragraph scrolled into view");
+    assert_eq!(place(&mut d), "1 of 2");
+
+    // clicked through the accessibility tree, so each frame from the click's own is looked at: the new place is
+    // announced in a polite status, since focus stays on the button, and an announcement lives only a frame or two
+    {
+        use egui_kittest::kittest::Queryable as _;
+        d.harness.get_by_label("Next match").click();
+    }
+    let announced = (0..30).any(|_| {
+        use egui::accesskit::{Live, Role};
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        d.frames(1);
+        d.harness.query_all_by_role(Role::Status).any(|node| {
+            let node = node.accesskit_node();
+            node.live() == Live::Polite && node.label().is_some_and(|label| label.contains("2 of 2"))
+        })
+    });
+    assert!(announced, "the second Next announced its place");
+    d.frames(60);
+    assert!(playhead(&mut d) > first, "the second Next moved on to the later match");
+    d.snapshot("search-next-2");
+    assert!(shown(&mut d, 59), "the second match's paragraph scrolled into view");
+    assert_eq!(place(&mut d), "2 of 2");
+
+    d.ok("ui.click", json!({"id": "text.transcript.search.previous"}));
+    d.frames(90);
+    assert_eq!(playhead(&mut d), first, "Previous went back to the first match");
+
+    // an edit at a match (here a marker) makes new highlights, but the next Next still moves on to the next match
+    d.exec("markers.add", json!({"frame": 5}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(60);
+    assert!(playhead(&mut d) > first, "Next after an edit moved on");
+    assert_eq!(place(&mut d), "2 of 2");
+    d.ok("ui.click", json!({"id": "text.transcript.search.previous"}));
+    d.frames(90);
+    assert_eq!(playhead(&mut d), first, "Previous went back again");
+
+    // a new search's first Next takes the match already under the playhead; the next one moves on
+    d.ok("ui.click", json!({"id": "text.transcript.search"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "End"}));
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(30);
+    assert_eq!((playhead(&mut d), place(&mut d)), (first, "1 of 2".to_string()), "the new search starts at the match under the playhead");
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(30);
+    assert!(playhead(&mut d) > first, "the next Next moves on");
+    d.ok("ui.click", json!({"id": "text.transcript.search.previous"}));
+    d.frames(60);
+
+    // a step during playback stops at the match, as stepping to an edit point does
+    d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+    d.frames(2);
+    assert!(d.harness.state().playback.playing, "playback started");
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(30);
+    assert!(!d.harness.state().playback.playing, "playback stopped at the match");
+    assert!(playhead(&mut d) > first, "the playhead stayed at the later match");
+
+    // a transcript without the word drops the stale place
+    let plain: Vec<Value> = (0..3).map(|i| json!({"text": format!("x{i}"), "start": tk(0.5 + i as f64 * 0.02), "end": tk(0.51 + i as f64 * 0.02)})).collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": plain}}}));
+    d.frames(4);
+    assert_eq!(place(&mut d), "No matches");
+}
