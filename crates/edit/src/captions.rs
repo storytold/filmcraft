@@ -354,6 +354,34 @@ pub fn extract_range(tr: &mut CaptionTrack, range: TimeRange) {
     tr.sort();
 }
 
+/// [`extract_range`] for each of `spans` (in time order and apart), from the last to the first, in
+/// one pass over the captions.
+pub(crate) fn extract_ranges(tr: &mut CaptionTrack, spans: &[TimeRange]) {
+    let apart = tr.captions.iter().all(|c| c.duration >= Tick::ZERO) && tr.captions.windows(2).all(|w| w[0].end() <= w[1].start);
+    if !apart {
+        // captions that overlap (only from older files): the order the spans close in shows
+        for span in spans.iter().rev() {
+            extract_range(tr, *span);
+        }
+        return;
+    }
+    let closed = crate::closed_before(spans);
+    tr.captions.retain_mut(|c| {
+        let (s, e) = (c.start, c.end());
+        let first = spans.partition_point(|r| r.end() <= s);
+        c.start -= closed[first];
+        let mut touched = false;
+        for r in spans[first..].iter().take_while(|r| r.start < e) {
+            touched = true;
+            // what lies in the span goes; a caption that starts in it moves to where it began
+            c.start -= (s - r.start).max(Tick::ZERO);
+            c.duration -= e.min(r.end()) - s.max(r.start);
+        }
+        !touched || c.duration > Tick::ZERO
+    });
+    tr.sort();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
