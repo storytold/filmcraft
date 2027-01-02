@@ -56,8 +56,12 @@ impl FilmcraftApp {
         // selection once they ran, as production's toolbar did; a shortcut, the palette and automation leave it.
         let from_toolbar = matches!(fired.source, FireSource::Pointer | FireSource::Access);
         match menus::invoke_with_paste(self, ctx, &id, params, pasted) {
-            Ok(_) if from_toolbar && matches!(id.as_str(), "transcript.extract" | "transcript.lift") => self.ui.transcript_sel = None,
-            Ok(_) => {}
+            Ok(result) => {
+                crate::panels::media_browser::report_import_errors(self, &id, &result);
+                if from_toolbar && matches!(id.as_str(), "transcript.extract" | "transcript.lift") {
+                    self.ui.transcript_sel = None;
+                }
+            }
             Err(e) => self.ui.status = e,
         }
     }
