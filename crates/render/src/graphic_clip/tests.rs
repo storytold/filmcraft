@@ -528,3 +528,55 @@ fn style_runs_that_own_no_glyph_cost_no_colour_group() {
     assert!(t.elapsed() < std::time::Duration::from_secs(15), "{:?}", t.elapsed());
     assert!(ink_box(&img).is_some(), "the letter is still drawn");
 }
+
+fn raster_of(px: usize) -> Option<Arc<LayerRaster>> {
+    Some(Arc::new(LayerRaster { x: 0, y: 0, img: Image { w: px, h: 1, px: vec![0.0; px] } }))
+}
+
+#[test]
+fn the_raster_cache_is_held_to_a_byte_budget_and_drops_the_least_recently_used() {
+    let mut cache: HashMap<u64, (u64, Option<Arc<LayerRaster>>)> = HashMap::new();
+    // three entries of 400 bytes each fit a 1 000-byte budget two at a time
+    for k in 0..3u64 {
+        assert!(make_room(&mut cache, 400, 1000));
+        cache.insert(k, (k, raster_of(100)));
+    }
+    assert_eq!(cache.len(), 2, "the oldest went to make room");
+    assert!(!cache.contains_key(&0) && cache.contains_key(&1) && cache.contains_key(&2));
+    assert!(!make_room(&mut cache, 1001, 1000), "one over the budget alone is not kept");
+}
+
+fn shadowed_box(position: Vec2, scale: f64, distance: f64, blur: f64) -> EffectInstance {
+    let mut e = new_shape_layer(0, position, Vec2::new(80.0, 40.0), vec![]);
+    set(&mut e, "shadow", ParamValue::Bool(true));
+    set(&mut e, "shadow_angle", ParamValue::Float(90.0));
+    set(&mut e, "shadow_distance", ParamValue::Float(distance));
+    set(&mut e, "shadow_blur", ParamValue::Float(blur));
+    set(&mut e, "scale", ParamValue::Float(scale));
+    e
+}
+
+#[test]
+fn a_huge_scale_with_a_huge_shadow_blur_renders_in_bounded_time() {
+    let e = shadowed_box(Vec2::new(100.0, 100.0), 100_000.0, 0.0, 1000.0);
+    let mut img = Image::new(200, 200);
+    let t = std::time::Instant::now();
+    render_graphic_layers(&[e], Tick::ZERO, (200, 200), &Affine::IDENTITY, &mut img);
+    assert!(t.elapsed() < std::time::Duration::from_secs(15), "{:?}", t.elapsed());
+}
+
+#[test]
+fn a_shadow_margin_is_held_to_a_canvas_length_but_keeps_a_far_off_layers_offset_shadow() {
+    let spec = |e: EffectInstance| eval_layer(&e, Tick::ZERO, (200, 200)).unwrap();
+    let blurred = spec(shadowed_box(Vec2::new(100.0, 100.0), 100_000.0, 0.0, 1000.0));
+    let r = raster_layer(&blurred, &xform(&layer_matrix(&blurred)), 200, 200);
+    if let Some(r) = r {
+        assert!(r.img.w <= 3 * 200 && r.img.h <= 3 * 200, "{}×{}", r.img.w, r.img.h);
+    }
+    // the layer sits 2.5 canvas lengths left of the canvas; its shadow lands on the canvas
+    let mut img = Image::new(200, 200);
+    let far = shadowed_box(Vec2::new(-500.0, 100.0), 100.0, 600.0, 0.0);
+    render_graphic_layers(&[far], Tick::ZERO, (200, 200), &Affine::IDENTITY, &mut img);
+    assert!(img.get(100, 100)[3] > 0.5, "the shadow is cast onto the canvas");
+    assert_eq!(img.get(20, 20)[3], 0.0);
+}
