@@ -82,6 +82,7 @@ SUBCOMMANDS
   export <out> [--preset name] [--format f] [--range r] [--start s --end s] [--settings json]
          [--gpu-rendering auto|off]
          [--scale f] [--quality 0-100] [--no-audio] [--queue] [--allow-offline]
+         [--version-number[=N]]
                                 export the active sequence and wait for it to finish: with an
                                 export preset (`export --list-presets`; built-in or the user's), or
                                 a format (h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
@@ -90,7 +91,9 @@ SUBCOMMANDS
                                 preset; --scale renders at a fraction of the frame size (0.5 =
                                 half); --quality 0-100 for the formats that take one; --no-audio
                                 leaves the sound out; --queue adds to the export queue and runs it
-                                instead. Offline media (missing, made offline, unreadable) renders
+                                instead; --version-number writes the next free version of the name
+                                (`G08_r2.mov` beside `G08.mov`) instead of replacing the file, and
+                                --version-number=N that version. Offline media (missing, made offline, unreadable) renders
                                 as placeholder frames: the export then lists it in `offlineMedia`,
                                 warns on stderr and exits 1, unless --allow-offline accepts it
   export --list-presets [query] list export presets (name, category, format) as JSON
@@ -581,6 +584,8 @@ async fn cli_export(a: &Args) {
         return;
     }
     let out = a.pos(1).unwrap_or_else(|| usage("export <out> [--preset name | --format f]"));
+    // before the format: a number taken for the output has no extension to guess it from
+    let version = a.flag("--version-number").then(|| version_number(a, out));
     let mut p = json!({"path": out, "wait": true});
     match (a.opt("--preset"), a.opt("--format")) {
         (Some(preset), f) => {
@@ -612,7 +617,21 @@ async fn cli_export(a: &Args) {
     if let Some(v) = a.opt("--gpu-rendering") {
         p["gpuRendering"] = json!(v); // off | auto (validated by the export command)
     }
+    // `--version-number`: the next free version; `--version-number=N`: that one (checked by the export command)
+    if let Some(version) = version {
+        p["versionNumber"] = version;
+    }
     let mut b = Backend::open(a);
+    // a running app from before version numbers ignores the parameter and would replace the file: ask it for the name
+    // first, which writes nothing
+    let versioned = !matches!(p["versionNumber"], Value::Null | Value::Bool(false));
+    if versioned && matches!(b, Backend::Bridge(_)) {
+        match b.exec("export.resolve", p.clone()).await {
+            Ok(v) if v.get("versionNumber").is_some() => {}
+            Ok(_) => fail("export: the running FilmCraft does not know --version-number; nothing was exported. Update it, or export without a version number"),
+            Err(e) => fail(format!("export: {e}")),
+        }
+    }
     let t0 = std::time::Instant::now();
     let r = if a.flag("--queue") {
         let mut q = p.clone();
@@ -629,7 +648,8 @@ async fn cli_export(a: &Args) {
             print(a, &v);
             let written = written_paths(&v, out).join(", ");
             for warning in v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                diag(format_args!("filmcraft-cli: warning: {warning} (CLI: --range entire)"));
+                let advice = if warning == filmcraft_engine::export_tools::SINGLE_FRAME_WARNING { " (CLI: --range entire)" } else { "" };
+                diag(format_args!("filmcraft-cli: warning: {warning}{advice}"));
             }
             for warning in export_warnings(&v) {
                 diag(format_args!("filmcraft-cli: warning: {warning}"));
@@ -644,6 +664,25 @@ async fn cli_export(a: &Args) {
         }
         Err(e) => fail(format!("export: {e}")),
     }
+}
+
+/// What `export --version-number` asks for. Its number stands after `=`: after a space it is another argument, which
+/// would be dropped or taken for the output, so that is refused.
+fn version_number(a: &Args, out: &str) -> Value {
+    let Some(number) = a.opt("--version-number") else {
+        if !out.is_empty() && out.bytes().all(|b| b.is_ascii_digit()) {
+            usage(format!("export: `{out}` would be the output's name: write the version as --version-number=N (and a name of digits as ./{out})"));
+        }
+        if let Some(stray) = a.pos(2) {
+            usage(format!("export: `{stray}` after the output is not read: write the version as --version-number=N"));
+        }
+        return json!(true);
+    };
+    let number = parse_value(number);
+    if number.is_null() {
+        usage("export: --version-number=N takes a whole number from 1 to 9999, true or false");
+    }
+    number
 }
 
 async fn cli_render(a: &Args) {

@@ -585,6 +585,32 @@ fn export_wav_waits_for_job() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `export --version-number` asks for the next free version of the name, `--version-number=N` for that one: the
+/// headless CLI reads no Settings, so this is its way to the "Add version number" behaviour.
+#[test]
+fn export_takes_a_version_number() {
+    let dir = private_dir("fc-cli-version");
+    let out = dir.join("still.wav");
+    let export = |more: &[&str]| {
+        let mut args = vec!["--demo", "export", out.to_str().unwrap()];
+        args.extend(more);
+        let o = cli(&args);
+        assert!(o.status.success(), "{more:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    let written = |name: &str| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() > 44);
+    export(&[]);
+    assert!(written("still.wav"), "premise: the plain export writes the name as given");
+    export(&["--version-number"]);
+    assert!(
+        written("still_r2.wav"),
+        "the next free version beside the plain file: {:?}",
+        std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>()
+    );
+    export(&["--version-number=7"]);
+    assert!(written("still_r7.wav"), "the version that was asked for");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn run_waits_for_an_export_on_its_last_line() {
     // #2342: `file.exportMedia` as the last line of a script is written before `run` exits
@@ -707,15 +733,25 @@ fn single_frame_in_out_export_warns_in_json_and_stderr() {
 
 /// A stand-in for the desktop app's control channel: every request gets `reply` as its result.
 fn fake_app(reply: Value) -> String {
+    recording_app(reply).0
+}
+
+/// [`fake_app`], and the engine commands it was sent.
+fn recording_app(reply: Value) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = sent.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            let reply = reply.clone();
+            let (reply, log) = (reply.clone(), log.clone());
             std::thread::spawn(move || {
                 let mut w = conn.try_clone().unwrap();
                 for line in std::io::BufReader::new(conn).lines().map_while(Result::ok) {
                     let req: Value = serde_json::from_str(&line).unwrap();
+                    if let Some(command) = req["params"]["command"].as_str() {
+                        log.lock().unwrap().push(command.to_string());
+                    }
                     if writeln!(w, "{}", json!({"id": req["id"], "ok": true, "result": reply})).is_err() {
                         return;
                     }
@@ -723,7 +759,80 @@ fn fake_app(reply: Value) -> String {
             });
         }
     });
-    addr
+    (addr, sent)
+}
+
+/// `export --version-number` over the bridge starts nothing in an app that does not know version numbers: such an app
+/// ignores the option and would replace the file under the plain name.
+#[test]
+fn a_version_number_is_not_sent_to_an_app_that_ignores_it() {
+    let item = json!({"id": 2, "status": "done", "path": "new.wav", "offlineMedia": []});
+    let reply = json!({"job": null, "path": "new.wav", "added": [2], "items": [item], "warnings": []});
+    let mut numbered = reply.clone();
+    numbered["versionNumber"] = json!(1);
+    for (queue, command) in [(None, "file.exportMedia"), (Some("--queue"), "export.queue.add")] {
+        let export = |addr: &str| {
+            let mut args = vec!["--bridge", addr, "--compact", "export", "new.wav", "--format", "wav", "--version-number"];
+            args.extend(queue);
+            cli(&args)
+        };
+        let (addr, sent) = recording_app(reply.clone());
+        let o = export(&addr);
+        let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+        assert!(!o.status.success() && stderr.contains("version number"), "{command}: {stderr}");
+        assert!(!sent.lock().unwrap().iter().any(|sent| sent == command), "{command} was sent: {sent:?}");
+        let (addr, sent) = recording_app(numbered.clone());
+        let o = export(&addr);
+        assert!(o.status.success(), "{command}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(sent.lock().unwrap().iter().any(|sent| sent == command), "{command} was not sent: {sent:?}");
+    }
+}
+
+/// The number of `--version-number` stands after `=`. After a space it would be another argument, which `export` does
+/// not read, and `null` would switch the option off: both are refused before anything is written.
+#[test]
+fn a_version_number_that_would_be_dropped_is_refused() {
+    let dir = private_dir("fc-cli-version-usage");
+    let out = dir.join("still.wav");
+    let out = out.to_str().unwrap();
+    std::fs::write(out, b"keep").unwrap();
+    for args in [
+        &["--demo", "export", out, "--version-number", "7"][..],
+        &["--demo", "export", "--version-number", "7", out],
+        &["--demo", "export", "--version-number", "7", "--format", "wav"],
+        &["--demo", "export", out, "--version-number=null"],
+    ] {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(args).current_dir(&dir).output().unwrap();
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains("--version-number=N"), "{args:?}: {stderr}");
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(files, ["still.wav"], "{args:?}");
+        assert_eq!(std::fs::read(out).unwrap(), b"keep", "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--version-number=false` asks for no version, so an answer without one is right and the export runs.
+#[test]
+fn a_version_number_that_is_off_is_exported_over_the_bridge() {
+    let (addr, sent) = recording_app(json!({"job": null, "path": "new.wav", "warnings": []}));
+    let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--version-number=false"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(sent.lock().unwrap().iter().any(|sent| sent == "file.exportMedia"), "{sent:?}");
+}
+
+/// The advice to pass `--range entire` belongs to the warning about a range of one frame, not to the others.
+#[test]
+fn only_the_one_frame_warning_advises_another_range() {
+    let one_frame = "In/Out range is 1 frame; pass range: entire for the whole sequence";
+    let replaces = "replaces the existing file new_r7.srt";
+    let addr = fake_app(json!({"job": null, "path": "new_r7.wav", "versionNumber": 7, "warnings": [one_frame, replaces]}));
+    let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--version-number=7"]);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    let line = |warning: &str| stderr.lines().find(|line| line.contains(warning)).unwrap_or_else(|| panic!("{warning}: {stderr}"));
+    assert!(line(one_frame).contains("--range entire"), "{stderr}");
+    assert!(!line(replaces).contains("--range"), "{stderr}");
 }
 
 /// `export --queue` judges only the items it queued. `export.queue.add` answers with the whole queue,

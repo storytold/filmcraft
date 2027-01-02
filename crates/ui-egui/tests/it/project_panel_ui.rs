@@ -220,6 +220,12 @@ fn keyboard_bin_menu_queues_the_bin_and_returns_focus() {
     let matte_name = d.app().session.project.item(ItemId(matte.as_u64().unwrap())).unwrap().name.clone();
     assert!(status.starts_with('1') && status.contains(&format!("{matte_name} (")), "{status}");
 
+    // the Export page's Version Number box counts for a bin as for the page's own exports
+    d.ok("ui.set", json!({"export": {"versionNumber": true}}));
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.queueBin", "params": {"bin": bin}}));
+    let queue = d.exec("export.queue.list", json!({}));
+    assert!(queue["items"][1]["versionNumber"].is_u64(), "{queue}");
+
     let reply = d.call("ui.menu.invoke", json!({"id": "projectPanel.queueBin", "params": {"bin": "renders"}}));
     assert_eq!(reply["ok"], json!(false), "{reply}");
     assert!(reply["error"].as_str().unwrap_or_default().contains("bin must be a Project bin id"), "{reply}");

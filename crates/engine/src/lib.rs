@@ -21,6 +21,7 @@ pub mod doc_path;
 pub mod dolby_vision;
 pub mod essential_sound;
 pub mod export_tools;
+mod export_version;
 #[cfg(not(target_arch = "wasm32"))]
 mod folder_edit;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1917,6 +1918,8 @@ mod explicit_targets_tests;
 mod export_routing_tests;
 #[cfg(test)]
 mod export_tests;
+#[cfg(test)]
+mod export_version_tests;
 #[cfg(test)]
 mod file_tests;
 #[cfg(test)]
