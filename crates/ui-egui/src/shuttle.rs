@@ -5,7 +5,6 @@
 //! a flutter and keeps its pitch.
 
 use filmcraft_engine::Session;
-use filmcraft_project::ItemId;
 
 type Mixer = Box<dyn FnMut(i64, &mut [f32], usize) + Send>;
 const MAX_CHANNELS: usize = 64;
@@ -22,18 +21,21 @@ const FRAME_MARGIN: i128 = 1 << 20;
 /// * **Reverse** (`speed < 0`): the device runs at `device_rate`; `reverse_wrap` interpolates each
 ///   output frame from a forward-rendered cache at a position that retreats `abs(speed)` timeline
 ///   frames per device frame. Pitch follows speed; the pitch preference does not apply.
-pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f64) -> Option<(u32, Mixer)> {
+pub(crate) fn mix<M>(session: &Session, device_rate: u32, speed: f64, make_mix: impl FnOnce(u32) -> M) -> Option<(u32, Mixer)>
+where
+    M: FnMut(i64, &mut [f32], usize) + Send + 'static,
+{
     let rate = super::shuttle_mix_rate(device_rate, speed)?;
     if speed < 0.0 {
         // Reverse playback: device runs at `rate` == `device_rate`; `reverse_wrap` walks the
         // timeline backward from the playhead, interpolating each frame from a forward render.
-        let inner = super::playback_mix(session, seq_id, rate);
+        let inner = make_mix(rate);
         return Some((rate, Box::new(reverse_wrap(inner, speed.abs()))));
     }
     if !session.prefs.audio.maintain_pitch_shuttling || rate == device_rate || device_rate > MAX_DEVICE_RATE {
-        return Some((rate, Box::new(super::playback_mix(session, seq_id, rate))));
+        return Some((rate, Box::new(make_mix(rate))));
     }
-    Some((rate, Box::new(corrected(super::playback_mix(session, seq_id, device_rate), device_rate, rate))))
+    Some((rate, Box::new(corrected(make_mix(device_rate), device_rate, rate))))
 }
 
 /// Wraps a forward mixer so the device hears it playing backward.

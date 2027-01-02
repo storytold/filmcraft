@@ -95,15 +95,40 @@ pub fn cues(s: &filmcraft_engine::Session, sr: u32) -> (Vec<i64>, Vec<f32>) {
 /// Add the cue beeps that fall in the output block starting at device sample `cursor`.
 pub fn mix_cues(buf: &mut [f32], ch: usize, cursor: i64, cues: &(Vec<i64>, Vec<f32>)) {
     let (at, tone) = cues;
-    let ch = ch.max(1);
-    let n = (buf.len() / ch) as i64;
     for &c in at {
-        let (a, b) = (c.max(cursor), (c + tone.len() as i64).min(cursor + n));
-        for i in a..b {
-            let x = tone[(i - c) as usize];
-            for s in &mut buf[(i - cursor) as usize * ch..(i - cursor + 1) as usize * ch] {
-                *s += x;
-            }
+        mix_cue(buf, ch, cursor, c, tone.iter().copied());
+    }
+}
+
+fn mix_cue(buf: &mut [f32], ch: usize, cursor: i64, at: i64, tone: impl ExactSizeIterator<Item = f32>) {
+    // Most callbacks fall outside every cue. Skip them before the tone is generated, which would
+    // otherwise run the whole cue for each past beep on the device thread.
+    let end = at.saturating_add(i64::try_from(tone.len()).unwrap_or(i64::MAX));
+    if at >= cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(i64::MAX)) || end <= cursor {
+        return;
+    }
+    let cue_offset = usize::try_from(cursor.saturating_sub(at).max(0)).unwrap_or(usize::MAX);
+    let frame_offset = usize::try_from(at.saturating_sub(cursor).max(0)).unwrap_or(usize::MAX);
+    for (frame, x) in buf.chunks_exact_mut(ch.max(1)).skip(frame_offset).zip(tone.skip(cue_offset)) {
+        for s in frame {
+            *s += x;
+        }
+    }
+}
+
+/// Apply capture mute and countdown cues to the frames the device is about to play.
+pub(crate) fn playback_output(s: &filmcraft_engine::Session, timeline_rate: u32, device_rate: u32) -> impl Fn(i64, &mut [f32], usize) + Send + 'static + use<> {
+    let mute = s.prefs.audio.mute_sequence_playback_during_recording;
+    let capture = s.voiceover.playback_cues();
+    move |cursor, buf, ch| {
+        let Some((first, count)) = capture() else { return };
+        if mute {
+            buf.fill(0.0);
+        }
+        let mut at = first.to_units_floor(i64::from(timeline_rate));
+        for _ in 0..count {
+            mix_cue(buf, ch, cursor, at, filmcraft_engine::voiceover::cue_samples(device_rate));
+            at = at.saturating_add(i64::from(timeline_rate));
         }
     }
 }
@@ -371,4 +396,42 @@ pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rec
         .reserve(TypeRole::Title, [tl!("● Recording"), tl!("Post-roll")])
         .automation_key("voiceover.countdown.overlay")
         .show_over(ui, body, egui::Align2::CENTER_TOP);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::mix_cue;
+
+    /// A cue tone that counts the samples the callback asks it to generate.
+    struct Counted<'a>(std::ops::Range<usize>, &'a Cell<usize>);
+
+    impl Iterator for Counted<'_> {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            self.1.set(self.1.get() + 1);
+            self.0.next().map(|_| 0.5)
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.0.size_hint()
+        }
+    }
+
+    impl ExactSizeIterator for Counted<'_> {}
+
+    #[test]
+    fn cues_outside_the_callback_cost_nothing_and_overlapping_ones_mix_the_overlap() {
+        let generated = Cell::new(0);
+        let mut buf = [0.0; 8];
+        // already finished, and still to come
+        mix_cue(&mut buf, 2, 10_000, 0, Counted(0..4800, &generated));
+        mix_cue(&mut buf, 2, 0, 10_000, Counted(0..4800, &generated));
+        assert_eq!(generated.get(), 0, "a cue that does not overlap the block must not be generated");
+        assert!(buf.iter().all(|x| *x == 0.0));
+
+        // the last two frames of a four-frame cue land on the first two frames of the block
+        mix_cue(&mut buf, 2, 100, 98, Counted(0..4, &generated));
+        assert_eq!(buf, [0.5, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0]);
+    }
 }
