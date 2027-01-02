@@ -656,3 +656,19 @@ fn new_workspace_does_not_replace_a_workspace_saved_after_it_opened() {
     assert_ne!(saved_file(&data)["saved"], before, "OK in the dialog that knows of it replaces it");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// The Lined Script workspace's timeline row, at the default window size, shows a video and an audio track whole
+/// beside the script: a track cut by the panel's foot is shorter than its own header's buttons.
+#[test]
+fn lined_script_timeline_shows_a_video_and_an_audio_track_whole() {
+    let data = data_dir("lined-script-tracks");
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.linedscript", json!({}));
+    d.frames(6);
+    let height = |d: &mut Driver, id: &str| d.ok("ui.elements", json!({"prefix": id}))[0]["rect"][3].as_f64().unwrap_or_else(|| panic!("{id} shown"));
+    for track in ["V1", "A1"] {
+        let row = height(&mut d, &format!("timeline.track.{track}"));
+        let buttons = height(&mut d, &format!("timeline.track.{track}.sourcePatch"));
+        assert!(row >= buttons, "{track} is cut: {row} of {buttons}");
+    }
+}

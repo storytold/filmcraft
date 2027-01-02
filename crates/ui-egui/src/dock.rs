@@ -877,9 +877,9 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             tabs(&[EssentialGraphics, Properties], 0),
         ),
         // Lined Script: the script fills the upper left, the monitors and the project beside it, and the
-        // timeline across the bottom
+        // timeline across the bottom, tall enough for a video and an audio track whole
         "Lined Script" => vsplit(
-            Ratio(0.76),
+            Ratio(0.68),
             hsplit(Ratio(0.67), tabs(&[Script], 0), vsplit(Ratio(0.58), tabs(&[Source, Program, Text], 0), tabs(&[Project, MediaBrowser], 0))),
             bottom_editing(),
         ),
