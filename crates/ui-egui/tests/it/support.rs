@@ -549,6 +549,32 @@ pub fn reveal_in_panel<D: Drive>(d: &mut D, id: &str) {
     }
 }
 
+/// Scroll the named graphics panel from its own body, even when the requested field starts below it.
+/// Wheel over the label column so a numeric field does not consume the scroll as a value step.
+pub fn reveal_in_graphics_panel<D: Drive>(d: &mut D, panel: &str, id: &str) -> [f64; 4] {
+    let [left, top, width, height] = d.expect_rect(panel);
+    let visible_top = top + height * 0.22;
+    let visible_bottom = top + height * 0.94;
+    let scroll_step = (height * 0.18).clamp(12.0, 40.0);
+    for _ in 0..60 {
+        let mut dy = -scroll_step;
+        if let Some(rect) = d.element_rect(id) {
+            let [x, y, w, h] = rect;
+            let center_x = x + w / 2.0;
+            let center_y = y + h / 2.0;
+            if (left..=left + width).contains(&center_x) && (visible_top..=visible_bottom).contains(&center_y) {
+                return rect;
+            }
+            if center_y < visible_top {
+                dy = scroll_step;
+            }
+        }
+        d.ok("ui.scroll", json!({"x": left + width * 0.18, "y": top + height / 2.0, "dy": dy}));
+        d.frames(3);
+    }
+    panic!("{panel} did not reveal {id}");
+}
+
 /// A test driver: the harness plus the control channel into the app. Override [`Drive::frames`]
 /// to adjust each frame's input or collect its output; every request goes through it.
 pub trait Drive {

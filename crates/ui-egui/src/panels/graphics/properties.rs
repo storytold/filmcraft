@@ -893,6 +893,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             app.ui.status = error;
                         }
                     }
+                    // Keep clip timing reachable in every roll mode without moving layer controls.
+                    crate::panels::graphics_templates::responsive_time(app, ui, clip, &it);
                 });
             });
     });
