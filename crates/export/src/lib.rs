@@ -18,6 +18,7 @@ use std::io::Write;
 mod aac_out;
 mod audio_out;
 mod job;
+mod missing_effects;
 mod mix_store;
 mod mkv_out;
 mod mp3_out;
@@ -184,7 +185,8 @@ pub struct Report {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub encoder_id: String,
     /// What the user should know about how the export ran: hardware encoding asked for, but the
-    /// software encoder ran instead (and why, when the hardware encoder said).
+    /// software encoder ran instead (and why, when the hardware encoder said); an effect in the
+    /// sequence this build doesn't have, which the export went without.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }

@@ -362,7 +362,9 @@ impl Exporter {
         }
         let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
-        let warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
+        // parts of a larger job (previews, the media of an AAF or OMF) have no report of their own to say it in
+        let missing = if settings.part_of_batch { Vec::new() } else { crate::missing_effects::warnings(&project, seq, &settings, range) };
+        let warnings: Vec<String> = missing.into_iter().chain(software_fallback(&settings, venc.as_ref(), declined)).collect();
         for w in &warnings {
             log::warn!("{w}");
         }
