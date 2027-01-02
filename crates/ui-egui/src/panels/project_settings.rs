@@ -20,6 +20,11 @@ fn disks() -> [(&'static str, &'static str); 4] {
     ]
 }
 
+/// The field that says the user uses the folder of the scratch disk `disk` on this computer.
+fn approve_key(disk: &str) -> String {
+    format!("scratch.{disk}.approve")
+}
+
 fn choice(key: &str, label: &str, options: Vec<(String, craft::ui::runtime::env::Label)>, value: &Value) -> Param {
     Param::new(key, label.to_owned(), ParamKind::choice(options, value.as_str().map(str::to_owned)))
 }
@@ -52,6 +57,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
             fields.set(format!("{key}.{axis}"), general[key][i].as_f64().unwrap_or_default());
         }
     }
+    let mut unapproved: Vec<&'static str> = Vec::new();
     for (key, value) in [
         ("captured", &settings.scratch.captured),
         ("videoPreviews", &settings.scratch.video_previews),
@@ -59,6 +65,14 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
         ("autoSave", &settings.scratch.auto_save),
     ] {
         fields.set(format!("scratch.{key}"), value.as_deref().unwrap_or_default());
+        // A folder the project names that this computer has not approved is used only when the user says so: pressing
+        // OK over the text the file holds is not a choice.
+        if value.as_deref().filter(|d| !d.is_empty()).is_some_and(|d| {
+            filmcraft_engine::project_tools::trusted_scratch(Some(d), app.session.path.as_deref(), &app.session.prefs.auto_save.scratch_folders).is_none()
+        }) {
+            unapproved.push(key);
+            fields.set(approve_key(key), false);
+        }
     }
     fields.set("ingest.enabled", ingest["enabled"].as_bool().unwrap_or(false));
     fields.set("ingest.action", ingest["action"].as_str().unwrap_or_default());
@@ -140,6 +154,9 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
                 .beside_previous()
                 .companions([field]),
             );
+            if unapproved.contains(&disk) {
+                scratch_rows.push(Param::new(approve_key(disk), tl!("Use This Folder on This Computer"), ParamKind::bool(false)).not_remembered());
+            }
             let path = scratch[disk]["path"].as_str().unwrap_or_default();
             scratch_rows.push(Param::read_only_text(format!("scratch.{disk}.path"), "", tlf!("Path: {path}", path)).full_width());
         }
@@ -213,19 +230,22 @@ impl FormOwner for ProjectSettingsForm {
         // and bounded numbers, go last.
         let result = (|| -> Result<(), String> {
             let scratch = app.session.project.settings.scratch.clone();
+            // the folders the project names that the user ticked to use on this computer
+            let approve: Vec<&str> = disks().iter().map(|(disk, _)| *disk).filter(|disk| fields.bool(&approve_key(disk)).unwrap_or(false)).collect();
             app.session
                 .execute(
                     "file.projectSettings.scratchDisks",
                     json!({"captured": path("scratch.captured"), "videoPreviews": path("scratch.videoPreviews"),
-                "audioPreviews": path("scratch.audioPreviews"), "autoSave": path("scratch.autoSave")}),
+                "audioPreviews": path("scratch.audioPreviews"), "autoSave": path("scratch.autoSave"), "approve": approve}),
                 )
                 .map_err(|e| e.to_string())?;
             if ingest != self.ingest
                 && let Err(e) = app.session.execute("project.ingestSettings", ingest)
             {
                 if scratch != app.session.project.settings.scratch {
+                    // putting the folders back is not a choice: none of them is approved
                     let back = json!({"captured": scratch.captured, "videoPreviews": scratch.video_previews,
-                        "audioPreviews": scratch.audio_previews, "autoSave": scratch.auto_save});
+                        "audioPreviews": scratch.audio_previews, "autoSave": scratch.auto_save, "remember": false});
                     if let Err(undo) = app.session.execute("file.projectSettings.scratchDisks", back) {
                         return Err(format!("{e} (the scratch disks stay changed: {undo})"));
                     }

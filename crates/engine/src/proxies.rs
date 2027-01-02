@@ -1180,10 +1180,13 @@ pub fn commands() -> Vec<CommandSpec> {
                 if let Some(a) = p.get("action") {
                     ing.action = serde_json::from_value(a.clone()).map_err(|e| bad("project.ingestSettings", e.to_string()))?;
                 }
+                // only a destination the user changed is one they chose: the dialog sends back the one the project
+                // already names, and a refused change approves nothing
+                let mut chosen = None;
                 if let Some(d) = p.get("destination") {
                     ing.destination = d.as_str().filter(|d| !d.is_empty()).map(str::to_string);
-                    if let Some(d) = ing.destination.as_ref() {
-                        crate::project_tools::remember_scratch_folders(s, std::slice::from_ref(d));
+                    if ing.destination != s.project.settings.ingest.destination {
+                        chosen = ing.destination.clone();
                     }
                 }
                 if let Some(pr) = str_p(p, "preset") {
@@ -1191,6 +1194,9 @@ pub fn commands() -> Vec<CommandSpec> {
                         return Err(bad("project.ingestSettings", format!("unknown preset `{pr}`")));
                     }
                     ing.preset = pr.to_string();
+                }
+                if let Some(d) = chosen {
+                    crate::project_tools::remember_scratch_folders(s, &[d]);
                 }
                 if ing != s.project.settings.ingest {
                     let v = ing.clone();

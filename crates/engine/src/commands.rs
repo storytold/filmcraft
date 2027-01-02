@@ -5889,17 +5889,23 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
             // A crash between reservation and atomic publication can leave a zero-byte file.
             // Retry that backup before allowing an upgrade to replace the original.
             if !s.services.read_file_bounded(&b, filmcraft_format::MAX_PROJECT_BYTES).is_ok_and(|bytes| !bytes.is_empty()) {
-                let old = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-                if old.is_empty() {
-                    return Err(EngineError::Other(format!("{path}: empty project, cannot make a schema backup")));
+                match s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES) {
+                    // the original was moved or deleted since it was opened: nothing is replaced, so nothing needs a backup
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(EngineError::Other(format!("{path}: {e}"))),
+                    Ok(old) if old.is_empty() => {
+                        return Err(EngineError::Other(format!("{path}: empty project, cannot make a schema backup")));
+                    }
+                    Ok(old) => {
+                        // The backup is a copy of a file others may be barred from reading: it is made with the same
+                        // permissions (an empty file first, which the atomic write then keeps the mode of).
+                        reserve_with_mode_of(&b, path);
+                        // A concurrent save may have replaced our reservation with a complete
+                        // backup. Never unlink by name on failure. An empty file is retried.
+                        s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
+                        backup = Some(b);
+                    }
                 }
-                // The backup is a copy of a file others may be barred from reading: it is made with the same
-                // permissions (an empty file first, which the atomic write then keeps the mode of).
-                reserve_with_mode_of(&b, path);
-                // A concurrent save may have replaced our reservation with a complete
-                // backup. Never unlink by name on failure. An empty file is retried.
-                s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
-                backup = Some(b);
             }
         }
         s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))

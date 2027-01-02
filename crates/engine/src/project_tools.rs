@@ -159,7 +159,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Scratch Disks…",
             &["File", "Project Settings"],
             None,
-            r#"{"captured":path|null?,"videoPreviews":path|null?,"audioPreviews":path|null?,"autoSave":path|null?}"#,
+            r#"{"captured":path|null?,"videoPreviews":path|null?,"audioPreviews":path|null?,"autoSave":path|null?,"approve":["captured"|"videoPreviews"|"audioPreviews"|"autoSave"]? (folders to use on this computer though unchanged),"remember":bool? (false: approve none)}"#,
             always,
             project_settings_scratch,
         ),
@@ -1146,13 +1146,32 @@ pub(crate) fn warn_untrusted_scratch(s: &mut Session) {
     let list = ignored.join(", ");
     log::warn!("project scratch disks outside the project folder not used: {list}");
     s.toast(format!(
-        "Scratch Disks: not using {list} (outside the project folder and not chosen on this computer). Auto-saves, previews and captured media go to the default location; choose the folder in Project Settings > Scratch Disks to use it."
+        "Scratch Disks: not using {list} (outside the project folder and not chosen on this computer). Auto-saves, previews and captured media go to the default location; to use it, tick Use This Folder on This Computer for it in Project Settings > Scratch Disks."
     ));
+}
+
+/// The slots a `file.projectSettings.scratchDisks` call names in `approve`: the folders the user chose on this
+/// computer although their text did not change.
+fn scratch_approvals(p: &Value) -> Result<Vec<&str>> {
+    const SLOTS: [&str; 4] = ["captured", "videoPreviews", "audioPreviews", "autoSave"];
+    let bad_approve = || bad("file.projectSettings.scratchDisks", format!("`approve` is a list of {}", SLOTS.join(", ")));
+    match p.get("approve") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => list.iter().map(|k| k.as_str().filter(|k| SLOTS.contains(k)).ok_or_else(bad_approve)).collect(),
+        Some(_) => Err(bad_approve()),
+    }
 }
 
 fn project_settings_scratch(s: &mut Session, p: &Value) -> Result<Value> {
     let mut sc = s.project.settings.scratch.clone();
     let mut chosen = Vec::new();
+    let approve = scratch_approvals(p)?;
+    // `"remember": false` (putting the folders back after a refused dialog) changes the settings without approving any
+    let remember = match p.get("remember") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("file.projectSettings.scratchDisks", "`remember` is true or false")),
+    };
     for (k, slot) in
         [("captured", &mut sc.captured), ("videoPreviews", &mut sc.video_previews), ("audioPreviews", &mut sc.audio_previews), ("autoSave", &mut sc.auto_save)]
     {
@@ -1164,9 +1183,9 @@ fn project_settings_scratch(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Err(crate::doc_path::NotFollowed::Refused(why)) = crate::doc_path::resolve(x, s.path.as_deref().map(std::path::Path::new)) {
                     return Err(bad("file.projectSettings.scratchDisks", format!("`{k}` must be a folder on this computer: {why}")));
                 }
-                // only a folder the user changed is one they chose: the dialog sends back the ones the project already
-                // names, and those are the document's word, not the user's
-                if slot.as_deref() != Some(x.as_str()) {
+                // only a folder the user changed, or named in `approve`, is one they chose: the dialog sends back the
+                // ones the project already names, and those are the document's word, not the user's
+                if remember && (slot.as_deref() != Some(x.as_str()) || approve.contains(&k)) {
                     chosen.push(x.clone());
                 }
                 *slot = Some(x.clone());

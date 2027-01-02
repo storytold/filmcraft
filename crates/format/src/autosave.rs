@@ -158,7 +158,7 @@ fn rotate_keeping(dir: &Path, name: &str, max: usize, keep: Option<&Path>) -> Ve
 ///
 /// A copy is a whole project, so it is private to the user: on Unix each file is created `0600`, and a
 /// folder made here `0700`, whatever the umask or the mode of the project it copies. A folder that is
-/// there already keeps its mode.
+/// there already keeps its mode, and so does each folder above it that has to be made (the umask decides).
 pub fn write_auto_save(dir: &Path, name: &str, unix: i64, offset_secs: i32, data: &[u8], max: usize) -> io::Result<PathBuf> {
     create_private_dir_all(dir)?;
     let base = auto_save_name(name, unix, offset_secs);
@@ -199,13 +199,23 @@ pub fn write_auto_save(dir: &Path, name: &str, unix: i64, offset_secs: i32, data
     Ok(path)
 }
 
-/// `fs::create_dir_all`, with every folder it makes owner-only (`0700`) on Unix.
+/// `fs::create_dir_all` where only the last folder, the one the auto-saves go in, is made owner-only
+/// (`0700`) on Unix. The folders above it, which the user named and may share, get the umask's mode.
 fn create_private_dir_all(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
     let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    match builder.create(dir) {
+        // made by another writer since the check above
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        other => other,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -417,6 +427,13 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         write_auto_save(&dir, "Cut", 1001, 0, b"{}", 3).unwrap();
         assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
+        // Folders above a new auto-save folder are the user's and follow the umask, not the copy's privacy.
+        let (above, nested) = (root.join("shared").join("new"), root.join("shared").join("new").join(AUTO_SAVE_DIR));
+        write_auto_save(&nested, "Cut", 1000, 0, b"{}", 3).unwrap();
+        assert_eq!(fs::metadata(&nested).unwrap().permissions().mode() & 0o077, 0);
+        let reference = root.join("plain");
+        fs::create_dir(&reference).unwrap();
+        assert_eq!(fs::metadata(&above).unwrap().permissions().mode() & 0o777, fs::metadata(&reference).unwrap().permissions().mode() & 0o777);
         fs::remove_dir_all(&root).unwrap();
     }
 }

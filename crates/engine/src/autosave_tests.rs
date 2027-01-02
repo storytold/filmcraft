@@ -537,7 +537,24 @@ fn scratch_approval_is_by_resolved_folder_and_only_for_what_the_user_changed() {
     assert!(s.prefs.auto_save.scratch_folders.is_empty(), "a folder the document named was approved by confirming the dialog");
     let other = d.join("chosen").to_string_lossy().to_string();
     s.execute("file.projectSettings.scratchDisks", json!({"autoSave": other})).unwrap();
-    assert_eq!(s.prefs.auto_save.scratch_folders, vec![other]);
+    assert_eq!(s.prefs.auto_save.scratch_folders, vec![other.clone()]);
+    // Putting a folder back (a refused dialog) is not a choice, and neither is the document's folder named again
+    s.execute("file.projectSettings.scratchDisks", json!({"autoSave": named, "remember": false})).unwrap();
+    assert_eq!(s.prefs.auto_save.scratch_folders, vec![other.clone()], "the folder put back was approved");
+    s.execute("file.projectSettings.scratchDisks", json!({"autoSave": named})).unwrap();
+    assert_eq!(s.prefs.auto_save.scratch_folders, vec![other.clone()]);
+    // An unchanged folder is approved only when the user says so
+    s.execute("file.projectSettings.scratchDisks", json!({"autoSave": named, "approve": ["autoSave"]})).unwrap();
+    assert_eq!(s.prefs.auto_save.scratch_folders, vec![other, named.clone()]);
+    assert!(s.execute("file.projectSettings.scratchDisks", json!({"approve": ["nowhere"]})).is_err());
+    assert!(s.execute("file.projectSettings.scratchDisks", json!({"remember": "no"})).is_err());
+    // A refused Ingest Settings change approves nothing; an accepted one approves a destination that changed
+    let approved = s.prefs.auto_save.scratch_folders.clone();
+    let ingest = d.join("ingest").to_string_lossy().to_string();
+    assert!(s.execute("project.ingestSettings", json!({"destination": ingest, "preset": "no such preset"})).is_err());
+    assert_eq!(s.prefs.auto_save.scratch_folders, approved, "a refused ingest change approved its destination");
+    s.execute("project.ingestSettings", json!({"destination": ingest})).unwrap();
+    assert_eq!(s.prefs.auto_save.scratch_folders.last(), Some(&ingest));
     s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }

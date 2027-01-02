@@ -414,8 +414,11 @@ Project Settings ▸ Scratch Disks can send auto-saves (Project Auto Save), rend
 Previews), captured and generated media (Captured Audio and Video, also the default for proxies)
 and audio previews to another folder. A folder named in a project file is used only when it is
 inside the project's own folder or was chosen in Scratch Disks on this computer (remembered in
-`autoSave.scratchFolders`). Otherwise FilmCraft uses the default location and says so when the
-project opens. Folders on another computer or a device are never used.
+`autoSave.scratchFolders`, as the folder it resolves to for that project). Changing a folder in the
+dialog chooses it; a folder the project already names is chosen by ticking Use This Folder on This
+Computer (`approve` in `file.projectSettings.scratchDisks`), and putting folders back after a
+refused dialog (`remember: false`) chooses none. Otherwise FilmCraft uses the default location and
+says so when the project opens. Folders on another computer or a device are never used.
 
 Preferences are stored in `<data dir>/preferences.json`. The `prefs.*` commands read and change them.
 
