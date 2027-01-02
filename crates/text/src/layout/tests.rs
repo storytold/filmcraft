@@ -340,6 +340,35 @@ fn ligature_caret_interpolates() {
 }
 
 #[test]
+fn joiners_stay_in_the_surrounding_shaping_run() {
+    for (family, left, right) in [("JetBrains Mono", "a", "b"), ("Inter", "র্", "য"), ("Inter", "", "য")] {
+        let style = TextStyle { family: family.into(), ..st(40.0) };
+        for control in ["\u{200d}", "\u{200c}", "\u{200c}\u{200d}"] {
+            let text = format!("{left}{control}{right}");
+            let styles = Styles::new(&text, &style, &[]);
+            let chars = classify_chars(&text, 0, &styles, &BidiInfo::new(&text, None));
+            let face = chars.last().unwrap().face;
+            if family == "Inter" && !fonts::face(face).has_char('য') {
+                // The Bengali font is optional on a minimal build.
+                continue;
+            }
+            assert_eq!(shape_items(&text, &chars, &styles, &ParagraphStyle::default()).len(), 1, "{text:?} in {family}");
+        }
+    }
+}
+
+/// A sign from another font in front of a word must not take the word's joiner along.
+#[test]
+fn a_joiner_behind_a_fallback_sign_stays_with_the_word() {
+    let text = "→\u{200d}a";
+    let style = TextStyle { family: "Noto Serif".into(), ..st(40.0) };
+    let styles = Styles::new(text, &style, &[]);
+    let chars = classify_chars(text, 0, &styles, &BidiInfo::new(text, None));
+    assert_ne!(chars[0].face, chars[2].face, "Noto Serif has no arrow");
+    assert_eq!(chars[1].face, chars[2].face);
+}
+
+#[test]
 fn fallback_font_for_missing_glyphs() {
     // Inter lacks Devanagari/Hebrew; Noto Serif lacks Hebrew too → glyphs still produced (notdef)
     let l = layout("A\u{3b1}", &TextStyle { family: "Noto Serif".into(), ..st(40.0) }, &ParagraphStyle::default());
