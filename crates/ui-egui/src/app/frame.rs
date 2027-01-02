@@ -227,7 +227,15 @@ impl FilmcraftApp {
                 self.play(1.0);
             }
         }
-        let job = running?;
+        let Some(job) = running else {
+            // The file is done a moment before the job's result is in (the encoder and its threads
+            // close in between). Settling the job, and starting the queue's next item, needs one
+            // more pass then: without this an idle window stops here until the mouse moves.
+            if crate::jobs::export_settling(&self.session) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            return None;
+        };
         if job.kind == filmcraft_engine::JobKind::Preview && self.watched_render.is_none_or(|w| w.0 != job.id) {
             let from = self.session.active_sequence().and_then(|q| q.mark_in).unwrap_or(Tick::ZERO);
             self.watched_render = Some((job.id, from));

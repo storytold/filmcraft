@@ -104,6 +104,21 @@ pub fn running_export(app: &FilmcraftApp) -> Option<&Job> {
     })
 }
 
+/// Whether an export has finished its file but not reported its result yet, or the queue has not
+/// taken that result yet: it may have come just after the queue looked.
+pub fn export_settling(session: &filmcraft_engine::Session) -> bool {
+    use filmcraft_engine::{JobKind, export_tools::QueueStatus};
+    let encodes = |id| session.export_queue.items.iter().any(|item| item.status == QueueStatus::Encoding && item.job == Some(id));
+    session.jobs.iter().any(|job| {
+        // the result is read once: one that comes between two looks would be missed by both
+        if job.result.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            encodes(job.id)
+        } else {
+            matches!(job.kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue) && job.progress.finished.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    })
+}
+
 /// Cancels a job.
 pub fn cancel(job: &Job) {
     job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -137,6 +152,70 @@ mod tests {
         assert_eq!(views[3].phase, JobPhase::Running);
         assert!(matches!(&views[4].phase, JobPhase::Failed(message) if message.contains("internal error")), "{:?}", views[4].phase);
         assert!(matches!(&views[5].phase, JobPhase::Failed(_)), "{:?}", views[5].phase);
+    }
+
+    /// An export settles from its file's end until the queue has taken its result.
+    #[test]
+    fn an_export_settles_until_the_queue_has_its_result() {
+        use filmcraft_engine::export_tools::QueueStatus;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.newBarsAndTone", serde_json::json!({"name": "Bars", "width": 64, "height": 36, "seconds": 0.25})).unwrap();
+        s.execute("file.newSequence", serde_json::json!({"width": 64, "height": 36, "fps": 24})).unwrap();
+        s.execute(
+            "export.queue.add",
+            serde_json::json!({"format": "wav", "path": "never-written.wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+        let job = Job::new(7, "Queue: a".into(), JobKind::Queue);
+        s.export_queue.items[0].status = QueueStatus::Encoding;
+        s.export_queue.items[0].job = Some(7);
+        s.jobs.push(job.clone());
+        assert!(!export_settling(&s), "it still encodes");
+        job.progress.finished.store(true, Relaxed);
+        assert!(export_settling(&s));
+        // the result comes after the queue looked for it
+        *job.result.lock().unwrap() = Some(Ok(Default::default()));
+        assert!(export_settling(&s));
+        s.export_queue.items[0].status = QueueStatus::Done;
+        assert!(!export_settling(&s));
+    }
+
+    /// The result can come while the window looks: until the queue has taken it, there is always something to settle.
+    #[test]
+    fn an_export_settles_while_its_result_comes() {
+        use filmcraft_engine::export_tools::QueueStatus;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.newBarsAndTone", serde_json::json!({"name": "Bars", "width": 64, "height": 36, "seconds": 0.25})).unwrap();
+        s.execute("file.newSequence", serde_json::json!({"width": 64, "height": 36, "fps": 24})).unwrap();
+        s.execute(
+            "export.queue.add",
+            serde_json::json!({"format": "wav", "path": "never-written.wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+        s.export_queue.items[0].status = QueueStatus::Encoding;
+        // one job a round; the worker reports them one after the other
+        let jobs: Vec<Job> = (0..20_000).map(|id| Job::new(id, "Queue: a".into(), JobKind::Queue)).collect();
+        let round = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                for job in &jobs {
+                    round.wait();
+                    *job.result.lock().unwrap() = Some(Ok(Default::default()));
+                    round.wait();
+                }
+            });
+            let mut settling = true;
+            for job in &jobs {
+                job.progress.finished.store(true, Relaxed);
+                s.export_queue.items[0].job = Some(job.id);
+                s.jobs = vec![job.clone()];
+                round.wait();
+                settling &= (0..8).all(|_| export_settling(&s));
+                round.wait();
+                settling &= export_settling(&s);
+            }
+            assert!(settling);
+        });
     }
 
     /// The running text's share and counts are one reading: a worker that moves on in between does not pair one
