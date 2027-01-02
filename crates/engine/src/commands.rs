@@ -412,7 +412,11 @@ pub(crate) fn source_mark_time(s: &Session, p: &Value, item: ItemId) -> Tick {
     let view = crate::clip_ops::source_view(s, item);
     let rate = view.as_ref().map(|v| v.rate).unwrap_or_else(|| s.project.item(item).map(|i| i.frame_rate()).unwrap_or_else(|| s.sequence_rate()));
     let df = s.project.sequence(item).map(|q| q.settings.drop_frame).unwrap_or(false);
-    time_p_at(p, "", rate, df, s.state.source_playhead).unwrap_or(s.state.source_playhead)
+    let playhead = s.state.source_playhead;
+    time_p_at(p, "", rate, df, playhead).unwrap_or_else(|| {
+        // Match Frame parks the playhead inside a frame; the mark goes on the frame the monitor shows
+        rate.snap(playhead).max(view.map(|v| v.start).unwrap_or(Tick::ZERO))
+    })
 }
 
 /// Sequence time from params. Times before 0 are unreachable in the GUI and cut off on export.

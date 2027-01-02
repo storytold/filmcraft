@@ -115,6 +115,28 @@ fn reverse_match_frame_finds_the_source_frame() {
     assert_eq!(s.playhead(), f(&s, 130));
 }
 
+/// Match Frame leaves the Source playhead inside the frame a reversed or slowed clip shows. In and
+/// Out marked from there are that frame, not the one after it.
+#[test]
+fn a_source_mark_after_match_frame_is_the_frame_shown() {
+    let (mut s, bars) = fresh();
+    for (reverse, speed, playhead, shown) in [(true, 100, 5, 66), (true, 50, 5, 69), (false, 50, 5, 26), (false, 100, 5, 29)] {
+        let clips = place(&mut s, bars, "V1", 0, 24, 48);
+        s.execute("timeline.select", json!({"clips": clips})).unwrap();
+        s.execute("clip.speedDuration", json!({"speed": speed, "reverse": reverse})).unwrap();
+        s.execute("playhead.set", json!({"frame": playhead})).unwrap();
+        s.execute("sequence.matchFrame", json!({})).unwrap();
+        for mark in ["markers.markIn", "markers.markOut"] {
+            s.execute("markers.clearInOut", json!({"target": "source"})).unwrap();
+            s.execute(mark, json!({"target": "source"})).unwrap();
+            let view = crate::clip_ops::source_view(&s, ItemId(bars)).unwrap();
+            let got = if mark == "markers.markIn" { view.mark_in } else { view.mark_out };
+            assert_eq!(got, Some(f(&s, shown)), "{mark}, reverse {reverse}, speed {speed}");
+        }
+        s.execute("markers.clearInOut", json!({"target": "source"})).unwrap();
+    }
+}
+
 #[test]
 fn through_edits_show_and_join() {
     let mut s = demo();
