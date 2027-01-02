@@ -1,6 +1,6 @@
 //! The compositor's working image: premultiplied linear-light RGBA f32, row-major.
 
-use filmcraft_geom::Affine;
+use filmcraft_geom::{Affine, Vec2};
 use rayon::prelude::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -244,6 +244,30 @@ impl Image {
         out.par_chunks_mut(self.w * 4).zip(self.px.par_chunks(self.w * 4)).for_each(|(o, s)| over_black_row(s, o, true));
         out
     }
+}
+
+/// Whether every pixel of RGBA `px` has exactly the alpha `full` (false without pixels).
+pub(crate) fn is_opaque<T: PartialEq + Sync>(px: &[T], full: T) -> bool {
+    !px.is_empty() && px.par_chunks(4096).all(|c| c.as_chunks::<4>().0.iter().all(|p| p[3] == full))
+}
+
+/// Whether [`Image::transformed`] by `m` turns an opaque `w`×`h` image into an output that is opaque
+/// to its edges. The outer half pixel of an image fades out, so every output pixel has to sample
+/// between the centres of the outermost source pixels (of the halved image when minifying).
+pub(crate) fn fills_output((mut w, mut h): (usize, usize), m: &Affine, (ow, oh): (usize, usize)) -> bool {
+    let mut m = *m;
+    while w >= 4 && h >= 4 && crate::gpufx::minifies(&m, w, h) {
+        (w, h) = (w / 2, h / 2);
+        m = m.then_apply(&Affine::scale(2.0, 2.0));
+    }
+    let Some(inv) = m.inverse() else { return false };
+    // in f32, as `sample_bilinear` takes them
+    let inside = |v: f64, n: usize| (0.5..=n as f32 - 0.5).contains(&(v as f32));
+    let (right, bottom) = (ow as f64 - 0.5, oh as f64 - 0.5);
+    [(0.5, 0.5), (right, 0.5), (0.5, bottom), (right, bottom)].into_iter().all(|(x, y)| {
+        let p = inv.apply(Vec2::new(x, y));
+        inside(p.x, w) && inside(p.y, h)
+    })
 }
 
 /// Pixels per batch of [`over_black_row`].

@@ -7,7 +7,7 @@ use super::*;
 use filmcraft_frame::{AudioBuffer, Chroma};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{Generator, MediaInfo, MediaSource};
-use filmcraft_project::{Label, MediaClip, MediaRef, SequenceSettings, TrackKind, find_effect};
+use filmcraft_project::{Keyframe, Label, Mask, MaskPath, MediaClip, MediaRef, SequenceSettings, TrackKind, find_effect};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, TimeRange};
 
 const FPS: FrameRate = FrameRate::FPS_24;
@@ -370,4 +370,186 @@ fn hdr_media_is_planned_for_the_gpu_with_its_colour_management() {
         let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
         assert!(max < 1e-4, "{name}: plan differs from the reference by {max}");
     }
+}
+
+// ---- tracks under a clip that hides them are not decoded
+
+type Shot = (Project, ItemId, SourceMap);
+
+/// The clip on `track` of the shot's sequence.
+fn clip(s: &mut Shot, track: usize) -> &mut TrackItem {
+    &mut s.0.sequence_mut(s.1).expect("sequence").video_tracks[track].items[0]
+}
+
+fn set(s: &mut Shot, track: usize, effect: &str, param: &str, v: ParamValue) {
+    clip(s, track).effect_mut(effect).expect("effect").params.get_mut(param).expect("param").value = v;
+}
+
+fn video_info(p: &mut Project, item: ItemId) -> &mut filmcraft_media::VideoStreamInfo {
+    p.item_mut(item).expect("item").as_media_mut().expect("media").info.video.as_mut().expect("video")
+}
+
+/// Render the shot, a card on V1 under `above`, on the CPU and through the frame plan. Both must give
+/// the bits of the same shot with every file said to have alpha, which draws all its tracks. The card
+/// is asked for exactly when it is not `hidden`.
+fn check_card(what: &str, above: Vec<Spec>, scale: f32, edit: fn(&mut Shot), hidden: bool) {
+    let mut specs = vec![Spec::new(card(W, H))];
+    specs.extend(above);
+    let mut shot = scene(&specs);
+    let files: Vec<ItemId> = (0..specs.len()).map(|track| clip(&mut shot, track).item).collect();
+    edit(&mut shot);
+    let (p, seq, map) = shot;
+    let mut all = p.clone();
+    files.iter().for_each(|f| video_info(&mut all, *f).has_alpha = true);
+    for planned in [false, true] {
+        let draw = |p: &Project| {
+            let asked = std::sync::Mutex::new(Vec::new());
+            let sources = |id: ItemId| {
+                asked.lock().expect("lock").push(id);
+                map.source(id)
+            };
+            let (t, opts) = (FPS.tick_of(7), RenderOptions { scale, ..Default::default() });
+            let img = if planned {
+                plan::execute_cpu(&plan::plan_frame(p, seq, t, opts, plan::DeviceCaps::ALL, &sources))
+            } else {
+                render_sequence(p, seq, t, opts, &sources)
+            };
+            (img, asked.into_inner().expect("lock").contains(&files[0]))
+        };
+        let ((got, asked), (want, drawn)) = (draw(&p), draw(&all));
+        assert!(drawn, "{what} (planned: {planned}): the reference draws every track");
+        assert_eq!(asked, !hidden, "{what} (planned: {planned}): is the card decoded");
+        same_bits(&got, &want, &format!("{what} (planned: {planned})"));
+    }
+}
+
+#[test]
+fn a_track_under_a_clip_that_hides_it_is_not_decoded() {
+    let cam = || Spec::new(camera(W, H));
+    let ten_bit = || {
+        let PixelData::Yuv16 { planes, chroma, bits, .. } = banner(W, H, (0, 0, W, H)).data.clone() else { panic!("10-bit") };
+        Spec::new(frame(W, H, PixelData::Yuv16 { planes, chroma, bits, alpha: None }))
+    };
+    let graded = || Spec { effect: Some("lumetri"), ..cam() };
+    let as_is: fn(&mut Shot) = |_| {};
+    let cases: Vec<(&str, Vec<Spec>, f32, fn(&mut Shot))> = vec![
+        ("camera", vec![cam()], 1.0, as_is),
+        ("10-bit camera", vec![ten_bit()], 1.0, as_is),
+        ("three cameras", vec![cam(), ten_bit()], 1.0, as_is),
+        ("still picture", vec![Spec::new(card(W, H))], 1.0, as_is),
+        ("half playback resolution", vec![cam()], 0.5, as_is),
+        ("twice the frame's size, fitted", vec![Spec::new(camera(W * 2, H * 2))], 1.0, as_is),
+        ("enlarged", vec![Spec { motion_scale: Some(130.0), ..cam() }], 1.0, as_is),
+        ("graded", vec![graded()], 1.0, |s| set(s, 1, "lumetri", "exposure", ParamValue::Float(0.7))),
+        ("graded on the CPU, in a mask", vec![graded()], 1.0, |s| {
+            set(s, 1, "lumetri", "sharpen", ParamValue::Float(40.0));
+            clip(s, 1).effect_mut("lumetri").expect("lumetri").masks.push(Mask::new("m", MaskPath::rect(0.0, 0.0, 40.0, 30.0)));
+        }),
+        ("under a title", vec![cam(), Spec::new(banner(W, H, (0, H - 9, W, H)))], 1.0, |s| {
+            let title = clip(s, 2).item;
+            video_info(&mut s.0, title).has_alpha = true;
+        }),
+        ("nested", vec![cam()], 1.0, |s| {
+            let settings = s.0.sequence(s.1).expect("sequence").settings.clone();
+            let outer = s.0.new_sequence("outer", settings, 1, 0, None);
+            let nest = s.0.make_track_item(s.1, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, FPS.tick_of(48)), FPS).expect("nest");
+            s.0.sequence_mut(outer).expect("outer").video_tracks[0].items.push(nest);
+            s.1 = outer;
+        }),
+    ];
+    for (what, above, scale, edit) in cases {
+        check_card(what, above, scale, edit, true);
+    }
+}
+
+#[test]
+fn a_track_that_may_show_is_still_drawn() {
+    /// A file that opens but whose frames cannot be decoded.
+    struct Broken(MediaInfo);
+    impl MediaSource for Broken {
+        fn info(&self) -> &MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            Err(filmcraft_media::MediaError::Decode("broken".into()))
+        }
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+            Ok(AudioBuffer::silence(sample_rate, 2, frames))
+        }
+    }
+    /// The file on V2 gives `frame` instead, as its proxy would.
+    fn proxy(s: &mut Shot, frame: Arc<VideoFrame>) {
+        let item = clip(s, 1).item;
+        let info = s.2.0[&item].info().clone();
+        s.2.0.insert(item, Arc::new(Still { info, frame }));
+    }
+    let cam = || Spec::new(camera(W, H));
+    let PixelData::Rgba8(mut px) = card(W, H).data.clone() else { panic!("8-bit RGBA") };
+    Arc::make_mut(&mut px)[W * H * 4 - 4..].fill(0);
+    let holed = frame(W, H, PixelData::Rgba8(px));
+    let as_is: fn(&mut Shot) = |_| {};
+    let cases: Vec<(&str, Vec<Spec>, f32, fn(&mut Shot))> = vec![
+        ("almost full opacity", vec![Spec { opacity: 99.5, ..cam() }], 1.0, as_is),
+        ("fading out", vec![cam()], 1.0, |s| {
+            let op = clip(s, 1).effect_mut("opacity").expect("opacity").params.get_mut("opacity").expect("opacity");
+            op.keyframes = vec![Keyframe::new(Tick::ZERO, ParamValue::Float(100.0)), Keyframe::new(FPS.tick_of(20), ParamValue::Float(0.0))];
+        }),
+        ("Multiply", vec![Spec { blend: Blend::Multiply.index(), ..cam() }], 1.0, as_is),
+        ("opacity mask", vec![cam()], 1.0, |s| {
+            clip(s, 1).effect_mut("opacity").expect("opacity").masks.push(Mask::new("m", MaskPath::rect(0.0, 0.0, 40.0, 30.0)));
+        }),
+        ("cropped", vec![Spec { effect: Some("crop"), ..cam() }], 1.0, |s| set(s, 1, "crop", "left", ParamValue::Float(10.0))),
+        ("rotated", vec![cam()], 1.0, |s| set(s, 1, "motion", "rotation", ParamValue::Float(5.0))),
+        ("made smaller", vec![Spec { motion_scale: Some(99.0), ..cam() }], 1.0, as_is),
+        ("half a pixel aside", vec![cam()], 1.0, |s| set(s, 1, "motion", "position", ParamValue::Vec2(Vec2::new(W as f64 / 2.0 + 0.5, H as f64 / 2.0)))),
+        ("small picture with soft edges", vec![Spec::new(camera(W / 2, H / 2))], 1.0, as_is),
+        ("output height rounded up", vec![cam()], 0.125, as_is),
+        ("alpha the file did not report", vec![Spec::new(banner(W, H, (0, 0, W, H)))], 1.0, as_is),
+        ("still picture with a clear corner", vec![Spec::new(holed)], 1.0, as_is),
+        ("small proxy", vec![cam()], 1.0, |s| proxy(s, camera(W / 2, H / 2))),
+        ("proxy of another shape", vec![cam()], 1.0, |s| proxy(s, camera(W, H / 2))),
+        ("missing file", vec![cam()], 1.0, |s| {
+            let item = clip(s, 1).item;
+            s.2.0.remove(&item);
+        }),
+        ("broken file", vec![cam()], 1.0, |s| {
+            let item = clip(s, 1).item;
+            let info = s.2.0[&item].info().clone();
+            s.2.0.insert(item, Arc::new(Broken(info)));
+        }),
+        ("clip off", vec![cam()], 1.0, |s| clip(s, 1).enabled = false),
+        ("track off", vec![cam()], 1.0, |s| s.0.sequence_mut(s.1).expect("sequence").video_tracks[1].enabled = false),
+        ("dissolving in", vec![cam()], 1.0, |s| {
+            let to = Some(clip(s, 1).id);
+            s.0.sequence_mut(s.1).expect("sequence").video_tracks[1].transitions.push(filmcraft_project::Transition {
+                id: Default::default(),
+                effect: find_effect("cross_dissolve").expect("dissolve").instance(),
+                start: Tick::ZERO,
+                duration: FPS.tick_of(12),
+                from: None,
+                to,
+                align: Default::default(),
+                reverse: false,
+            });
+        }),
+        ("adjustment layer", vec![Spec { effect: Some("invert"), ..cam() }], 1.0, |s| {
+            let kind = ItemKind::AdjustmentLayer { width: W as u32, height: H as u32, rate: FPS, duration: FPS.tick_of(48) };
+            clip(s, 1).item = s.0.add_item("adjust", Label::Iris, kind, None);
+        }),
+        // V2 hides the card, but V3 takes its shape from it
+        ("track matte", vec![cam(), Spec { effect: Some("track_matte"), ..cam() }], 1.0, |s| {
+            set(s, 2, "track_matte", "matte", ParamValue::Choice(1));
+        }),
+    ];
+    for (what, above, scale, edit) in cases {
+        check_card(what, above, scale, edit, false);
+    }
+}
+
+#[test]
+fn a_cancelled_frame_decodes_nothing() {
+    let (p, seq, _) = scene(&[Spec::new(card(W, H)), Spec::new(camera(W, H))]);
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let sources = |_: ItemId| -> Option<SharedSource> { panic!("asked for media") };
+    filmcraft_media::cancel::with_cancel(&cancel, || render_sequence(&p, seq, Tick::ZERO, RenderOptions::default(), &sources));
 }
