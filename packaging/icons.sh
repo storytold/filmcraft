@@ -35,7 +35,14 @@ for s in 16 24 32 48 64 128 256 512; do
   render "$SVG" "$s" "$DIR/hicolor/${s}x${s}/apps/$APP_ID.png"
 done
 mkdir -p "$DIR/hicolor/scalable/apps"
-cp "$DIR/filmcraft-small.svg" "$DIR/hicolor/scalable/apps/$APP_ID.svg"
+# QtSvg drops a path whose data is over roughly 250 KB. The traced -small.svg is one 447 KB ink
+# path and renders as a flat silhouette in Qt-based launchers, so the scalable icon wraps the
+# 512 px render instead. filmcraft-small.svg stays as the source trace.
+png="$DIR/hicolor/512x512/apps/$APP_ID.png"
+b64="$(base64 <"$png" | tr -d '\n')"
+# Qt 5.15's QtSvg reads xlink:href on <image>; newer renderers read href. Keep both.
+printf '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512"><image width="512" height="512" href="data:image/png;base64,%s" xlink:href="data:image/png;base64,%s"/></svg>\n' "$b64" "$b64" \
+  >"$DIR/hicolor/scalable/apps/$APP_ID.svg"
 
 # Web app favicon and loading image.
 render "$SVG" 128 "$ROOT/apps/filmcraft-web/web/favicon.png"
