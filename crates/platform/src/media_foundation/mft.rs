@@ -122,7 +122,7 @@ impl MfApi {
     }
 
     /// An input sample holding a copy of `data`, timestamped `time`.
-    fn sample_of(&self, data: &[u8], time: i64) -> Result<IMFSample, String> {
+    pub(super) fn sample_of(&self, data: &[u8], time: i64) -> Result<IMFSample, String> {
         let len = u32::try_from(data.len()).map_err(|_| "sample is too large".to_string())?;
         let mut raw = std::ptr::null_mut();
         // SAFETY: the out-pointer refers to a live local.
@@ -147,6 +147,21 @@ impl MfApi {
             sample.AddBuffer(&buffer).map_err(|e| format!("cannot add the input buffer: {e}"))?;
             sample.SetSampleTime(time).map_err(|e| format!("cannot timestamp the input: {e}"))?;
         }
+        Ok(sample)
+    }
+
+    /// A sample with an empty buffer of `size` bytes, for an encoder MFT to fill on `ProcessOutput`.
+    pub(super) fn sample_of_size(&self, size: u32) -> Result<IMFSample, String> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the out-pointer refers to a live local.
+        let hr = unsafe { (self.create_memory_buffer)(size, &mut raw) };
+        let buffer: IMFMediaBuffer = made(hr, raw, "MFCreateMemoryBuffer")?;
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the out-pointer refers to a live local.
+        let hr = unsafe { (self.create_sample)(&mut raw) };
+        let sample: IMFSample = made(hr, raw, "MFCreateSample")?;
+        // SAFETY: plain COM call on live interfaces.
+        unsafe { sample.AddBuffer(&buffer) }.map_err(|e| format!("cannot add the output buffer: {e}"))?;
         Ok(sample)
     }
 
@@ -385,6 +400,24 @@ impl Mft {
     /// The MFT's name, for logs.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Copy the bytes currently held by an MFT output sample.
+    pub fn sample_bytes(sample: &IMFSample) -> Result<Vec<u8>, String> {
+        // SAFETY: plain COM call on a live interface.
+        let buffer = unsafe { sample.GetBufferByIndex(0) }.map_err(|e| format!("no output buffer: {e}"))?;
+        // SAFETY: Lock gives a readable block; we copy `len <= max` bytes before Unlock.
+        unsafe {
+            let (mut ptr, mut max) = (std::ptr::null_mut::<u8>(), 0u32);
+            buffer.Lock(&mut ptr, Some(&mut max), None).map_err(|e| format!("cannot lock output buffer: {e}"))?;
+            let len = buffer.GetCurrentLength().unwrap_or(max).min(max) as usize;
+            let mut data = vec![0u8; len];
+            if !ptr.is_null() && len > 0 {
+                std::ptr::copy_nonoverlapping(ptr, data.as_mut_ptr(), len);
+            }
+            buffer.Unlock().map_err(|e| format!("cannot unlock output buffer: {e}"))?;
+            Ok(data)
+        }
     }
 
     /// Feed one Annex B access unit. `Ok(false)`: the decoder holds enough input already; take

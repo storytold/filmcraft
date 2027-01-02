@@ -35,6 +35,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 # tells two paths to one lock file apart from two lock files (device and inode, volume and file index)
 same-file = "1.0.6"
 
+# filmcraft-gpu's wgpu dependency has no backend features of its own; the GUI pulls dx12/vulkan
+# in through eframe, but a CLI-only build otherwise enables no backend and GPU export silently
+# falls back to CPU. Windows only: Vulkan output is corrupt on some drivers, DX12 is required.
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["dx12"] }
+
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
 tempfile = "3"

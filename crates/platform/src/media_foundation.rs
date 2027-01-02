@@ -27,10 +27,15 @@
 //! (docs/adr/0001-platform-ffi.md); this one is safe code.
 
 #[allow(unsafe_code)]
+pub(crate) mod encoder;
+#[allow(unsafe_code)]
 pub(crate) mod gpu;
 #[allow(unsafe_code)]
 pub(crate) mod mft;
 mod stream;
+
+/// The Windows H.264 encoder MFT as an export encoder (registered after NVENC/QSV/AMF).
+pub use encoder::factory as encoder_factory;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
