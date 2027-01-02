@@ -299,6 +299,11 @@ impl EffectInstance {
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // VR Chromatic Aberrations and VR De-Noise defaults moved to the reference panel in #6335; a
+            // saved instance or preset without the field keeps the look it had.
+            ("vr_chromatic_aberrations", "red") => &ParamValue::Float(0.0),
+            ("vr_chromatic_aberrations", "blue") => &ParamValue::Float(0.0),
+            ("vr_denoise", "amount") => &ParamValue::Float(0.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
