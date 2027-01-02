@@ -276,6 +276,65 @@ fn years() {
 }
 
 #[test]
+fn a_range_of_two_years_reads_as_two_years() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        for (from, to) in [("2019", "2020"), ("1990", "1995"), ("1939", "1945"), ("2000", "2009"), ("1900", "1905"), ("1100", "2099")] {
+            let expected = format!("{} to {}", words(from, lang), words(to, lang));
+            assert_eq!(words(&format!("{from}-{to}"), lang), expected, "{lang:?}");
+        }
+        assert_eq!(words("the 2019-2020 season.", lang), "the twenty nineteen to twenty twenty season |");
+        assert_eq!(words("(1939-1945)", lang), "( nineteen thirty-nine to nineteen forty-five )");
+        // Not two years: a phone number, a range that goes down, a side outside the year
+        // rule, or a second number that goes on. These keep their other readings.
+        for text in ["1234-5678", "2020-2019", "1099-1200", "2000-2100", "2019-2020-2021", "2019-2020s", "2019-2020.5", "2019-2020%", "2019-02020"] {
+            assert!(!words(text, lang).contains("twenty nineteen"), "{text:?} -> {:?}", words(text, lang));
+            assert!(!words(text, lang).split(' ').any(|w| w == "to"), "{text:?} -> {:?}", words(text, lang));
+        }
+    }
+}
+
+/// The same digits are a telephone number after a label or a country code, and two years elsewhere.
+#[test]
+fn a_labelled_phone_number_is_not_two_years() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        let (digits, years) = ("two zero two zero two zero two one", words("2020-2021", lang));
+        assert_ne!(years, digits);
+        for phone in [
+            "Phone: 2020-2021",
+            "Tel. 2020-2021",
+            "fax number 2020-2021",
+            "Phone no. 2020-2021",
+            "Phone: +36 2020-2021",
+            "Phone: +1 (555) 2020-2021",
+            "+36 2020-2021.",
+        ] {
+            assert!(words(phone, lang).contains(digits), "{phone}: {}", words(phone, lang));
+        }
+        for range in [
+            "the 2020-2021 season",
+            "phone sales 2020-2021",
+            "Headphone, 2020-2021",
+            "A+ 2020-2021",
+            "I sold the phone. 2020-2021 was hard.",
+            "Call my phone . 2020-2021",
+        ] {
+            assert!(words(range, lang).contains(&years), "{range}: {}", words(range, lang));
+        }
+        // however far the word before is, "Headphone" is no phone, and "My Phone" is one where "Phone" is
+        for spaces in 1..60 {
+            let gap = " ".repeat(spaces);
+            assert!(words(&format!("Headphone{gap}2020-2021"), lang).ends_with(&years), "{spaces} spaces");
+            let alone = words(&format!("Phone{gap}2020-2021"), lang);
+            assert!(words(&format!("My Phone{gap}2020-2021"), lang).ends_with(&alone), "{spaces} spaces");
+        }
+        // however long the number before the plus is, this is a sum
+        for digits in [1, 34, 40, 60] {
+            assert!(words(&format!("{}+36 2020-2021", "8".repeat(digits)), lang).ends_with(&years), "{digits} digits");
+        }
+    }
+}
+
+#[test]
 fn times() {
     assert_eq!(words("3:30", Lang::EnUs), "three thirty");
     assert_eq!(words("15:05", Lang::EnUs), "fifteen oh five");
