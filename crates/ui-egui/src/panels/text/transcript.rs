@@ -13,6 +13,7 @@ use craft::ui::layout_components::Stack;
 use craft::ui::notices::{Notice, NoticeAction, NoticeIcon, NoticeLayout};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env as UiEnv;
+use craft::ui::runtime::windows::WindowHost;
 use craft::ui::style::{Span, SurfaceKind, TypeRole};
 use craft::ui::text::{RunWord, TextField, WordRange, WordRun, WordState};
 use filmcraft_time::{TimeDisplay, format_time};
@@ -35,6 +36,103 @@ pub(crate) fn selection(app: &mut FilmcraftApp) -> Option<(usize, usize)> {
     }
     app.ui.transcript_sel_of = Some(now);
     app.ui.transcript_sel
+}
+
+pub(crate) fn has_selection(app: &FilmcraftApp, word_count: usize) -> bool {
+    let current = (app.session.document_epoch, app.session.state.active_sequence);
+    app.ui.transcript_sel_of == Some(current) && app.ui.transcript_sel.is_some_and(|(a, b)| a < word_count && b < word_count)
+}
+
+pub(crate) fn selected_text(app: &mut FilmcraftApp) -> Option<String> {
+    let content = app.transcript_cache.content(&app.session);
+    if !has_selection(app, content.words().len()) {
+        return None;
+    }
+    let selection = app.ui.transcript_sel?;
+    let (a, b) = selection;
+    let mut text = String::new();
+    for i in a.min(b)..=a.max(b) {
+        if i > a.min(b) {
+            text.push(if content.paragraphs.iter().any(|p| p.start == i) { '\n' } else { ' ' });
+        }
+        text.push_str(&content.words()[i].text);
+    }
+    Some(text)
+}
+
+/// Route the Edit commands owned by the Transcript tab; otherwise the engine handles them.
+pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Option<Result<serde_json::Value, String>> {
+    if app.engine_call || app.ui.focused != PanelKind::Text || app.ui.text_tab != "Transcript" || ctx.text_edit_focused() {
+        return None;
+    }
+    match id {
+        "edit.selectAll" => {
+            let count = app.transcript_cache.content(&app.session).words().len();
+            if count == 0 {
+                return None;
+            }
+            app.ui.transcript_sel = Some((0, count - 1));
+            app.ui.transcript_sel_of = Some((app.session.document_epoch, app.session.state.active_sequence));
+            Some(Ok(serde_json::Value::Null))
+        }
+        "edit.copy" => selected_text(app).map(|text| {
+            ctx.copy_text(text);
+            Ok(serde_json::Value::Null)
+        }),
+        _ => None,
+    }
+}
+
+fn context_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, word_count: usize) {
+    // The area only anchors the menu: it senses no clicks, so the toolbar and buttons over the transcript keep the
+    // pointer, and a right click on a word (read from the input) opens the menu.
+    let response = ui.interact(rect, ui.scope_id().with("transcript-context-menu"), egui::Sense::hover());
+    let right_clicked = ui.rect_contains_pointer(rect) && ui.input(|input| input.pointer.secondary_clicked());
+    let word = if right_clicked { word_at_pointer(ui.ctx(), word_count) } else { None };
+    if let Some(index) = word {
+        let in_selection = has_selection(app, word_count) && app.ui.transcript_sel.is_some_and(|(a, b)| index >= a.min(b) && index <= a.max(b));
+        if !in_selection {
+            app.ui.transcript_sel = Some((index, index));
+            app.ui.transcript_sel_of = Some((app.session.document_epoch, app.session.state.active_sequence));
+        }
+    }
+    if ui.rect_contains_pointer(rect) && ui.input(|input| input.pointer.primary_clicked() || input.pointer.secondary_clicked()) {
+        app.ui.focused = PanelKind::Text;
+    }
+    let popup = egui::Popup::menu(&response).open_memory(word.map(|_| egui::SetOpenCommand::Bool(true))).at_pointer_fixed();
+    let can_copy = has_selection(app, word_count);
+    popup.show(|ui| {
+        let copy = ui.add_enabled(can_copy, egui::Button::new(tl!("Copy")));
+        app.auto.add_response("text.transcript.menu.copy", &copy, "Copy");
+        if copy.clicked() {
+            if let Some(text) = selected_text(app) {
+                ui.ctx().copy_text(text);
+            }
+            ui.close();
+        }
+        let select_all = ui.button(tl!("Select All"));
+        app.auto.add_response("text.transcript.menu.selectAll", &select_all, "Select All");
+        if select_all.clicked() {
+            if word_count > 0 {
+                app.ui.transcript_sel = Some((0, word_count - 1));
+                app.ui.transcript_sel_of = Some((app.session.document_epoch, app.session.state.active_sequence));
+            }
+            ui.close();
+        }
+    });
+}
+
+/// Find the transcript word under a secondary click using the previous frame's exposed word bounds.
+/// WordRun's output exposes the run's edit response, not a per-word secondary-click result.
+fn word_at_pointer(ctx: &egui::Context, word_count: usize) -> Option<usize> {
+    let pointer = ctx.input(|input| input.pointer.interact_pos())?;
+    let tree = WindowHost::of(ctx).access_tree_view(egui::ViewportId::ROOT)?;
+    // One pass over the tree: looking each word up walked the whole tree once per word, so a right click on a long
+    // transcript took seconds.
+    tree.keys().into_iter().find_map(|node| {
+        let index = tree.key_of(node)?.strip_prefix("text.transcript.word.")?.parse::<usize>().ok().filter(|i| *i < word_count)?;
+        tree.bounds_of(node).filter(|rect| rect.contains(pointer)).map(|_| index)
+    })
 }
 
 /// A transcription running in the background: what it is doing, how far it is, and Cancel. Automation ids:
@@ -104,6 +202,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     }
     let content = app.transcript_cache.content(&app.session);
     let words = content.words();
+    // The right-click area covers the panel; with no words it would take the pointer from the empty state's
+    // Transcribe button.
+    if !words.is_empty() {
+        context_menu(app, &mut child, rect, words.len());
+    }
     if words.is_empty() {
         let note = if filmcraft_speech_available(app) {
             tl!("Speech-to-text turns the dialogue into editable text.")
