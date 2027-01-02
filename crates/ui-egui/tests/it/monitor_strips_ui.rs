@@ -43,6 +43,23 @@ impl Driver {
         }
         asked
     }
+
+    /// Scrubs along `monitor`'s strip. Counts the frames that ran more than one pass.
+    fn scrubbed_twice(&mut self, monitor: &str) -> usize {
+        let [x, y, w, h] = self.element(&format!("{monitor}.scrubBar")).expect("the strip shows");
+        let at = |share: f32| egui::pos2(x + w * share, y + h / 2.0);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut frame = |event| {
+            self.harness.input_mut().events.push(event);
+            step_repaint(&mut self.harness);
+            self.harness.output().platform_output.num_completed_passes > 1
+        };
+        frame(egui::Event::PointerMoved(at(0.2)));
+        frame(button(at(0.2), true));
+        let twice = (1..=10).filter(|n| frame(egui::Event::PointerMoved(at(0.2 + 0.05 * *n as f32)))).count();
+        frame(button(at(0.7), false));
+        twice
+    }
 }
 
 /// Both strips settle at any width of the window, so no frame runs its pass again. The strips once bound their views to
@@ -52,6 +69,15 @@ impl Driver {
 fn a_source_clip_beside_the_program_monitor_settles() {
     for width in [1420.0, 1600.0, 1781.0] {
         assert_eq!(Driver::both_monitors(width).reruns(), Vec::<String>::new(), "at {width} points");
+    }
+}
+
+/// A scrub along one strip moves its own playhead only: a strip that bound a local for it reran the pass for the other.
+#[test]
+fn a_scrub_along_one_strip_runs_each_pass_once() {
+    let mut d = Driver::both_monitors(1600.0);
+    for monitor in ["source", "program"] {
+        assert_eq!(d.scrubbed_twice(monitor), 0, "{monitor}");
     }
 }
 
