@@ -921,6 +921,8 @@ mod adjustment_tests;
 mod mixer_tests;
 
 #[cfg(test)]
+mod interpolation_film_tests;
+#[cfg(test)]
 mod nest_tests;
 
 #[cfg(test)]
