@@ -111,8 +111,9 @@ impl FilmcraftApp {
             self.stop_key_held = phase != FirePhase::Release;
         }
         // With K held, Shuttle Left and Right (J and L) step one frame back or forward instead of playing, and their
-        // repeats keep stepping. A dynamic trim keeps its own J/K/L.
-        if self.stop_key_held && phase != FirePhase::Release && !self.session.trim_play.active() {
+        // repeats keep stepping. With edit points selected J, K and L trim, also when K has just ended a dynamic trim.
+        let trimming = self.session.trim_play.active() || crate::panels::trim_monitor::trim_mode(self);
+        if self.stop_key_held && phase != FirePhase::Release && !trimming {
             let step = match id {
                 "playback.forward" => Some("playhead.stepForward"),
                 "playback.reverse" => Some("playhead.stepBack"),
@@ -319,6 +320,21 @@ mod tests {
         press(&mut app, &ctx, super::STOP, FirePhase::Release);
         press(&mut app, &ctx, "playback.forward", FirePhase::Press);
         assert!(app.playback.playing && app.playback.speed > 0.0, "after K goes up, L plays forward again");
+    }
+
+    /// With an edit point selected J, K and L trim: L with K still down starts the next dynamic trim.
+    #[test]
+    fn held_stop_key_leaves_l_to_the_trim() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        let clip = app.session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        app.session.execute("trim.selectEditPoint", json!({"clip": clip, "edge": "out", "kind": "roll"})).unwrap();
+        press(&mut app, &ctx, "playback.forward", FirePhase::Press);
+        assert!(app.session.trim_play.active(), "L trims");
+        press(&mut app, &ctx, super::STOP, FirePhase::Press);
+        assert!(!app.session.trim_play.active(), "K ends the trim");
+        press(&mut app, &ctx, "playback.forward", FirePhase::Press);
+        assert!(app.session.trim_play.active(), "L trims again with K held");
     }
 
     /// With the preference on and nothing selected, Ripple Delete removes the targeted clip under the playhead once per
