@@ -108,6 +108,9 @@ pub fn merge_captions(seq: &mut Sequence, ids: &[ClipId]) -> Result<ClipId> {
     let (Some(&first), Some(&last)) = (idx.first(), idx.last()) else {
         return Err(EditError::Nothing);
     };
+    if first == last {
+        return Err(EditError::Nothing); // the same caption named twice
+    }
     let end = tr.captions[last].end();
     let text: Vec<String> = idx.iter().map(|&i| tr.captions[i].text.trim().to_string()).filter(|t| !t.is_empty()).collect();
     let keep = tr.captions[first].id;
@@ -413,6 +416,16 @@ mod tests {
         // not adjacent
         let (mut seq, _) = seq_with(&[(0, 10, "a"), (20, 10, "b"), (40, 10, "c")]);
         assert!(merge_captions(&mut seq, &[ClipId(1000), ClipId(1002)]).is_err());
+    }
+
+    /// #6748: a list whose ids are all one caption merges nothing, and leaves the captions as they were.
+    #[test]
+    fn merging_one_caption_given_twice_is_nothing() {
+        let (mut seq, tid) = seq_with(&[(0, 10, "  a "), (10, 10, "b")]);
+        let before = spans(&seq, tid);
+        let r = merge_captions(&mut seq, &[ClipId(1000), ClipId(1000)]);
+        assert!(matches!(r, Err(EditError::Nothing)), "{r:?}");
+        assert_eq!(spans(&seq, tid), before);
     }
 
     #[test]
