@@ -719,6 +719,13 @@ fn transition_timeline_in_effect_controls() {
     d.frames(3);
     let ph = d.exec("sequence.inspect", json!({}))["playhead"].as_i64();
     assert!(ph.is_some_and(|p| p > c.cut), "{ph:?}");
+    // a scrub past either end stops on the first or last frame shown: one and a half durations around the cut (#7083)
+    let half = c.duration * 3 / 2;
+    for (to, expected) in [(x + w + 200.0, c.cut + half - frame), (x - 200.0, c.cut - half)] {
+        d.ok("ui.drag", json!({"from": {"x": x + w / 2.0, "y": y + h / 2.0}, "to": {"x": to, "y": y + h / 2.0}, "steps": 8}));
+        d.frames(3);
+        assert_eq!(d.exec("sequence.inspect", json!({}))["playhead"].as_i64(), Some(expected));
+    }
 }
 
 /// Dragging the cut line over the transition in Effect Controls moves the cut and the transition
