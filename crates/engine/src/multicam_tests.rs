@@ -133,6 +133,275 @@ fn find_clip(q: &Sequence, item: ItemId, video: bool) -> &TrackItem {
     tracks.iter().flat_map(|t| t.items.iter()).find(|i| i.item == item).unwrap_or_else(|| panic!("no clip of {item:?}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn audio_multicam_can_finish_in_the_background_or_cancel_without_an_edit() {
+    use std::sync::atomic::Ordering;
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    let before = s.project.clone();
+    let mut transcript = filmcraft_project::Transcript { language: "en".into(), ..Default::default() };
+    transcript.words.push(filmcraft_project::Word::new("hello", Tick::ZERO, Tick::from_units(1, 4)));
+    s.transcriber =
+        Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(transcript), id: "fixed".into() }));
+    s.prefs.media_analysis.auto_transcribe = true;
+    for (cancel, replaced) in [(true, false), (false, true), (false, false)] {
+        let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
+        let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap().clone();
+        assert_eq!(s.project, before, "the dialog can return before creating the sequence");
+        if replaced {
+            s.document_epoch += 1;
+        }
+        s.state.project_selection.clear();
+        wait_for_sync_answer(&s);
+        if cancel {
+            // Cancellation wins even when the answer is ready but has not been applied.
+            s.execute("jobs.cancel", json!({"job":job.id})).unwrap();
+        }
+        if replaced {
+            s.poll_persistence();
+        } else {
+            // A headless session has no UI frame to collect the result.
+            let jobs = s.execute("jobs.list", json!({})).unwrap();
+            assert_eq!(jobs.as_array().unwrap().iter().find(|j| j["id"] == job.id).unwrap()["finished"], true);
+        }
+        assert!(job.progress.finished.load(Ordering::Acquire));
+        if cancel || replaced {
+            assert!(job.progress.error.lock().unwrap().is_some());
+            assert_eq!(s.project, before);
+        } else {
+            assert_eq!(job.progress.done.load(Ordering::Relaxed), job.progress.total.load(Ordering::Relaxed));
+            let q = s.project.sequence(s.state.project_selection[0]).unwrap();
+            assert_eq!(q.multicam.as_ref().unwrap().cameras.len(), 2);
+            assert!(items.iter().all(|id| s.project.transcripts.contains_key(id)));
+            let created = s.project.clone();
+            s.undo().unwrap();
+            assert_eq!(s.project, before);
+            s.redo().unwrap();
+            assert_eq!(s.project, created);
+        }
+    }
+}
+
+fn wait_for_sync_answer(s: &Session) {
+    let start = std::time::Instant::now();
+    while !s.multicam_sync.as_ref().unwrap().answer_ready() {
+        assert!(start.elapsed().as_secs() < 90);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn audio_multicam_waits_until_dynamic_trim_releases_its_snapshot() {
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let items = import(&mut s, &[&a, &b]);
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("trim.selectEditPoint", json!({"clip":clip.0,"edge":"out","kind":"roll"})).unwrap();
+    let before = s.project.clone();
+    let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
+    let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap().clone();
+    // Start a zero-offset trim before the first poll, even on a fast worker.
+    crate::trim::shuttle(&mut s, &json!({"direction":"forward","clock":10.0})).unwrap();
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    assert!(!job.progress.finished.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(s.project, before);
+    s.execute("trim.cancelDynamic", json!({})).unwrap();
+    s.poll_persistence();
+    assert!(job.progress.finished.load(std::sync::atomic::Ordering::Acquire));
+    assert!(s.project.sequence(s.state.project_selection[0]).unwrap().multicam.is_some());
+    s.undo().unwrap();
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn audio_multicam_finishes_with_a_visible_transcription_warning() {
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    s.prefs.media_analysis.auto_transcribe = true;
+    s.prefs.media_analysis.whisper_model = "missing-test-model".into();
+    let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
+    wait_for_sync_answer(&s);
+    s.drain_events();
+    s.poll_persistence();
+    let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap();
+    assert!(s.project.sequence(s.state.project_selection[0]).unwrap().multicam.is_some());
+    let last = s
+        .events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            crate::Event::Toast { message, error } => Some((message, *error)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(last.1 && last.0.contains("missing-test-model"), "{last:?}");
+    assert_eq!(&*job.progress.status.lock().unwrap(), last.0);
+}
+
+#[test]
+fn audio_multicam_recognition_runs_in_the_cancellable_sync_job() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Held(std::sync::Arc<AtomicBool>);
+    impl craft_asr::transcribe::Transcriber for Held {
+        fn id(&self) -> String {
+            "held".into()
+        }
+        fn transcribe(
+            &self,
+            _: &[f32],
+            _: &craft_asr::transcribe::Options,
+            progress: craft_asr::transcribe::ProgressFn,
+        ) -> std::result::Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+            let start = std::time::Instant::now();
+            while start.elapsed().as_secs() < 30 && progress(0.5, "Waiting") {
+                self.0.store(true, Ordering::Release);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(craft_asr::transcribe::SpeechError::Cancelled)
+        }
+    }
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    let before = s.project.clone();
+    let recognizing = std::sync::Arc::new(AtomicBool::new(false));
+    s.transcriber = Some(std::sync::Arc::new(Held(recognizing.clone())));
+    s.prefs.media_analysis.auto_transcribe = true;
+    let answer = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio", "wait":false})).unwrap();
+    let job = s.jobs.iter().find(|j| Some(j.id) == answer["job"].as_u64()).unwrap().clone();
+    let start = std::time::Instant::now();
+    while !recognizing.load(Ordering::Acquire) {
+        assert!(!s.multicam_sync.as_ref().unwrap().answer_ready(), "recognition must run before the worker returns");
+        assert!(start.elapsed().as_secs() < 90);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(job.progress.status.lock().unwrap().contains("Waiting"));
+    let progress = job.progress.done.load(Ordering::Relaxed);
+    assert!(progress > 0 && progress < job.progress.total.load(Ordering::Relaxed));
+    s.execute("jobs.list", json!({})).unwrap();
+    let error = s.execute("transcript.generate", json!({"items":ids(&items),"wait":false})).unwrap_err();
+    assert!(error.to_string().contains("multi-camera sync"), "{error}");
+    assert_eq!(s.project, before);
+    s.execute("jobs.cancel", json!({"job": job.id})).unwrap();
+    let start = std::time::Instant::now();
+    while !s.multicam_sync.as_ref().unwrap().answer_ready() {
+        assert!(start.elapsed().as_secs() < 10, "the recognizer must see Cancel");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    s.poll_persistence();
+    assert!(job.progress.error.lock().unwrap().is_some());
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn background_camera_sync_preserves_new_selection_on_window_poll() {
+    let Some((a, b, rec)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b, &rec]);
+    on_items(&mut s, "clip.createMulticam", &items[..2], json!({"method":"audio","wait":false})).unwrap();
+    s.state.project_selection = vec![items[2]];
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    assert_eq!(s.state.project_selection, [items[2]]);
+    s.execute("project.delete", json!({})).unwrap();
+    assert!(s.project.item(items[2]).is_none());
+    assert!(s.project.items.keys().any(|id| s.project.sequence(*id).is_some_and(|q| q.multicam.is_some())));
+}
+
+#[test]
+fn background_camera_sync_checks_recordings_instead_of_project_identity() {
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    let start = |s: &mut Session| on_items(s, "clip.createMulticam", &items, json!({"method":"audio","wait":false})).unwrap();
+    start(&mut s);
+    s.media_revisions.insert(items[0], 1);
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    assert!(s.jobs.last().unwrap().progress.error.lock().unwrap().is_some());
+    start(&mut s);
+    // Naming an untitled project on its first save must not throw away the analysis.
+    std::sync::Arc::make_mut(&mut s.project).name = "Interview".into();
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    assert_eq!(s.project.name, "Interview");
+    assert!(s.jobs.last().unwrap().progress.error.lock().unwrap().is_none());
+    assert!(s.project.sequence(s.state.project_selection[0]).unwrap().multicam.is_some());
+}
+
+#[test]
+fn background_camera_sync_notices_a_file_linked_again_under_its_own_name() {
+    let Some((a, _, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let wav = tmp_dir("multicam-same-name").join("b.wav");
+    let write = |seed| std::fs::write(&wav, filmcraft_media::wav::write_wav16(&noise(5 * SR as usize, seed), 1, SR as u32)).unwrap();
+    write(1);
+    let items = import(&mut s, &[&a, &wav]);
+    on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio","wait":false})).unwrap();
+    wait_for_sync_answer(&s);
+    write(2);
+    // not through `execute`, which would collect the finished sync first
+    crate::relink::relink(&mut s, &json!({"item":items[1].0,"path":wav,"force":true})).unwrap();
+    s.poll_persistence();
+    assert!(s.jobs.last().unwrap().progress.error.lock().unwrap().is_some());
+}
+
+#[test]
+fn background_camera_sync_stops_when_the_document_changes() {
+    let Some((a, b, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b]);
+    on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio","wait":false})).unwrap();
+    s.begin_document();
+    assert!(s.multicam_sync.is_none());
+    let job = s.jobs.last().unwrap();
+    assert!(job.progress.cancel.load(std::sync::atomic::Ordering::Acquire));
+    assert!(job.progress.finished.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
+fn background_camera_sync_reports_a_poor_match_in_the_job_and_window() {
+    let Some((a, _, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let dir = tmp_dir("multicam-bad-match");
+    let music = dir.join("music.wav");
+    std::fs::write(&music, filmcraft_media::wav::write_wav16(&noise(5 * SR as usize, 99), 1, SR as u32)).unwrap();
+    let items = import(&mut s, &[&a, &music]);
+    let started = on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio","wait":false})).unwrap();
+    wait_for_sync_answer(&s);
+    s.poll_persistence();
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    let job = jobs.as_array().unwrap().iter().find(|j| j["id"] == started["job"]).unwrap();
+    assert_eq!(job["multicam"]["sequence"], s.state.project_selection[0].0);
+    assert_eq!(job["multicam"]["clips"][1]["audio"]["reliable"], false);
+    assert!(s.jobs.last().unwrap().progress.status.lock().unwrap().contains("unreliable"));
+}
+
+#[test]
+fn audio_multicam_completion_preserves_the_next_commands_selection() {
+    let Some((a, b, rec)) = fixtures() else { return };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&a, &b, &rec]);
+    let before = s.project.clone();
+    on_items(&mut s, "clip.createMulticam", &items[..2], json!({"method":"audio","wait":false})).unwrap();
+    s.state.project_selection = vec![items[2]];
+    wait_for_sync_answer(&s);
+    // The implicit target is the recorder, even when this command collects a ready sync.
+    s.execute("project.delete", json!({})).unwrap();
+    assert!(s.project.item(items[2]).is_none());
+    assert!(s.project.items.keys().any(|id| s.project.sequence(*id).is_some_and(|q| q.multicam.is_some())));
+    assert!(s.project.transcripts.is_empty());
+    s.undo().unwrap();
+    assert!(s.project.item(items[2]).is_some());
+    s.undo().unwrap();
+    assert_eq!(s.project, before);
+}
+
 #[test]
 fn audio_sync_multicam_sample_accurate() {
     let Some((a, b, rec)) = fixtures() else { return };

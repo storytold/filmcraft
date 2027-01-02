@@ -725,6 +725,9 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    pub(crate) multicam_sync: Option<multicam::PendingSync>,
+    /// Successful camera jobs keep the same reply as the waiting command, keyed by job id.
+    pub(crate) multicam_results: std::collections::HashMap<u64, Value>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
@@ -859,6 +862,7 @@ impl Default for Session {
 impl Session {
     /// Replacing a document invalidates all outstanding work and its backing revision.
     fn begin_document(&mut self) {
+        multicam::cancel_for_new_document(self);
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
         #[cfg(not(target_arch = "wasm32"))]
@@ -912,6 +916,8 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            multicam_sync: None,
+            multicam_results: Default::default(),
             stabilizer_jobs: Vec::new(),
             pending_reads: Default::default(),
             transcribe_jobs: Vec::new(),
@@ -1021,6 +1027,7 @@ impl Session {
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
+        multicam::poll_sync(self, true);
         stabilizer::poll(self);
         self.poll_reads();
         transcript::poll(self);
@@ -1131,6 +1138,15 @@ impl Session {
         self.revision != self.saved_revision
     }
 
+    fn transcribes_placements(&self) -> bool {
+        self.prefs.media_analysis.auto_transcribe && self.prefs.media_analysis.auto_transcribe_scope == "sequenceClips"
+    }
+
+    fn warning_toast(&mut self, id: &str, message: String) {
+        self.log.push(panels::Level::Warning, id, message.clone());
+        self.events.push(Event::Toast { message, error: true });
+    }
+
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
@@ -1149,6 +1165,12 @@ impl Session {
                 stabilizer::cancel_job(self, job);
             }
             stabilizer::poll(self);
+        }
+        // Headless callers collect a finished camera sync on jobs.list or the next
+        // command. Let a pending cancel set its flag before applying an answer.
+        if self.exec_depth == 0 && self.multicam_sync.is_some() && id != "jobs.cancel" {
+            // A command such as project.delete may rely on the selection it entered with.
+            multicam::poll_sync(self, id == "jobs.list");
         }
         // and the reads a project opened started, so its proxies are read once proved current
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {
@@ -1178,8 +1200,7 @@ impl Session {
         // document or restoring an undo snapshot must not run recognition or change that snapshot.
         let transcription_before = (self.exec_depth == 0
             && spec.journal
-            && self.prefs.media_analysis.auto_transcribe
-            && self.prefs.media_analysis.auto_transcribe_scope == "sequenceClips"
+            && self.transcribes_placements()
             && !matches!(id, "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"))
         .then(|| self.project.clone());
         let outermost = self.exec_depth == 0;
@@ -1210,9 +1231,7 @@ impl Session {
             && !Arc::ptr_eq(&before, &self.project)
             && let Err(e) = transcript::auto_transcribe_sequence_clips(self, &before)
         {
-            let message = format!("Automatic transcription: {e}");
-            self.log.push(panels::Level::Warning, id, message.clone());
-            self.events.push(Event::Toast { message, error: true });
+            self.warning_toast(id, format!("Automatic transcription: {e}"));
         }
         if self.exec_depth == 0
             && let Err(e) = &r

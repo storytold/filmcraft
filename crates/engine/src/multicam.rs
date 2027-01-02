@@ -162,7 +162,7 @@ fn base_commands() -> Vec<CommandSpec> {
             "clip.createMulticam",
             "Create Multi-Camera Source Sequence…",
             &["Clip"],
-            r#"{"items":[id]?,"name":str?,"method":"in|out|timecode|marker|audio","ignoreHours":bool?,"marker":str?,"offset":frames?,"audio":"camera1|all|switch","cameraNames":"clip|track|metadata","processedBin":bool?,"reference":item?}"#,
+            r#"{"items":[id]?,"name":str?,"method":"in|out|timecode|marker|audio","ignoreHours":bool?,"marker":str?,"offset":frames?,"audio":"camera1|all|switch","cameraNames":"clip|track|metadata","processedBin":bool?,"reference":item?,"wait":bool? (desktop audio sync: false returns a cancellable job; default true)}"#,
             has_items,
             create_multicam,
             true,
@@ -641,7 +641,191 @@ fn merge_clips(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"item": id.0, "clips": rep}))
 }
 
+// The anchors depend on the recordings in camera order. Saving, renaming or
+// transcribing an unrelated item can replace the Project without changing them.
+#[derive(PartialEq)]
+struct Recording {
+    item: ItemId,
+    range: TimeRange,
+    // A same-path relink can replace the recording without advancing the watcher revision.
+    source: Option<(ItemId, filmcraft_project::MediaRef, Option<filmcraft_project::MediaIdentity>, u64)>,
+}
+
+fn recordings(s: &Session, clips: &[SyncClip]) -> Vec<Recording> {
+    clips
+        .iter()
+        .map(|c| Recording {
+            item: c.item,
+            range: c.range,
+            source: s
+                .project
+                .resolve_media(c.item)
+                .map(|(root, m, _)| (root, m.media.clone(), m.identity, s.media_revisions.get(&root).copied().unwrap_or_default())),
+        })
+        .collect()
+}
+
+struct Synced {
+    inputs: Vec<Recording>,
+    anchors: Vec<sync::Anchor>,
+    transcripts: Vec<(ItemId, Arc<filmcraft_project::Transcript>)>,
+}
+
+type SyncAnswer = Arc<std::sync::Mutex<Option<Result<(Synced, Option<EngineError>)>>>>;
+
+/// Only one waveform analysis at a time. A later edit must not apply these anchors
+/// to different sources, ranges or camera order.
+pub(crate) struct PendingSync {
+    job: crate::Job,
+    selection: Vec<ItemId>,
+    epoch: u64,
+    params: Value,
+    answer: SyncAnswer,
+    // Reserve the recognizer so another job cannot load a second model.
+    pub(crate) transcribing: bool,
+}
+
+/// The old worker may still be finishing a read. Its answer must never reach the new document.
+pub(crate) fn cancel_for_new_document(s: &mut Session) {
+    if let Some(pending) = s.multicam_sync.take() {
+        pending.job.progress.cancel.store(true, std::sync::atomic::Ordering::Release);
+        crate::export_tools::fail_job(&pending.job.progress, &pending.job.result, "Project closed during multi-camera sync".into());
+    }
+}
+
+#[cfg(test)]
+impl PendingSync {
+    pub(crate) fn answer_ready(&self) -> bool {
+        self.answer.lock().unwrap().is_some()
+    }
+}
+
+fn start_sync(s: &mut Session, p: &Value, clips: Vec<SyncClip>, reference: usize, offset: Tick) -> Result<Value> {
+    use std::sync::atomic::Ordering;
+    if s.multicam_sync.is_some() {
+        return Err(EngineError::Other("A multi-camera sync is already running".into()));
+    }
+    let id = s.next_job_id();
+    let job = crate::Job::new(id, "Synchronizing cameras".into(), crate::JobKind::Other);
+    job.progress.total.store(clips.len() as u64, Ordering::Relaxed);
+    let progress = job.progress.clone();
+    let answer = Arc::new(std::sync::Mutex::new(None));
+    let out = answer.clone();
+    let (project, media, services) = (s.project.clone(), s.media.clone(), s.services.clone());
+    let inputs = recordings(s, &clips);
+    let mut params = p.clone();
+    // The user can select different items while the job runs. Preserve their original order
+    // before the command sorts them by camera, including any audio-only sources.
+    params["items"] = json!(items_p(s, p).into_iter().map(|item| item.0).collect::<Vec<_>>());
+    // Creation places one audio clip for every camera with audio. Resolve subclips
+    // and skip existing transcripts just as the synchronous placement hook does.
+    let items = if s.transcribes_placements() {
+        let audio = clips.iter().filter(|c| s.project.item(c.item).is_some_and(|item| item.has_audio())).map(|c| c.item);
+        crate::transcript::untranscribed_media(s, audio)
+    } else {
+        Default::default()
+    };
+    let transcribing = !items.is_empty() && crate::transcript::running_job(s).is_none();
+    let recognition = transcribing.then(|| (s.prefs.clone(), s.prefs_path.clone(), s.transcriber.clone()));
+    let run = crate::export_tools::guard_job(progress.clone(), job.result.clone(), move || {
+        let mut reader = Session::new(services);
+        reader.project = project;
+        reader.media = media;
+        let anchors = sync::anchors_with_progress(&reader, &clips, reference, &Method::Audio, offset, Some(&progress));
+        let answer = anchors.map(|anchors| {
+            let mut synced = Synced { inputs, anchors, transcripts: Vec::new() };
+            let mut warning = None;
+            if let Some((prefs, path, transcriber)) = recognition {
+                reader.prefs = prefs;
+                reader.prefs_path = path;
+                reader.transcriber = transcriber;
+                // Only the worker's private project changes here. The session can still
+                // discard everything on Cancel or a project change, including a late one.
+                match crate::transcript::transcribe_automatically(&mut reader, &items, &progress) {
+                    Ok(()) => {
+                        synced.transcripts =
+                            items.into_iter().map(ItemId).filter_map(|id| reader.project.transcripts.get(&id).map(|t| (id, t.clone()))).collect();
+                    }
+                    Err(e) => warning = Some(e),
+                }
+            } else if !items.is_empty() {
+                warning = Some(EngineError::Other("a transcription is already running".into()));
+            }
+            (synced, warning)
+        });
+        *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer);
+    });
+    s.jobs.push(job.clone());
+    crate::export_tools::spawn_job(s, id, "filmcraft-multicam-sync", run)?;
+    s.multicam_sync = Some(PendingSync { job, selection: s.state.project_selection.clone(), epoch: s.document_epoch, params, answer, transcribing });
+    Ok(json!({"job":id}))
+}
+
+/// Apply the result on the command thread, as one ordinary undoable edit.
+pub(crate) fn poll_sync(s: &mut Session, select_created: bool) {
+    use std::sync::atomic::Ordering;
+    // A dynamic trim restores its starting snapshot on every tick and on Cancel.
+    // Wait for it to settle so it cannot erase a newly published sequence.
+    if s.trim_play.dynamic.is_some() {
+        return;
+    }
+    let Some(pending) = s.multicam_sync.take() else { return };
+    let ready = pending.answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let Some(result) = ready else {
+        if pending.job.progress.finished.load(Ordering::Acquire) {
+            s.error_toast("clip.createMulticam", "The multi-camera sync worker stopped unexpectedly");
+        } else {
+            s.multicam_sync = Some(pending);
+        }
+        return;
+    };
+    let job = pending.job;
+    let result = if job.progress.cancel.load(Ordering::Acquire) {
+        Err(EngineError::Other("Multi-camera sync cancelled".into()))
+    } else if pending.epoch != s.document_epoch {
+        Err(EngineError::Other("Project changed during multi-camera sync. Run it again.".into()))
+    } else {
+        // A window poll must not redirect a subsequent Delete to the new sequence.
+        let select = select_created && (s.state.project_selection.is_empty() || s.state.project_selection == pending.selection);
+        result.and_then(|(synced, warning)| {
+            let reply = create_with_anchors(s, &pending.params, Some(synced), select)?;
+            let unreliable = reply["clips"].as_array().is_some_and(|rows| rows.iter().any(|row| row["audio"]["reliable"] == false));
+            s.multicam_results.insert(job.id, reply);
+            Ok((warning, unreliable))
+        })
+    };
+    match result {
+        Ok((warning, unreliable)) => {
+            job.progress.done.store(job.progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
+            // The status bar keeps only the last toast. Report both outcomes together.
+            let mut message = "Multi-camera source sequence created".to_owned();
+            if unreliable {
+                message.push_str(". Check alignment before editing: at least one audio match is unreliable");
+            }
+            if let Some(e) = &warning {
+                message.push_str(&format!(". Automatic transcription: {e}"));
+            }
+            if unreliable || warning.is_some() {
+                s.warning_toast("clip.createMulticam", message.clone());
+            } else {
+                s.toast(message.clone());
+            }
+            *job.progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = message;
+            *job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Ok(Default::default()));
+            job.progress.finished.store(true, Ordering::Release);
+        }
+        Err(error) => {
+            crate::export_tools::fail_job(&job.progress, &job.result, error.to_string());
+            s.error_toast("clip.createMulticam", error.to_string());
+        }
+    }
+}
+
 fn create_multicam(s: &mut Session, p: &Value) -> Result<Value> {
+    create_with_anchors(s, p, None, true)
+}
+
+fn create_with_anchors(s: &mut Session, p: &Value, prepared: Option<Synced>, select_created: bool) -> Result<Value> {
     let cmd = "clip.createMulticam";
     let method = method_p(p, cmd)?;
     let mut clips = sync_items(s, &items_p(s, p), cmd)?;
@@ -670,7 +854,16 @@ fn create_multicam(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let settings = settings_for(s, clips[reference].item);
     let rate = settings.frame_rate;
-    let anchors = sync::anchors(s, &clips, reference, &method, offset_p(p, rate))?;
+    let (anchors, transcripts) = if let Some(Synced { inputs, anchors, transcripts }) = prepared {
+        if anchors.len() != clips.len() || inputs != recordings(s, &clips) {
+            return Err(bad(cmd, "the list of cameras changed during synchronization"));
+        }
+        (anchors, transcripts)
+    } else if !cfg!(target_arch = "wasm32") && method == Method::Audio && bool_p(p, "wait") == Some(false) {
+        return start_sync(s, p, clips, reference, offset_p(p, rate));
+    } else {
+        (sync::anchors(s, &clips, reference, &method, offset_p(p, rate))?, Vec::new())
+    };
     let starts = sync::placements(&clips, &anchors, rate, false);
     let rep = sync::report(&clips, &anchors, &starts, rate);
     let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| format!("{} Multicam", clips[reference].name));
@@ -740,7 +933,13 @@ fn create_multicam(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        st.project_selection = vec![sid];
+        // An independently completed transcription wins over this job's automatic pass.
+        for (item, transcript) in transcripts {
+            pr.transcripts.entry(item).or_insert(transcript);
+        }
+        if select_created {
+            st.project_selection = vec![sid];
+        }
         Ok(sid)
     })?;
     Ok(json!({"sequence": id.0, "cameras": names, "clips": rep}))

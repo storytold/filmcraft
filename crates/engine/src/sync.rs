@@ -135,6 +135,10 @@ fn chunk_frames(stream: Option<&filmcraft_media::AudioStreamInfo>) -> usize {
 
 /// Mono audio of a clip's media range at [`ANALYSIS_RATE`] (None: no audio).
 pub fn clip_audio(s: &Session, c: &SyncClip) -> Option<Vec<f32>> {
+    clip_audio_with_progress(s, c, None)
+}
+
+fn clip_audio_with_progress(s: &Session, c: &SyncClip, progress: Option<&filmcraft_export::Progress>) -> Option<Vec<f32>> {
     let src = s.source(c.item)?;
     if !src.info().has_audio() {
         return None;
@@ -151,6 +155,9 @@ pub fn clip_audio(s: &Session, c: &SyncClip) -> Option<Vec<f32>> {
     let mut mono: Vec<f32> = Vec::with_capacity(len);
     let mut done = 0usize;
     while done < len {
+        if progress.is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Acquire)) {
+            return None;
+        }
         let n = chunk.min(len - done);
         let buf = read_file_audio(&*src, start.checked_add(done as i64)?, n, ANALYSIS_RATE).ok()?;
         let chans: Vec<&[f32]> = buf.channels.iter().map(|c| c.as_slice()).collect();
@@ -176,17 +183,35 @@ pub struct Anchor {
 /// Compute the anchors of `clips` (index `reference` is the reference for audio and `offset`).
 /// `offset` (ticks) moves every other clip later by that much.
 pub fn anchors(s: &Session, clips: &[SyncClip], reference: usize, method: &Method, offset: Tick) -> Result<Vec<Anchor>> {
+    anchors_with_progress(s, clips, reference, method, offset, None)
+}
+
+pub(crate) fn anchors_with_progress(
+    s: &Session,
+    clips: &[SyncClip],
+    reference: usize,
+    method: &Method,
+    offset: Tick,
+    progress: Option<&filmcraft_export::Progress>,
+) -> Result<Vec<Anchor>> {
+    use std::sync::atomic::Ordering;
     if clips.is_empty() {
         return Err(EngineError::Other("nothing to synchronize".into()));
     }
     let hour = Tick(3600 * TICKS_PER_SECOND);
     let mut out: Vec<Anchor> = Vec::with_capacity(clips.len());
     let ref_audio = if *method == Method::Audio {
-        Some(clip_audio(s, &clips[reference]).ok_or_else(|| EngineError::Other(format!("{} has no audio to synchronize by", clips[reference].name)))?)
+        Some(
+            clip_audio_with_progress(s, &clips[reference], progress)
+                .ok_or_else(|| EngineError::Other(format!("{} has no audio to synchronize by", clips[reference].name)))?,
+        )
     } else {
         None
     };
     for (i, c) in clips.iter().enumerate() {
+        if progress.is_some_and(|p| p.cancel.load(Ordering::Acquire)) {
+            return Err(EngineError::Other("Multi-camera sync cancelled".into()));
+        }
         let a = match method {
             Method::In => Anchor { anchor: c.in_point, audio: None },
             Method::Out => Anchor { anchor: c.out_point, audio: None },
@@ -206,7 +231,7 @@ pub fn anchors(s: &Session, clips: &[SyncClip], reference: usize, method: &Metho
                     Anchor { anchor: c.range.start, audio: None }
                 } else {
                     let a = ref_audio.as_deref().unwrap_or_default();
-                    let b = clip_audio(s, c).ok_or_else(|| EngineError::Other(format!("{} has no audio to synchronize by", c.name)))?;
+                    let b = clip_audio_with_progress(s, c, progress).ok_or_else(|| EngineError::Other(format!("{} has no audio to synchronize by", c.name)))?;
                     let r = find_offset(a, &b, ANALYSIS_RATE, &SyncOptions::default())
                         .ok_or_else(|| EngineError::Other(format!("{} and {} have no common audio", clips[reference].name, c.name)))?;
                     // b[n] (media r0_i + n) lines up with a[n + L] (media r0_ref + n + L); with the
@@ -217,6 +242,9 @@ pub fn anchors(s: &Session, clips: &[SyncClip], reference: usize, method: &Metho
             }
         };
         out.push(a);
+        if let Some(progress) = progress {
+            progress.done.store(out.len() as u64, Ordering::Relaxed);
+        }
     }
     if offset != Tick::ZERO {
         for (i, a) in out.iter_mut().enumerate() {

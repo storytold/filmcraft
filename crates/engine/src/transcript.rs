@@ -873,6 +873,10 @@ fn plan_range(
 }
 
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
+    generate_with_progress(s, p, &filmcraft_export::Progress::default())
+}
+
+fn generate_with_progress(s: &mut Session, p: &Value, progress: &filmcraft_export::Progress) -> Result<Value> {
     let channel = channel_p(p)?;
     let span = span_p(s, p)?;
     let requested_part_seconds = requested_part_seconds(p, "transcript.generate")?;
@@ -978,6 +982,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let t = transcriber(s, &model)?;
     // one at a time, here or in the background: a second would load another copy of the model next
     // to the first
+    if s.multicam_sync.as_ref().is_some_and(|sync| sync.transcribing) {
+        return Err(EngineError::Other("multi-camera sync is using automatic transcription: wait for it or cancel the sync job".into()));
+    }
     if running_job(s).is_some() {
         return Err(EngineError::Other("a transcription is already running: wait for it, or cancel it in the Text panel".into()));
     }
@@ -986,8 +993,15 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     // here until done (agents, the CLI and automatic transcription, as before): no job, and a
     // panic reaches the caller as it always did
     if bool_p(p, "wait").unwrap_or(true) {
+        use std::sync::atomic::Ordering;
+        if progress.cancel.load(Ordering::Acquire) {
+            return Err(EngineError::Other("transcription cancelled".into()));
+        }
+        progress.done.store(0, Ordering::Relaxed);
+        progress.total.store((work.len() as u64).saturating_mul(PROGRESS_STEPS), Ordering::Relaxed);
+        *lock(&progress.status) = "Loading the speech model".into();
         let t = t.load().map_err(EngineError::Other)?;
-        let (fresh, failed) = run_transcription(&work, t.as_ref(), &opts, &filmcraft_export::Progress::default(), |_, _| {})?;
+        let (fresh, failed) = run_transcription(&work, t.as_ref(), &opts, progress, |_, _| {})?;
         for (item, e) in failed {
             skipped.push(item);
             unreadable.push(e);
@@ -1329,22 +1343,31 @@ fn audio_placements(project: &Project) -> impl Iterator<Item = (ItemId, ClipId, 
 /// editing command so every placement route shares the same scope, including paste and expansion.
 pub(crate) fn auto_transcribe_sequence_clips(s: &mut Session, before: &Project) -> Result<()> {
     let old: HashSet<_> = audio_placements(before).collect();
-    let items: BTreeSet<_> = audio_placements(&s.project)
-        .filter(|placement| !old.contains(placement))
-        .filter_map(|(_, _, item)| s.project.resolve_media(item))
-        .filter(|(root, media, _)| media.info.has_audio() && !s.project.transcripts.contains_key(root))
-        .map(|(root, _, _)| root.0)
-        .collect();
+    let placed = audio_placements(&s.project).filter(|placement| !old.contains(placement)).map(|(_, _, item)| item);
+    let items = untranscribed_media(s, placed);
     if items.is_empty() {
         return Ok(());
     }
     // Fold the transcript into the placement's undo step. Preserve the whole history, including
     // its bounded oldest entry and merge key; generate's own edit must not consume another slot.
     let history = s.history.clone();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| generate(s, &json!({"items": items}))))
-        .unwrap_or_else(|_| Err(EngineError::Other("internal error during automatic transcription (see the crash log); the clips were placed".into())));
+    let result = transcribe_automatically(s, &items, &filmcraft_export::Progress::default());
     s.history = history;
-    result.map(|_| ())
+    result
+}
+
+pub(crate) fn untranscribed_media(s: &Session, items: impl Iterator<Item = ItemId>) -> BTreeSet<u64> {
+    items
+        .filter_map(|item| s.project.resolve_media(item))
+        .filter(|(root, media, _)| media.info.has_audio() && !s.project.transcripts.contains_key(root))
+        .map(|(root, _, _)| root.0)
+        .collect()
+}
+
+pub(crate) fn transcribe_automatically(s: &mut Session, items: &BTreeSet<u64>, progress: &filmcraft_export::Progress) -> Result<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| generate_with_progress(s, &json!({"items": items}), progress)))
+        .unwrap_or_else(|_| Err(EngineError::Other("internal error during automatic transcription (see the crash log); the clips were placed".into())))
+        .map(|_| ())
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
