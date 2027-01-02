@@ -61,6 +61,8 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
     }
     let mut out: Vec<Token> = Vec::new();
     let mut pos = 0usize;
+    // where the hyphen after a number read by `chained_number` is
+    let mut chain_hyphen: Option<usize> = None;
     while pos < text.len() {
         if !text.is_char_boundary(pos) {
             pos += 1;
@@ -94,7 +96,10 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                 && text.get(..pos).and_then(|before| before.chars().next_back()).is_none_or(starts_negative_number) =>
             {
                 pos += 1;
-                if let Some((tokens, used)) = parse_number_cluster(rest.get(1..).unwrap_or(""), lang) {
+                let number = rest.get(1..).unwrap_or("");
+                let chained = chained_number(false, number);
+                chain_hyphen = chained.as_ref().map(|(_, used)| pos + used);
+                if let Some((tokens, used)) = chained.or_else(|| parse_number_cluster(number, lang)) {
                     pos += used;
                     out.push(Token::Word("minus".into()));
                     out.extend(tokens);
@@ -120,16 +125,20 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                     None => out.push(Token::Punct(c)),
                 }
             }
-            _ if c.is_ascii_digit() => match parse_number_cluster(rest, lang) {
-                Some((tokens, used)) => {
-                    pos += used;
-                    out.extend(tokens);
+            _ if c.is_ascii_digit() => {
+                let chained = chained_number(chain_hyphen.is_some_and(|h| h + 1 == pos), rest);
+                chain_hyphen = chained.as_ref().map(|(_, used)| pos + used);
+                match chained.or_else(|| parse_number_cluster(rest, lang)) {
+                    Some((tokens, used)) => {
+                        pos += used;
+                        out.extend(tokens);
+                    }
+                    None => {
+                        pos += c.len_utf8();
+                        out.push(Token::Punct(c));
+                    }
                 }
-                None => {
-                    pos += c.len_utf8();
-                    out.push(Token::Punct(c));
-                }
-            },
+            }
             '.' if peek(rest, 1).is_some_and(|c| c.is_ascii_digit()) => {
                 // A decimal with no integer part: ".5" → "point five".
                 pos += 1;
@@ -763,6 +772,39 @@ fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str) -> Opti
 /// otherwise `A-B` with two small groups reads "A to B".
 fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?.strip_prefix('-')?;
+    let head = rest.get(..used)?;
+    let head_digits: String = head.chars().filter(char::is_ascii_digit).collect();
+    // A number with thousands marks on either side is a quantity, never a phone-number or code
+    // group: the hyphen starts a range, "1,000-2,000" → "one thousand to two thousand",
+    // "900-1,100" → "nine hundred to one thousand one hundred". A zero-led number, and a right
+    // side that goes on as a fraction, decimal, time or another group ("1,000-1/4", "1,000-2.5",
+    // "1,000-15-3"), keep the readings below.
+    if let Some((b, b_digits, b_used)) = grouped_integer(after)
+        && !continues_number(after.get(b_used..).unwrap_or(""))
+        && head.chars().all(|c| c.is_ascii_digit() || c == ',')
+        && (head.contains(',') || after.get(..b_used).is_some_and(|b| b.contains(',')))
+        && !has_leading_zero_str(&head_digits)
+        && !has_leading_zero_str(&b_digits)
+    {
+        let a = head_digits.parse::<u64>().ok()?;
+        let mut words = english_cardinal(a);
+        words.push("to".into());
+        let mut end = used + 1 + b_used;
+        let tail = rest.get(end..).unwrap_or("");
+        if let Some(suffix) = percent_suffix_len(tail) {
+            // "1,000-2,000%"
+            words.extend(english_cardinal(b));
+            words.push("percent".into());
+            end += suffix;
+        } else if tail.get(..2).is_some_and(is_ordinal_suffix) && !peek(tail, 2).is_some_and(char::is_alphabetic) {
+            // "1,000-2,000th", as `parse_continuation` reads an ordinal
+            words.push(english_ordinal(b));
+            end += 2;
+        } else {
+            words.extend(english_cardinal(b));
+        }
+        return Some((words.into_iter().map(Token::Word).collect(), end));
+    }
     let mut groups: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut end = used + 1;
@@ -843,6 +885,64 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
         return Some((words.into_iter().map(Token::Word).collect(), end));
     }
     None
+}
+
+/// The number at the start of `rest` when it is one of a chain with thousands marks, read alone:
+/// in `1,000-2,000-3,000` no two neighbours are a range. `in_chain`: the number before it was one,
+/// which tells the last pair of a chain from a range. Looks two numbers ahead at most, so that a
+/// long chain isn't gone through again for each of its numbers.
+fn chained_number(in_chain: bool, rest: &str) -> Option<(Vec<Token>, usize)> {
+    let (mut marks, mut at, mut first) = (in_chain, 0usize, None);
+    // the last pair of a chain is two numbers, any other place in it has three
+    for n in 0..if in_chain { 2 } else { 3 } {
+        if n > 0 {
+            rest.get(at..)?.strip_prefix('-')?;
+            at += 1;
+        }
+        let (value, digits, used) = grouped_integer(rest.get(at..)?)?;
+        if has_leading_zero_str(&digits) {
+            return None;
+        }
+        // thousands marks on the first number alone leave the chain to the digit groups
+        marks |= n > 0 && used > digits.len();
+        at += used;
+        first.get_or_insert((value, used));
+    }
+    let (value, used) = first.filter(|_| marks)?;
+    Some((english_cardinal(value).into_iter().map(Token::Word).collect(), used))
+}
+
+/// Whether `s` (what follows a number) carries the number on: a digit, or a `,` `.` `/` `:`
+/// before a digit, or another hyphenated group (`1,000-15-3` is a chain, not a range).
+fn continues_number(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_digit() => true,
+        Some(',' | '.' | '/' | ':' | '-') => chars.next().is_some_and(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+/// An integer at the start of `s`, with optional valid thousands marks ("2,000"): its value, its
+/// digits and the bytes it takes. `None` without a digit, or past [`MAX_CARDINAL_DIGITS`] digits.
+fn grouped_integer(s: &str) -> Option<(u64, String, usize)> {
+    let mut digits = String::new();
+    let mut used = 0usize;
+    for (i, ch) in s.char_indices() {
+        if ch.is_ascii_digit() {
+            if digits.len() == MAX_CARDINAL_DIGITS {
+                return None;
+            }
+            digits.push(ch);
+            used = i + 1;
+        } else if ch == ',' && !digits.is_empty() && grouping_followed_by_3(s, i) {
+            used = i + 1;
+        } else {
+            break;
+        }
+    }
+    let value = digits.parse::<u64>().ok()?;
+    Some((value, digits, used))
 }
 
 fn is_ordinal_suffix(suffix: &str) -> bool {
