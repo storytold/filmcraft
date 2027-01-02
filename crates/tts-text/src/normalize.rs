@@ -91,6 +91,16 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                 }
             },
             '-' if peek(rest, 1).is_some_and(|c| c.is_ascii_digit())
+                && text.get(..pos).is_some_and(ends_percentage)
+                && starts_percentage(rest.get(1..).unwrap_or("")) =>
+            {
+                // "20%-30%": a range, read "to" as between two plain numbers ("10-20"). A bare '-'
+                // would be dropped by the phonemizer and run the two percentages together. With no
+                // percentage after it ("100%-1/4") the hyphen is a minus, read below.
+                pos += 1;
+                out.push(Token::Word("to".into()));
+            }
+            '-' if peek(rest, 1).is_some_and(|c| c.is_ascii_digit())
                 && text.get(..pos).and_then(|before| before.chars().next_back()).is_none_or(starts_negative_number) =>
             {
                 pos += 1;
@@ -201,9 +211,21 @@ fn is_word_char(c: char) -> bool {
     c.is_alphabetic() || c == '\'' || c == '’'
 }
 
+/// Whether `s` ends with a number's percent sign ("20%", "5 %"), not a stray one.
+fn ends_percentage(s: &str) -> bool {
+    s.strip_suffix('%').is_some_and(|number| number.trim_end().ends_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether `s` starts with a number (digits, `.` and `,` marks) and a percent sign.
+fn starts_percentage(s: &str) -> bool {
+    let number = s.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',');
+    number.len() < s.len() && percent_suffix_len(number).is_some()
+}
+
 /// Whether a '-' right after `prev` and before a digit is a negative sign. Right after a
 /// letter or digit ("COVID-19", "F-16") the hyphen joins a name to a number; anywhere else
-/// (after whitespace, brackets, '=', quotes, commas, colons) it is a minus.
+/// (after whitespace, brackets, '=', quotes, commas, colons) it is a minus. (After a percentage,
+/// "20%-30%", it is a range; the caller reads that one before asking.)
 fn starts_negative_number(prev: char) -> bool {
     !prev.is_alphanumeric()
 }
