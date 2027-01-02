@@ -33,7 +33,7 @@ pub struct JobView {
     /// How far it is, when it can tell.
     pub fraction: Option<f32>,
     /// The running status text: `{pct} % ({done} / {total})` or `{pct} % {status}`, plus the time
-    /// left.
+    /// left and the rendering rate for a video export.
     pub detail: String,
     /// Where it stands.
     pub phase: JobPhase,
@@ -65,7 +65,9 @@ pub fn job_views(app: &mut FilmcraftApp) -> Vec<JobView> {
                     // from the counts read above, so the share and the counts are one reading
                     let pct = if total == 0 { 0.0 } else { done as f64 / total as f64 * 100.0 };
                     let left = eta.map(crate::panels::left_text).unwrap_or_default();
-                    let text = if status.is_empty() { format!("{pct:.0} %  ({done} / {total}){left}") } else { format!("{pct:.0} %  {status}{left}") };
+                    let speed = render_speed_suffix(progress.render_fps());
+                    let text =
+                        if status.is_empty() { format!("{pct:.0} %  ({done} / {total}){left}{speed}") } else { format!("{pct:.0} %  {status}{left}{speed}") };
                     app.steady_texts.sample::<String>(&format!("job.{}", job.id), now, || text)
                 }
                 JobPhase::Done => tl!("Done").to_string(),
@@ -75,6 +77,10 @@ pub fn job_views(app: &mut FilmcraftApp) -> Vec<JobView> {
             JobView { id: job.id, label: crate::i18n::t(&job.label).to_owned(), fraction, detail, phase }
         })
         .collect()
+}
+
+pub(crate) fn render_speed_suffix(speed: Option<f64>) -> String {
+    speed.map(|fps| tlf!(" · {fps} fps", fps = format!("{fps:.1}"))).unwrap_or_default()
 }
 
 /// The views as the render queue's `Jobs` items; `detail` goes to `RenderStatus::working`.

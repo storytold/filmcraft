@@ -236,6 +236,67 @@ fn a_control_change_that_takes_constant_qp_away_leaves_a_mode_the_export_takes()
 }
 
 #[test]
+fn live_render_speed_is_available_to_accessibility() {
+    use egui_kittest::kittest::{By, Queryable as _};
+    use filmcraft_engine::{Job, JobKind, export_tools::QueueStatus};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let mut d = Driver::new("live-fps");
+    d.ok("ui.menu.invoke", json!({"id": "app.language.english"}));
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.exec("export.queue.add", json!({"preset": "Match Source – Adaptive Low Bitrate", "path": d.path("rate.mp4"), "settings": {"partOfBatch": true}}));
+    assert!(!d.app().session.export_queue.items[0].settings.part_of_batch);
+    let job = Job::new(901, "Exporting".into(), JobKind::Queue);
+    let progress = job.progress.clone();
+    progress.track_video_frames(1000);
+    let start = web_time::Instant::now() + Duration::from_secs(60);
+    progress.eta_at(start);
+    d.app().session.jobs.push(job);
+    d.app().session.export_queue.items[0].status = QueueStatus::Encoding;
+    d.app().session.export_queue.items[0].job = Some(901);
+    d.frames(4);
+
+    let bar = d.expect_rect("status.job.progress");
+    assert_eq!(progress.render_fps(), None);
+    for i in 1..=10u64 {
+        progress.done.store(i, Ordering::Relaxed);
+        progress.eta_at(start + Duration::from_millis(i * 200));
+    }
+    d.frames(4);
+    assert_eq!(progress.render_fps(), Some(5.0));
+    let speed = d.expect_rect("status.job.speed");
+    assert_eq!(d.expect_rect("status.job.progress"), bar);
+    // Pace measures between the first and last moves: 264 frames in 4.8 seconds.
+    for i in 11..=25u64 {
+        progress.done.store(10 + (i - 10) * 17, Ordering::Relaxed);
+        progress.eta_at(start + Duration::from_millis(i * 200));
+    }
+    // The queue samples job details once a second. Advance its clock even on fast runners.
+    let ahead = d.harness.ctx.input(|i| i.time) + 10.0;
+    d.harness.input_mut().time = Some(ahead);
+    d.frames(1);
+    d.harness.input_mut().time = None;
+    d.frames(3);
+    assert_eq!(d.expect_rect("status.job.speed"), speed);
+    assert_eq!(d.expect_rect("status.job.progress"), bar);
+    let elements = d.ok("ui.elements", json!({"prefix": "status.job"}));
+    assert!(elements.as_array().unwrap().iter().any(|item| item["label"].as_str().is_some_and(|label| label.contains("55.0 fps"))), "{elements}");
+
+    d.app().ui.show_status_bar = false;
+    d.frames(4);
+    assert_eq!(d.queue()[0]["renderFps"].as_f64(), Some(55.0));
+    let queue_rate = By::new().predicate(|node| [node.label(), node.value(), node.description()].into_iter().flatten().any(|text| text.contains("55.0 fps")));
+    assert!(d.harness.query_all(queue_rate).next().is_some());
+
+    d.ok("ui.set", json!({"mode": "edit"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.Progress"}));
+    d.frames(4);
+    let row = d.find_element("progress.item.901").expect("the job appears in the Progress panel");
+    assert!(row["label"].as_str().is_some_and(|label| label.contains("55.0 fps")), "{row}");
+}
+
+#[test]
 fn a_format_shows_its_own_video_and_audio_rows() {
     let mut d = Driver::new("format-rows");
     for (format, shown, hidden) in [
