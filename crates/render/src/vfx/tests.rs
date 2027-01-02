@@ -333,6 +333,26 @@ fn asc_cdl_known_values() {
     assert!(close(p[0], 0.5, 2e-3) && close(p[1], 0.25, 2e-3), "{p:?}");
 }
 
+/// Every flash of Strobe Light has the same length and starts on its frame: the first used to last
+/// one frame longer, and all others started one frame late.
+#[test]
+fn strobe_light_flashes_evenly() {
+    // (frames a second, duration, period, the same two in frames)
+    for (fps, duration, period, on, every) in
+        [(25, 0.2, 0.4, 5, 10), (25, 0.04, 0.2, 1, 5), (30, 0.1, 0.3, 3, 9), (60, 0.05, 0.1, 3, 6), (24, 0.5, 1.0, 12, 24)]
+    {
+        let mut e = inst("strobe");
+        setf(&mut e, "duration", duration);
+        setf(&mut e, "period", period);
+        let base = picture(4, 4);
+        // the first seconds, and some an hour in
+        for n in (0..200).chain(fps * 3600..fps * 3600 + 200) {
+            let img = run("strobe", &e, &base, &FxCtx { seconds: f64::from(n) / f64::from(fps), ..cx() });
+            assert_eq!(img.px != base.px, n % every < on, "{duration} s in every {period} s at {fps} fps, frame {n}");
+        }
+    }
+}
+
 #[test]
 fn channel_mix_swaps_channels() {
     let mut e = inst("channel_mix");

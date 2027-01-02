@@ -226,9 +226,12 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             });
         }
         "strobe" => {
-            let period = f(e, "period", cx).max(0.001) as f64;
-            let dur = f(e, "duration", cx) as f64;
-            if (cx.seconds % period) < dur {
+            // the values as entered, without what `f32` adds to them (0.4 is 0.4000000060 there), and
+            // the time from just after the frame's start: a frame on the edge of a flash is past it
+            let entered = |v: f32| (f64::from(v) * 1e4).round() / 1e4;
+            let period = entered(f(e, "period", cx)).max(0.001);
+            let dur = entered(f(e, "duration", cx));
+            if ((cx.seconds + 1e-6) % period) < dur {
                 let c = color(e, "color", cx);
                 let blend = f(e, "blend", cx) / 100.0;
                 let lc = dec([c[0], c[1], c[2]]);
