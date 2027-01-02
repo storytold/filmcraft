@@ -1230,18 +1230,17 @@ pub(crate) fn clip_peaks(s: &Session, clips: &[filmcraft_project::ClipId]) -> Ve
     out
 }
 
-fn gain_targets(s: &Session, p: &Value) -> Vec<filmcraft_project::ClipId> {
-    let sel: Vec<filmcraft_project::ClipId> = match p.get("clips").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(|v| v.as_u64().map(filmcraft_project::ClipId)).collect(),
-        None => s.state.selection.clone(),
-    };
-    crate::commands::with_links(s, &sel)
+/// The clips named in `p`, or the selection when it names none, each with its linked clips. A name that fits no clip is an
+/// error, so that no other clip is measured or changed in its place.
+fn gain_targets(s: &Session, p: &Value, cmd: &str) -> Result<Vec<filmcraft_project::ClipId>> {
+    let named = crate::commands::target_clips_p(s, p, cmd)?;
+    Ok(crate::commands::with_links(s, &named.unwrap_or_else(|| s.state.selection.clone())))
 }
 
 /// `clip.audioPeak`: the peak amplitude of the selection (with its current clip gain), as the Audio
 /// Gain dialog shows it.
 pub fn audio_peak(s: &mut Session, p: &Value) -> Result<Value> {
-    let clips = gain_targets(s, p);
+    let clips = gain_targets(s, p, "clip.audioPeak")?;
     let seq = active_seq(s)?;
     let gain = |c: filmcraft_project::ClipId| seq.find_item(c).map(|(_, i)| i.gain_db).unwrap_or(0.0);
     let peaks = clip_peaks(s, &clips);
@@ -1259,7 +1258,7 @@ pub fn audio_gain(s: &mut Session, p: &Value) -> Result<Value> {
         Some(m) => m.to_string(),
         None => if bool_p(p, "relative").unwrap_or(true) { "adjust" } else { "set" }.to_string(),
     };
-    let clips = gain_targets(s, p);
+    let clips = gain_targets(s, p, "clip.audioGain")?;
     let new_gain: Vec<(filmcraft_project::ClipId, f64)> = match mode.as_str() {
         "set" => clips.iter().map(|c| (*c, db)).collect(),
         "adjust" => {
