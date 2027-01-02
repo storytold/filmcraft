@@ -294,7 +294,17 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         tr("vhs_damage", "VHS Damage", GRUNGE, m, vec![amount(60.0), seed(), num("desaturation", "Desaturation", 40.0, 100.0, "%")]),
         // ---- Immersive Video (flat equirectangular approximations; see the render crate) ----
         tr("vr_chroma_leaks", "VR Chroma Leaks", IMMERSIVE, m, vec![amount(70.0), seed()]),
-        tr("vr_gradient_wipe", "VR Gradient Wipe", IMMERSIVE, m, vec![num("softness", "Softness", 20.0, 100.0, "%"), b("invert", "Invert Gradient", false)]),
+        tr(
+            "vr_gradient_wipe",
+            "VR Gradient Wipe",
+            IMMERSIVE,
+            m,
+            vec![
+                ch("layer", "Gradient Layer", crate::effect::TRACK_CHOICES, 0),
+                num("softness", "Softness", 20.0, 100.0, "%"),
+                b("invert", "Invert Gradient", false),
+            ],
+        ),
         tr("vr_iris_wipe", "VR Iris Wipe", IMMERSIVE, m, with(vec![centre(), feather(8.0)], border())),
         tr("vr_light_leaks", "VR Light Leaks", IMMERSIVE, m, vec![amount(70.0), seed()]),
         tr("vr_light_rays", "VR Light Rays", IMMERSIVE, m, vec![centre(), amount(70.0)]),

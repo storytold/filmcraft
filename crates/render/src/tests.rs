@@ -762,3 +762,49 @@ fn in_between_frames_stay_inside_the_source_range() {
         }
     }
 }
+
+#[test]
+fn vr_gradient_wipe_reads_a_hidden_layer_in_frame_coordinates() {
+    use filmcraft_project::{Transition, TransitionId, find_effect};
+    let (mut p, red, _, seq, map) = setup();
+    let shot = place(&mut p, seq, 0, red, 0, 48);
+    let matte = place(&mut p, seq, 1, red, 0, 48);
+    let rate = FrameRate::FPS_24;
+    let mut wipe = find_effect("vr_gradient_wipe").unwrap().instance();
+    wipe.param_mut("layer").unwrap().value = ParamValue::Choice(2);
+    let q = p.sequence_mut(seq).unwrap();
+    q.video_tracks[0].transitions.push(Transition {
+        id: TransitionId(999),
+        effect: wipe,
+        start: Tick::ZERO,
+        duration: rate.tick_of(24),
+        from: None,
+        to: Some(shot),
+        align: Default::default(),
+        reverse: false,
+    });
+    // The matte is transparent on the left, bright cyan on the right after Motion and Invert.
+    q.video_tracks[1].enabled = false;
+    let (_, it) = q.find_item_mut(matte).unwrap();
+    it.effect_mut("motion").unwrap().param_mut("position").unwrap().value = ParamValue::Vec2(filmcraft_geom::Vec2::new(320., 90.));
+    it.effects.push(find_effect("invert").unwrap().instance());
+    let render = |p: &Project, frame| render_sequence(p, seq, rate.tick_of(frame), RenderOptions { scale: 0.5, ..Default::default() }, &map);
+    assert_eq!(render(&p, 0).get(40, 45)[3], 0.);
+    for invert in [false, true] {
+        let tr = &mut p.sequence_mut(seq).unwrap().video_tracks[0].transitions[0];
+        tr.effect.param_mut("invert").unwrap().value = ParamValue::Bool(invert);
+        let img = render(&p, 12);
+        let (left, right) = (img.get(40, 45), img.get(120, 45));
+        let (revealed, hidden) = if invert { (right, left) } else { (left, right) };
+        assert!(revealed[0] > 0.99 && hidden[3] < 0.01, "invert={invert}: {left:?} {right:?}");
+    }
+
+    let effect = &mut p.sequence_mut(seq).unwrap().video_tracks[0].transitions[0].effect;
+    effect.params.remove("layer");
+    let old = render(&p, 12);
+    for layer in [0, 1, 3] {
+        let tr = &mut p.sequence_mut(seq).unwrap().video_tracks[0].transitions[0];
+        tr.effect.params.insert("layer".into(), filmcraft_project::Param::new(ParamValue::Choice(layer)));
+        assert!(render(&p, 12) == old, "unset, self or missing track keeps the built-in gradient");
+    }
+}
