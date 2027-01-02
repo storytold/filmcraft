@@ -68,6 +68,26 @@ fn discord_pill(tokens: &Tokens) -> VariantLook {
     VariantLook::of(Emphasis::Solid, Tone::Accent, tokens).radius(RadiusStep::Full)
 }
 
+/// A press on a mode tab gives the keyboard back when it ends, on the tab or elsewhere: on the tab, Space would pick the
+/// page that shows already and play nothing. A tab the keyboard went to keeps it. `strip` is where the tabs are.
+fn leave_keys_after_press(ctx: &egui::Context, strip: egui::Rect) {
+    let pressed_here = egui::Id::unique("filmcraft.header.mode-pressed");
+    let (pressed, released) = ctx.input(|i| {
+        let at_strip = i.pointer.interact_pos().is_some_and(|at| strip.contains(at));
+        (i.pointer.any_pressed() && at_strip, i.pointer.any_released())
+    });
+    if pressed {
+        ctx.data_mut(|data| data.insert_temp(pressed_here, true));
+    }
+    if !released || ctx.data_mut(|data| data.remove_temp::<bool>(pressed_here)).is_none() {
+        return;
+    }
+    let held = ctx.memory(|memory| memory.focused()).filter(|id| ctx.read_response(*id).is_some_and(|held| strip.contains(held.rect.center())));
+    if let Some(id) = held {
+        ctx.memory_mut(|memory| memory.surrender_focus(id));
+    }
+}
+
 /// Draws the header in the title slot: Home, the mode tabs and the menus at the start, the
 /// document title in the gap, then Discord, the workspace switcher with its commands (Reset to
 /// Saved Layout, Save Changes to this Workspace, Save as New Workspace…, Edit Workspaces…) and the
@@ -145,6 +165,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                     app.set_mode(MODES[at.min(MODES.len() - 1)]);
                 }
             }
+            leave_keys_after_press(ui.ctx(), tabs.response.response.rect);
             if show_menu_bar {
                 MenuBarUi::new(&app.menu_bar).show(ui);
             }

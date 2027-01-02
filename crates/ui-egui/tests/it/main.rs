@@ -77,6 +77,7 @@ mod settings_ui;
 mod shared_docking_ui;
 mod slip_monitor_ui;
 mod source_drag_ui;
+mod source_focus_ui;
 mod source_playback_ui;
 mod speech_model_ui;
 mod status_bar_ui;
