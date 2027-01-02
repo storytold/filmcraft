@@ -171,13 +171,15 @@ impl FilmcraftApp {
             let _ = self.session.execute("jobs.cancel", serde_json::json!({"job": job.id}));
             self.watched_render = None;
         }
-        if surface_clicked {
+        // a notice first placed in this pass was not on screen when the click aimed at the bar
+        if surface_clicked && self.ui.status == self.status_seen.0 {
             self.ui.status.clear();
         }
     }
 
     /// The text of the status bar's message: the status the app set, which clears after eight
-    /// seconds, else the control server's startup notice, else the hint of the current tool.
+    /// seconds, else why a video is decoded in software, else the control server's startup notice,
+    /// else the hint of the current tool.
     fn status_text(&mut self, ui: &egui::Ui) -> String {
         let now = ui.input(|i| i.time);
         if self.ui.status != self.status_seen.0 {
@@ -188,6 +190,16 @@ impl FilmcraftApp {
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
+        }
+        // A stream the hardware decoder turned down or gave up decodes on the CPU, which can make 4K
+        // or high-bitrate video stutter: say so once per reason, such as a codec extension Windows
+        // lacks (#2751). It waits while another message shows, and several reasons take turns, so
+        // each fits the bar's one line; the consequence comes before the decoder's own text.
+        if self.ui.status.is_empty()
+            && let Some(cause) = filmcraft_engine::perf::next_untold_hw_decline(&mut self.hw_declines_told)
+        {
+            self.ui.status =
+                tlf!("{codec} video is decoded on the CPU and can play back slowly: {reason}", codec = cause.codec.to_uppercase(), reason = cause.reason);
         }
         // The control server's startup notice (#3436): a session that asked for `--control` must
         // be able to see that it is not serving, whenever it looks. Any real status replaces it;

@@ -140,6 +140,7 @@ impl FilmcraftApp {
             test_now: None,
             loudness: None,
             status_seen: (String::new(), 0.0),
+            hw_declines_told: 0,
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,

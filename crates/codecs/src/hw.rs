@@ -150,6 +150,20 @@ impl HwDeclines {
             self.omitted = self.omitted.saturating_add(1);
         }
     }
+
+    /// The first cause at or after `told` whose codec and reason no earlier cause had, for telling
+    /// the user each reason once: picture sizes and decoders that give the same one are passed over.
+    /// Moves `told` past it.
+    pub fn next_untold(&self, told: &mut usize) -> Option<&HwDecline> {
+        while let Some(cause) = self.causes.get(*told) {
+            let repeats = self.causes.iter().take(*told).any(|c| c.codec == cause.codec && c.reason == cause.reason);
+            *told += 1;
+            if !repeats {
+                return Some(cause);
+            }
+        }
+        None
+    }
 }
 
 static DECLINES: std::sync::Mutex<HwDeclines> = std::sync::Mutex::new(HwDeclines { causes: Vec::new(), omitted: 0 });
@@ -157,6 +171,11 @@ static DECLINES: std::sync::Mutex<HwDeclines> = std::sync::Mutex::new(HwDeclines
 /// Why streams were decoded in software so far in this process (`perf.stats` reports it).
 pub fn hw_declines() -> HwDeclines {
     DECLINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// [`HwDeclines::next_untold`] of this process's causes; only the cause it returns is copied.
+pub fn next_untold_hw_decline(told: &mut usize) -> Option<HwDecline> {
+    DECLINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next_untold(told).cloned()
 }
 
 /// [`note_hw_declined`], with the reason `backend` gave for turning the stream of `entry` down.
@@ -551,6 +570,26 @@ mod tests {
         let mut d = HwDeclines::default();
         d.note("A", &small, &"é".repeat(10 * HW_REASON_CHARS), false);
         assert_eq!(d.causes[0].reason.chars().count(), HW_REASON_CHARS);
+    }
+
+    #[test]
+    fn each_reason_is_told_once_whatever_the_picture_size() {
+        let mut d = HwDeclines::default();
+        let mut told = 0;
+        assert_eq!(d.next_untold(&mut told), None);
+        d.note("A", &entry(64, 36), "no hardware decoder", false);
+        d.note("A", &entry(8192, 4320), "no hardware decoder", false);
+        d.note("A", &entry(64, 36), "the session failed", true);
+        let mut reasons = Vec::new();
+        while let Some(cause) = d.next_untold(&mut told) {
+            reasons.push(cause.reason.clone());
+        }
+        assert_eq!(reasons, ["no hardware decoder", "the session failed"]);
+        // the same causes again are no news; a new one is
+        d.note("A", &entry(64, 36), "no hardware decoder", false);
+        assert_eq!(d.next_untold(&mut told), None);
+        d.note("A", &entry(64, 36), "profile not supported", false);
+        assert_eq!(d.next_untold(&mut told).map(|c| c.reason.as_str()), Some("profile not supported"));
     }
 
     #[test]

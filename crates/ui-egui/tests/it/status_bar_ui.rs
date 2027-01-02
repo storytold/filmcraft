@@ -37,6 +37,39 @@ fn a_click_beside_the_text_dismisses_the_message() {
     assert!(d.app().ui.status.is_empty(), "{}", d.app().ui.status);
 }
 
+/// A stream the hardware decoder turned down plays from the CPU: the bar says so with the decoder's reason, once per
+/// reason and one at a time, after the message already there (#2751).
+#[test]
+fn a_declined_hardware_decoder_is_told_once_with_its_reason() {
+    use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry};
+    const FIRST: &str = "no decoder MFT (the video extension is not installed)";
+    const SECOND: &str = "the decoder refused the profile";
+    let decline = |width, reason| {
+        let entry = SampleEntry::video(FourCc(*b"avc1"), CodecConfig::Avc(Default::default()), width, 2160);
+        filmcraft_codecs::hw::note_hw_declined_because("Media Foundation", &entry, reason);
+    };
+    let mut d = Driver::demo();
+    d.app().ui.status = MESSAGE.into();
+    d.frames(1);
+    decline(3840, FIRST);
+    decline(3840, SECOND);
+    decline(4096, FIRST);
+    d.frames(1);
+    assert_eq!(d.app().ui.status, MESSAGE, "the notice waits for the message already shown");
+    d.app().ui.status.clear();
+    d.frames(1);
+    let status = d.app().ui.status.clone();
+    assert!(status.contains(FIRST) && status.contains("CPU") && !status.contains(SECOND), "{status}");
+    d.app().ui.status.clear();
+    d.frames(1);
+    let status = d.app().ui.status.clone();
+    assert!(status.contains(SECOND) && !status.contains(FIRST), "{status}");
+    // the first reason again, for another picture size: already told
+    d.app().ui.status.clear();
+    d.frames(3);
+    assert!(d.app().ui.status.is_empty(), "{}", d.app().ui.status);
+}
+
 /// Automation reaches the status bar's message as `status.text`, where the message is drawn, with the full message
 /// as its label.
 #[test]

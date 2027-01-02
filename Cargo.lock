@@ -4698,6 +4698,7 @@ dependencies = [
  "filmcraft-geom",
  "filmcraft-gpu",
  "filmcraft-interchange",
+ "filmcraft-isobmff",
  "filmcraft-media",
  "filmcraft-platform",
  "filmcraft-project",

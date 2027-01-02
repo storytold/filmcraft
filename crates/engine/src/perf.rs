@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
+/// Why streams were decoded in software, one new cause at a time, for the UI to tell the user.
+pub use filmcraft_codecs::hw::next_untold_hw_decline;
+
 /// Decoder / GOP-cache counters since the process started (they only grow: diff two readings to
 /// measure an interval).
 pub fn decode_json() -> Value {
