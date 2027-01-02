@@ -1475,7 +1475,7 @@
 	H.264 at the sequence's frame size and rate; 0.1 bits per pixel	सीक्वेंस के फ़्रेम आकार और दर पर H.264; 0.1 बिट प्रति पिक्सेल
 	H.264 at the sequence's frame size and rate; bitrate adapts to the frame size (0.2 bits per pixel)	सीक्वेंस के फ़्रेम आकार और दर पर H.264; बिटरेट फ़्रेम आकार के अनुसार (0.2 बिट प्रति पिक्सेल)
 	H.265 (HEVC)	H.265 (HEVC)
-	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) को हार्डवेयर एन्कोडर चाहिए (NVIDIA GPU पर NVENC, macOS पर VideoToolbox); इस मशीन पर कोई नहीं मिला, और FilmCraft में अभी सॉफ़्टवेयर H.265 एन्कोडर नहीं है। इसके बजाय H.264 या ProRes चुनें।
+	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VA-API on Linux, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) को हार्डवेयर एन्कोडर चाहिए (NVIDIA GPU पर NVENC, macOS पर VideoToolbox); इस मशीन पर कोई नहीं मिला, और FilmCraft में अभी सॉफ़्टवेयर H.265 एन्कोडर नहीं है। इसके बजाय H.264 या ProRes चुनें।
 	HD Anamorphic 1080 (1.333)	HD ऐनामॉर्फिक 1080 (1.333)
 	HDR	HDR
 	HDR Graphics White (Nits)	HDR ग्राफ़िक्स सफ़ेद (निट)

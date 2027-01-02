@@ -17,6 +17,18 @@ use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, FrameRequest, Generator, MediaSource};
 use filmcraft_platform::nvenc::export::factory;
 use filmcraft_platform::nvenc::hevc_available;
+
+/// VA-API's HEVC probe, or false where the VA-API encoder is not compiled (non-Linux).
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn vaapi_hevc_available() -> bool {
+    filmcraft_platform::vaapi::encode::hevc_available()
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn vaapi_hevc_available() -> bool {
+    false
+}
+
 use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
 use filmcraft_render::SourceMap;
 use filmcraft_time::{FrameRate, Tick, TimeRange};
@@ -116,11 +128,11 @@ fn delta(before: filmcraft_export::HwEncodeStats) -> (u64, u64, u64) {
 fn hevc_exports_play_everywhere() {
     let _one = crate::common::NVENC_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     filmcraft_platform::register();
-    // AMD AMF encodes HEVC too (#880): the format is offered when either can
+    // AMD AMF encodes HEVC too (#880), and VA-API on 64-bit Linux: the format is offered when any can
     assert_eq!(
         filmcraft_export::available(Format::Hevc),
-        hevc_available() || crate::common::amf_hevc_available(),
-        "the format is available iff NVENC or AMF can encode HEVC"
+        hevc_available() || crate::common::amf_hevc_available() || vaapi_hevc_available(),
+        "the format is available iff NVENC, AMF or VA-API can encode HEVC"
     );
     if !hevc_available() {
         eprintln!("SKIPPED: no NVENC HEVC here");
@@ -294,7 +306,7 @@ fn interlaced_output_is_refused_before_any_encoder_is_asked() {
     assert!(export(&p, seq, &s, &m, &Progress::default()).is_err());
     assert_eq!(delta(before), (0, 0, 0));
 
-    if !hevc_available() && !crate::common::amf_hevc_available() {
+    if !hevc_available() && !crate::common::amf_hevc_available() && !vaapi_hevc_available() {
         // no HEVC encoder: the export's own "encoder not available" error, nothing written, no panic
         let err = export(&p, seq, &hevc(tmp("none.mp4")), &m, &Progress::default()).expect_err("no encoder").to_string();
         assert!(err.contains("encoder not available"), "{err}");

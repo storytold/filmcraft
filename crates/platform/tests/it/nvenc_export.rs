@@ -13,6 +13,17 @@ use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceS
 use filmcraft_render::SourceMap;
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 
+/// VA-API's H.264 probe, or false where the VA-API encoder is not compiled (non-Linux).
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn vaapi_h264_available() -> bool {
+    filmcraft_platform::vaapi::encode::h264_available()
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn vaapi_h264_available() -> bool {
+    false
+}
+
 fn project(w: u32, h: u32, frames: i64) -> (Arc<Project>, filmcraft_project::ItemId, SourceMap) {
     let rate = FrameRate::FPS_24;
     let mut p = Project::new("x");
@@ -101,21 +112,29 @@ fn hardware_export_matches_the_software_export() {
     let before = hw_encode_stats();
     let report = export(&p, seq, &settings(hw_path.clone(), HardwareEncoding::Auto), &m, &Progress::default()).unwrap();
     let after = hw_encode_stats();
+    // One walk is one request: several declining factories (NVENC and, on 64-bit Linux,
+    // VA-API behind it) still count once when the walk ends in software.
     if after.sessions == before.sessions {
         assert_eq!(after.declined - before.declined, 1, "Auto attempted hardware and reported the fallback");
         assert_eq!(after.frames, before.frames);
         assert_eq!(std::fs::read(&soft_path).unwrap(), std::fs::read(&hw_path).unwrap(), "fallback preserves software determinism");
         assert_eq!(report.encoder.as_deref(), Some("software"), "the software encoder wrote the file");
-        eprintln!("no NVENC here: byte-identical software fallback verified");
+        eprintln!("no hardware encoder here: byte-identical software fallback verified");
         return;
     }
     assert_eq!(report.frames, 72);
-    assert_eq!(after.frames - before.frames, 72, "every picture went through NVENC");
-    // the result names the encoder that wrote the file, so a hardware-written file is not
-    // mistaken for a software-written one (#4339)
-    assert_eq!(report.encoder.as_deref(), Some("NVENC"));
-    assert_eq!(report.encoder_id, "nvenc", "the stable identifier");
-    assert!(!report.warnings.iter().any(|w| w.contains("declined")), "nothing declined the hardware encoder");
+    assert_eq!(after.frames - before.frames, 72, "every picture went through the hardware encoder");
+    // The result names the encoder that wrote the file, so a hardware-written file is not
+    // mistaken for a software-written one (#4339): NVENC where it exists, behind it VA-API.
+    let expected_name = match report.encoder_id.as_str() {
+        "nvenc" => "NVENC",
+        "vaapi" => "VA-API",
+        other => panic!("unexpected hardware encoder id {other}"),
+    };
+    assert_eq!(report.encoder.as_deref(), Some(expected_name), "the display name matches the stable identifier");
+    if expected_name == "NVENC" {
+        assert!(!report.warnings.iter().any(|w| w.contains("declined")), "nothing declined the hardware encoder");
+    }
 
     let (soft, hard) = (decode(&soft_path), decode(&hw_path));
     assert_eq!((soft.len(), hard.len()), (72, 72), "frame counts");
@@ -145,20 +164,25 @@ fn what_nvenc_does_not_take_goes_to_the_software_encoder() {
         let after = hw_encode_stats();
         (after.frames - before.frames, after.declined - before.declined)
     };
-    // two-pass VBR is a software feature (both passes ask, both are declined)
-    assert_eq!(run("two_pass.mp4", &|s| s.bitrate_mode = BitrateMode::Vbr2Pass), (0, 2));
+    // A request that ends in software counts one decline per ask (per walk), however many
+    // factories declined it; two-pass asks twice (once per pass).
+    let declines_per_ask = 1u64;
+    // two-pass VBR is a software feature (both passes ask, every factory declines)
+    assert_eq!(run("two_pass.mp4", &|s| s.bitrate_mode = BitrateMode::Vbr2Pass), (0, 2 * declines_per_ask));
     // MXF H.264 is an Annex B stream with in-band parameter sets: the software encoder's
     assert_eq!(
         run("mxf.mxf", &|s| {
             s.format = Format::MxfOp1a;
             s.mxf_video_codec = filmcraft_export::MxfVideoCodec::H264;
         }),
-        (0, 1)
+        (0, declines_per_ask)
     );
-    // an odd frame size is rounded to even by the pipeline, so NVENC still takes it
+    // an odd frame size is rounded to even by the pipeline, so the hardware encoder still takes it;
+    // with only VA-API behind an absent NVENC, VA-API takes it after NVENC's decline (uncounted: hardware took the export)
     let hardware_available = filmcraft_platform::nvenc::available() || amf_available() || qsv_h264_available();
     let odd = run("odd.mp4", &|s| s.frame_size = Some((641, 359)));
-    assert_eq!(odd, if hardware_available { (24, 0) } else { (0, 1) });
+    let odd_expected = if hardware_available || vaapi_h264_available() { (24, 0) } else { (0, declines_per_ask) };
+    assert_eq!(odd, odd_expected);
     // Off never touches the hardware encoder
     assert_eq!(run("off.mp4", &|s| s.hardware_encoding = HardwareEncoding::Off), (0, 0));
     // the decoded file of a declined export is fine
