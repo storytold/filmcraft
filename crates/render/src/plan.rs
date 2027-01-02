@@ -268,7 +268,7 @@ fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) ->
     }
     let mut chain = Vec::new();
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e)) {
-        if !e.enabled {
+        if !e.enabled || idle_stabilizer(e) {
             continue;
         }
         let masked = e.masks.iter().any(|m| m.mode != filmcraft_project::MaskMode::None);
@@ -278,6 +278,13 @@ fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) ->
         chain.push(e);
     }
     Some(chain)
+}
+
+/// A Warp Stabilizer that renders the clip unchanged: not stabilised (the button was never pressed,
+/// or a parameter change cleared it) or holding no analysis. Rendering only ever uses a stored
+/// analysis (`vfx::temporal::warp_stabilizer`), so the GPU path can leave such an effect out.
+fn idle_stabilizer(e: &filmcraft_project::EffectInstance) -> bool {
+    e.effect == "warp_stabilizer" && (e.analysis.is_none() || !e.param("stabilize").and_then(|p| p.value.as_bool()).unwrap_or(false))
 }
 
 /// Plan the frame at timeline `t` for a device that runs `caps`.
@@ -361,7 +368,7 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
         .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
         .map(|e| {
             let gpu = e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str());
-            if gpu { FxOp::eval(e, &cx, w, h).filter(FxOp::gpu_ok) } else { None }
+            if gpu { FxOp::eval_gpu(e, &cx, w, h) } else { None }
         })
         .collect()
 }
@@ -638,7 +645,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 frame_rate: seq.settings.frame_rate.as_f64(),
                 working: seq.settings.color.working,
             };
-            let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
+            let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval_gpu(e, &cx, lw, lh)).collect();
             if let Some(ops) = ops {
                 let m = Affine::scale(opts.scale as f64, opts.scale as f64)
                     .then_apply(&motion)
@@ -816,6 +823,59 @@ fn execute_layers(canvas: &mut crate::Image, layers: &[PlanLayer]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Warp Stabilizer that renders the clip unchanged doesn't keep the clip off the GPU; one
+    /// with an analysis to apply does.
+    #[test]
+    fn only_an_idle_warp_stabilizer_is_left_out_of_the_gpu_chain() {
+        use filmcraft_media::MediaSource;
+        let g = filmcraft_media::generators::GeneratorSource::new(
+            filmcraft_media::Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] },
+            64,
+            36,
+            filmcraft_time::FrameRate::FPS_24,
+            Tick(filmcraft_time::TICKS_PER_SECOND),
+        );
+        let mut p = Project::new("p");
+        let media = filmcraft_project::MediaClip {
+            media: filmcraft_project::MediaRef::Generator(g.generator.clone()),
+            info: g.info().clone(),
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        };
+        let id = p.add_item("m", filmcraft_project::Label::Iris, ItemKind::Media(Box::new(media)), None);
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut item = p
+            .make_track_item(id, filmcraft_project::TrackKind::Video, Tick::ZERO, filmcraft_time::TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate)
+            .expect("track item");
+        item.effects.push(filmcraft_project::find_effect("warp_stabilizer").expect("warp_stabilizer").instance());
+        item.effects.push(filmcraft_project::find_effect("tint").expect("tint").instance());
+        let opts = RenderOptions::default();
+        let names = |item: &TrackItem| gpu_chain(&p, item, opts).map(|c| c.iter().map(|e| e.effect.clone()).collect::<Vec<_>>());
+        assert_eq!(names(&item), Some(vec!["tint".to_string()]), "never stabilised");
+        let stab = item.effects.iter_mut().find(|e| e.effect == "warp_stabilizer").expect("stabilizer");
+        stab.params.get_mut("stabilize").expect("stabilize").value = filmcraft_project::ParamValue::Bool(true);
+        assert_eq!(names(&item), Some(vec!["tint".to_string()]), "flag set, no analysis stored");
+        let stab = item.effects.iter_mut().find(|e| e.effect == "warp_stabilizer").expect("stabilizer");
+        stab.analysis = Some(filmcraft_project::effect::StabilizerAnalysis {
+            clip: 1,
+            fps: 24.0,
+            width: 64,
+            height: 36,
+            method: filmcraft_project::TrackMethod::PositionScaleRotation,
+            detailed: false,
+            steps: String::new(),
+            identity: 0,
+        });
+        assert_eq!(names(&item), None, "a stabiliser with an analysis to apply keeps the clip on the CPU");
+    }
 
     #[test]
     fn quarter_turns_place_a_frame_as_rotated_turns_it() {
