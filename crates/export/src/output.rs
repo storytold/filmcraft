@@ -1,5 +1,5 @@
 use super::format::ExportSettings;
-use super::{Arc, ExportError, Mutex, PoisonError, Result, Write, pcm};
+use super::{Arc, ExportError, Mutex, PoisonError, Result, Write};
 
 /// Receives in-memory export output: `(path, bytes)` per finished file.
 #[derive(Clone)]
@@ -9,12 +9,6 @@ impl std::fmt::Debug for OutputSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("OutputSink")
     }
-}
-
-/// How an audio-only export codes its samples.
-pub(crate) enum AudioWriter {
-    Pcm(pcm::PcmContainer),
-    Flac(Box<craft_audio::flac::Encoder>),
 }
 
 /// An export's output file: on disk, or in memory for an [`OutputSink`].

@@ -348,7 +348,7 @@ pub fn prepare_audio(s: &Session, seq: ItemId, plan: &AudioPlan, media_dir: &str
                     } else {
                         filmcraft_interchange::wav::wav_file(&pcm, n as u16, plan.sample_rate, plan.bits)
                     };
-                    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+                    s.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
                     files.push(path.clone());
                     EssenceData::File { path }
                 }
@@ -390,6 +390,7 @@ fn mixdown(s: &Session, seq: ItemId, path: &str) -> Result<MixdownVideo> {
         dnx_profile: "hq".into(),
         ..Default::default()
     };
+    s.host_to_write(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     if s.services.export_in_memory() {
         let services = s.services.clone();
         settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |p: &str, d: Vec<u8>| services.write_file(p, &d))));
@@ -444,7 +445,7 @@ pub fn export_aaf(s: &mut Session, p: &Value) -> Result<Value> {
         small_sectors: bool_p(p, "smallSectors").unwrap_or(false),
     };
     let (bytes, report) = filmcraft_interchange::aaf::export(&s.project, seq, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "bytes": bytes.len(), "mediaFiles": files, "report": report_json(&report)}))
 }
 
@@ -468,7 +469,7 @@ pub fn export_omf(s: &mut Session, p: &Value) -> Result<Value> {
     if bytes.len() as u64 > i32::MAX as u64 {
         return Err(EngineError::Other("the OMF file would exceed 2 GB; use separate audio files or trim the audio".into()));
     }
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "bytes": bytes.len(), "mediaFiles": files, "report": report_json(&report)}))
 }
 

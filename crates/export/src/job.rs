@@ -10,8 +10,8 @@
 //!
 //! When a source's bytes are not available yet (asynchronous web reads mark
 //! [`filmcraft_media::pending`]), the video batch is rendered again on the next call: nothing is encoded
-//! from frames with missing media. Known, pre-existing web issue (TODO, separate fix): the audio pull
-//! has already advanced its position when it hits a pending source, so a retried group loses its audio.
+//! from frames with missing media. The audio and the loudness pass go on from the block that was not
+//! ready ([`AudioOut::pull`]).
 //!
 //! The file does not depend on how many frames a step renders (one per core natively, one on the
 //! web): packets go to the muxer in fixed groups of [`INTERLEAVE`] output frames, each followed by
@@ -40,9 +40,9 @@
 //!   flag after every frame, on whatever thread drew it, and a batch that saw it is discarded:
 //!   a prefetched batch that hit pending is dropped and rendered again by the next step, and
 //!   nothing is ever encoded from it. The audio pull checks the flag on the encoding thread right
-//!   after pulling, before a frame is encoded (the batch is then not encoded; its audio is not
-//!   recovered, see the known issue above) and the prefetched batch is dropped too, because the step
-//!   did not advance `next`.
+//!   after pulling each group, before a frame is encoded: the batch is then not encoded, the
+//!   groups pulled before that one are kept for the next step, and the prefetched batch is dropped
+//!   too, because the step did not advance `next`.
 //! * **Cancellation** is checked at the start of every step, which drops the prefetched frames;
 //!   the prefetch is not started once it is set.
 //! * **Panics.** The prefetch runs under `catch_unwind` and becomes an [`ExportError`]; a panic of
@@ -59,20 +59,20 @@
 //!   their sum may exceed the export's wall time; `Wait` is the time the encoding side then spent
 //!   waiting for the render (large: render-bound; near zero: encode-bound).
 
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::FrameRate;
-use rayon::prelude::*;
 
 use crate::audio_out::AudioOut;
 use crate::mkv_out::{EncodedAudio, MkvMux};
 use crate::mxf_out::{MxfMux, MxfSetup};
-use crate::pipeline::{Frame, Pipeline};
+use crate::pipeline::{Frame, Pipeline, draw_batch};
 use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
 use crate::stats::note_hw_resident_frame;
 use crate::{
@@ -115,9 +115,7 @@ struct Ahead {
     frames: Vec<Frame>,
 }
 
-/// Render frames `f..end` in parallel. `None` when a source was not ready for one of them (the
-/// pending flag, taken after every frame because it is per thread): the batch is incomplete and
-/// must be rendered again.
+/// Render frames `f..end` in parallel ([`draw_batch`]).
 /// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on each frame that is
 /// host pixels, numbered from `f0` like [`EncoderFrame::index`]; a frame that stays resident on
 /// the GPU skips it.
@@ -130,22 +128,14 @@ fn render_batch(
     f0: i64,
     accepts_gpu: bool,
 ) -> Option<Vec<Frame>> {
-    let pending = AtomicBool::new(false);
-    let frames: Vec<Frame> = (f..end)
-        .into_par_iter()
-        .map(|fi| {
-            let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
-            if filmcraft_media::pending::take() {
-                pending.store(true, Ordering::Relaxed);
-            }
-            if let (Some(prepare), Frame::Pixels(rgba, hdr)) = (prepare, &frame) {
-                let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
-                prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba, hdr: pipe.float_frames.then_some(hdr.as_slice()), index });
-            }
-            frame
-        })
-        .collect();
-    (!pending.load(Ordering::Relaxed)).then_some(frames)
+    draw_batch(f, end, |fi| {
+        let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
+        if let (Some(prepare), Frame::Pixels(rgba, hdr)) = (prepare, &frame) {
+            let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
+            prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba, hdr: pipe.float_frames.then_some(hdr.as_slice()), index });
+        }
+        frame
+    })
 }
 
 /// What encoding a batch came to.
@@ -195,6 +185,9 @@ pub struct Exporter {
     warnings: Vec<String>,
     /// Encoded video packets not written yet (the current [`INTERLEAVE`] group).
     queued: Vec<EncodedPacket>,
+    /// Audio of the batch at `next`, one entry per [`INTERLEAVE`] group that ends in it, not
+    /// written yet. A batch whose audio is still loading keeps what it has for the next step.
+    mixed: VecDeque<Option<Vec<Vec<f32>>>>,
     /// Created after the first group was encoded (encoders may finalise their codec config then).
     mux: Option<Mp4Writer<Out>>,
     /// The video track was opened before the encoder knew its codec headers: replace its sample
@@ -211,8 +204,8 @@ pub struct Exporter {
     t0: web_time::Instant,
 }
 
-/// Whether [`Exporter`] handles a format.
-pub fn stepped(format: Format) -> bool {
+/// Whether a format holds encoded video, which [`Exporter`] writes.
+fn encodes_video(format: Format) -> bool {
     matches!(
         format,
         Format::H264
@@ -329,8 +322,8 @@ impl Exporter {
     }
 
     fn set_up(project: Arc<Project>, seq: ItemId, settings: &ExportSettings, progress: &Progress) -> Result<Self> {
-        if !stepped(settings.format) {
-            return Err(ExportError::Unsupported(format!("{} is not a stepped export", settings.format.label())));
+        if !encodes_video(settings.format) {
+            return Err(ExportError::Unsupported(format!("{} is not a video export", settings.format.label())));
         }
         settings.validate()?;
         let q = project.sequence(seq).ok_or(ExportError::NoSequence)?;
@@ -397,6 +390,7 @@ impl Exporter {
             first_pass: two_pass,
             warnings,
             queued: Vec::new(),
+            mixed: VecDeque::new(),
             mux: None,
             mux_entry_pending: false,
             mxf: None,
@@ -413,6 +407,14 @@ impl Exporter {
     /// Frames in the export.
     pub fn frames(&self) -> u64 {
         (self.f1 - self.f0).max(0) as u64
+    }
+
+    /// Whether the host calls [`Self::step`] again after [`Step::Pending`] (the default); see
+    /// [`AudioOut::set_waits`].
+    pub(crate) fn set_waits(&mut self, on: bool) {
+        if let Some(a) = self.audio.as_mut() {
+            a.set_waits(on);
+        }
     }
 
     /// Requested frames per [`Self::step`] (default: one per core), capped by GPU renderer
@@ -460,10 +462,6 @@ impl Exporter {
         } else {
             batch
         }
-    }
-
-    fn sample_at_frame(&self, f: i64, sr: u32) -> i64 {
-        self.pipe.rate.tick_of(f).to_units_floor(sr as i64)
     }
 
     fn write_audio(&mut self, planar: Option<Vec<Vec<f32>>>) -> Result<()> {
@@ -630,11 +628,9 @@ impl Exporter {
             }
             let a = self.audio.as_mut().ok_or_else(|| ExportError::Encode("internal: the audio pipeline was not created".into()))?;
             let settings = &self.settings;
-            timed(Stage::Loudness, || a.measure(settings, sources, &|| progress.cancel.load(Ordering::Relaxed)))?;
-            if filmcraft_media::pending::take() {
-                return Ok(Step::Pending);
+            if let Some(step) = timed(Stage::Loudness, || a.measure_step(settings, sources, progress))? {
+                return Ok(step);
             }
-            *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
             self.measured = true;
             if !self.settings.part_of_batch {
                 progress.set_status(format!("Exporting {} frames ({})", self.frames(), self.settings.format.label()));
@@ -817,23 +813,20 @@ impl Exporter {
         }
         let end = f.saturating_add(i64::try_from(frames.len()).unwrap_or(0));
         // the audio of every interleave group that ends in this batch, mixed before encoding so a
-        // pending source stops the step before any frame of the batch is encoded (the audio position has
-        // already moved though: known web issue, see the module docs)
+        // pending source stops the step before any frame of the batch is encoded
         let cuts: Vec<i64> = (f + 1..=end).filter(|&g| (g - self.f0) % INTERLEAVE == 0).collect();
-        let mut mixed = Vec::with_capacity(cuts.len());
-        if let Some(sr) = self.audio.as_ref().map(|a| a.sr) {
+        if let Some(a) = self.audio.as_mut() {
             let t = web_time::Instant::now();
-            for &g in &cuts {
-                let until = self.sample_at_frame(g, sr);
-                mixed.push(self.audio.as_mut().and_then(|a| a.pull(until, sources)));
+            for &g in cuts.iter().skip(self.mixed.len()) {
+                let block = a.pull(self.pipe.rate.tick_of(g).to_units_floor(a.sr as i64), sources);
+                // taken right here, on the thread that pulled, before other work can touch the flag
+                if filmcraft_media::pending::take() {
+                    return Ok(Encoded::Pending);
+                }
+                self.mixed.push_back(block);
             }
             note_stage(Stage::Audio, t.elapsed());
         }
-        // taken right here, on the thread that pulled, before other work can touch the flag
-        if filmcraft_media::pending::take() {
-            return Ok(Encoded::Pending);
-        }
-        let mut mixed = mixed.into_iter();
         for (k, frame) in frames.into_iter().enumerate() {
             let fi = f + k as i64;
             let packets = timed(Stage::Encode, || self.encode(frame, fi, sources))?;
@@ -846,7 +839,7 @@ impl Exporter {
                     let packets = std::mem::take(&mut self.queued);
                     self.write_video(packets)
                 })?;
-                let pcm = mixed.next().flatten();
+                let pcm = self.mixed.pop_front().flatten();
                 timed(Stage::Audio, || self.write_audio(pcm))?;
             }
         }

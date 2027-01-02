@@ -293,6 +293,11 @@ fn queue_add_numbers_an_output_another_queued_item_writes() {
     assert_eq!(upper["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
     let n = queue(&mut s).len();
     assert_eq!(paths(&mut s)[n - 2..], [dir.path("clip_4.wav"), dir.path("CLIP_5.WAV")]);
+    // and by any spelling of its path
+    for (folder, queued) in [("".into(), "near.wav"), (".".into(), "near_2.wav"), (std::env::current_dir().unwrap(), "near_3.wav")] {
+        let near = s.execute("export.queue.add", json!({"path": folder.join("near.wav"), "format": "wav"})).unwrap();
+        assert_eq!(near["items"].as_array().unwrap().last().unwrap()["path"], json!(folder.join(queued)));
+    }
     s.execute("export.queue.clear", json!({"all": true})).unwrap();
     // a generated name skips a file that is there
     std::fs::write(dir.path("take_2.wav"), b"keep").unwrap();
@@ -1953,6 +1958,355 @@ fn caption_sidecars_keep_only_the_exported_interval() {
     for format in [Format::Srt, Format::WebVtt] {
         let doc = sidecar(&mut edge, &edge_files, format, json!({"range":"inOut"}), ticks(30));
         assert!(doc.cues.is_empty(), "half-open export excludes cues touching either boundary: {doc:?}");
+    }
+}
+
+/// Starts an export the host advances between its frames, as the browser does: its job.
+fn start_advanced(s: &mut Session, seq: filmcraft_project::ItemId, settings: filmcraft_export::ExportSettings) -> u64 {
+    let (id, project) = (s.next_job_id(), s.project.clone());
+    crate::export_tools::start_stepped(s, project, seq, &settings, crate::Job::new(id, settings.path.clone(), crate::JobKind::Export)).unwrap();
+    id
+}
+
+/// An export the host advances between its frames, as the browser does, waits for a file that is
+/// still being fetched and then ends as a blocking one: the same file, with the media that was
+/// offline named. A cancelled one ends too.
+#[test]
+fn an_export_advanced_by_the_host_waits_for_media_and_ends_like_a_blocking_one() {
+    use crate::media_test_util::{Fetching, make_movie, session_with};
+    use filmcraft_export::Format;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let dir = Scratch::new("stepped");
+    let (first, second) = (PathBuf::from(dir.path("a.mov")), PathBuf::from(dir.path("b.mov")));
+    make_movie(&first, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+    make_movie(&second, filmcraft_media::DemoScene::CityNight, 64, 36, 6);
+    let (mut s, items, seq) = session_with(&[&first, &second]);
+    s.execute("media.makeOffline", json!({"items": [items[1].0]})).unwrap();
+    for (format, ext) in [(Format::Gif, "gif"), (Format::PngSequence, "png"), (Format::Wav, "wav")] {
+        let file = |name: &str| dir.path(&format!("{name}.{ext}"));
+        let blocking = s.execute("file.exportMedia", json!({"path": file("blocking"), "format": ext, "wait": true})).unwrap();
+        assert_eq!(blocking["offlineMedia"].as_array().map(Vec::len), Some(1), "{blocking}");
+        s.services = Arc::new(Fetching::default());
+        let start = |s: &mut Session, name: &str| start_advanced(s, seq, filmcraft_export::ExportSettings { format, path: file(name), ..Default::default() });
+        let job = |s: &Session, id: u64| crate::export_tools::job_json(s, s.jobs.iter().find(|j| j.id == id).unwrap());
+        let id = start(&mut s, "stepped");
+        assert!(s.pump_jobs(std::time::Duration::from_secs(60)), "{ext}: the media was not there yet");
+        assert_eq!((&job(&s, id)["finished"], &job(&s, id)["done"]), (&json!(false), &json!(0)), "{ext}");
+        assert!(!s.pump_jobs(std::time::Duration::from_secs(60)), "{ext}: the export goes on");
+        let ended = job(&s, id);
+        assert_eq!((&ended["finished"], &ended["result"]["error"], &ended["offlineMedia"]), (&json!(true), &json!(null), &blocking["offlineMedia"]), "{ended}");
+        let written = |name: &str| {
+            let shared = dir.path(name);
+            let mut files: Vec<_> =
+                std::fs::read_dir(&dir.0).unwrap().map(|f| f.unwrap().path()).filter(|f| f.to_string_lossy().starts_with(&shared)).collect();
+            files.sort();
+            files.iter().map(|f| std::fs::read(f).unwrap()).collect::<Vec<_>>()
+        };
+        assert!(written("stepped") == written("blocking") && !written("stepped").is_empty(), "{ext}: another file");
+
+        let id = start(&mut s, "cancelled");
+        s.jobs.last().unwrap().progress.cancel.store(true, Ordering::Relaxed);
+        assert!(!s.pump_jobs(std::time::Duration::from_secs(60)), "{ext}: the cancelled job ends");
+        let ended = job(&s, id);
+        assert!(ended["finished"] == true && ended["result"]["error"].is_string(), "{ended}");
+        for f in std::fs::read_dir(&dir.0).unwrap().map(|f| f.unwrap().path()) {
+            if f != first && f != second {
+                std::fs::remove_file(f).unwrap();
+            }
+        }
+    }
+}
+
+/// An export that waits for its media holds up none of those behind it: another finishes, and a
+/// cancelled one ends with the next call.
+#[test]
+fn an_export_that_waits_for_media_does_not_hold_up_the_others() {
+    use crate::media_test_util::{Fetching, make_movie, session_with};
+    use filmcraft_export::Format;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let dir = Scratch::new("waiting");
+    let (first, second) = (PathBuf::from(dir.path("a.mov")), PathBuf::from(dir.path("b.mov")));
+    make_movie(&first, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+    make_movie(&second, filmcraft_media::DemoScene::CityNight, 64, 36, 6);
+    let (mut s, items, seq) = session_with(&[&first, &second]);
+    let cut = s.project.item(items[0]).unwrap().duration();
+    let end = s.project.sequence(seq).unwrap().duration();
+    let (zero, range) = (filmcraft_time::Tick::ZERO, filmcraft_time::TimeRange::from_bounds);
+    let start = |s: &mut Session, name: &str, format: Format, range| {
+        start_advanced(s, seq, filmcraft_export::ExportSettings { format, path: dir.path(name), range: Some(range), ..Default::default() })
+    };
+    // finished, frames or seconds done, and the error
+    let state = |s: &Session, id: u64| {
+        let job = crate::export_tools::job_json(s, s.jobs.iter().find(|j| j.id == id).unwrap());
+        (job["finished"] == true, job["done"].as_u64().unwrap(), job["result"]["error"].as_str().map(str::to_string))
+    };
+    start(&mut s, "alone.wav", Format::Wav, range(zero, cut));
+    assert!(!s.pump_jobs(Duration::from_secs(3600)));
+    let host = Arc::new(Fetching::held_back());
+    s.services = host.clone();
+    let sound = start(&mut s, "a.wav", Format::Wav, range(zero, cut));
+    let pictures = start(&mut s, "b.png", Format::PngSequence, range(cut, end));
+
+    assert!(s.pump_jobs(Duration::from_secs(3600)), "both wait");
+
+    // the second one's media comes: a step a call, although the first one's never does
+    host.arrive(&second);
+    for frame in 1..=3 {
+        assert!(s.pump_jobs(Duration::ZERO));
+        assert_eq!((state(&s, sound), state(&s, pictures)), ((false, 0, None), (false, frame, None)));
+    }
+    let cancelled = start(&mut s, "c.png", Format::PngSequence, range(cut, end));
+    s.jobs.last().unwrap().progress.cancel.store(true, Ordering::Relaxed);
+    assert!(s.pump_jobs(Duration::ZERO));
+    assert_eq!(state(&s, cancelled), (true, 0, Some("cancelled".into())), "behind one that waits and one that runs");
+    assert_eq!(state(&s, pictures), (false, 4, None));
+    assert!(s.pump_jobs(Duration::from_secs(3600)), "the first one still waits");
+    assert_eq!((state(&s, sound), state(&s, pictures)), ((false, 0, None), (true, 6, None)));
+
+    host.arrive(&first);
+    assert!(!s.pump_jobs(Duration::from_secs(3600)));
+    assert_eq!((state(&s, sound).0, state(&s, sound).2), (true, None));
+    assert!(std::fs::read(dir.path("a.wav")).unwrap() == std::fs::read(dir.path("alone.wav")).unwrap(), "another file than by itself");
+}
+
+/// A session with a sequence of `clips` movies whose files come only when the host has them, and an
+/// export of numbered stills, `{n}.png`, of each of `exports`, which are ranges of those clips.
+fn exports_that_wait(
+    dir: &Scratch,
+    clips: usize,
+    exports: &[std::ops::Range<usize>],
+) -> (Session, std::sync::Arc<crate::media_test_util::Fetching>, Vec<PathBuf>, filmcraft_project::ItemId) {
+    let files: Vec<PathBuf> = (0..clips).map(|n| PathBuf::from(dir.path(&format!("{n}.mov")))).collect();
+    files.iter().for_each(|f| crate::media_test_util::make_movie(f, filmcraft_media::DemoScene::Aurora, 64, 36, 4));
+    let (mut s, items, seq) = crate::media_test_util::session_with(&files.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+    let clip = s.project.item(items[0]).unwrap().duration();
+    let host = std::sync::Arc::new(crate::media_test_util::Fetching::held_back());
+    s.services = host.clone();
+    for (n, clips) in exports.iter().enumerate() {
+        let range = Some(filmcraft_time::TimeRange::from_bounds(clip * clips.start as i64, clip * clips.end as i64));
+        let (format, path) = (filmcraft_export::Format::PngSequence, dir.path(&format!("{n}.png")));
+        start_advanced(&mut s, seq, filmcraft_export::ExportSettings { format, path, range, ..Default::default() });
+    }
+    (s, host, files, seq)
+}
+
+/// The files the host is asked for in one call of the job loop, with `time` for it.
+fn asked_for(s: &mut Session, host: &crate::media_test_util::Fetching, time: std::time::Duration) -> Vec<String> {
+    host.asked.lock().unwrap().clear();
+    assert!(s.pump_jobs(time));
+    let mut asked = host.asked.lock().unwrap().clone();
+    asked.dedup();
+    asked
+}
+
+/// Of the exports that wait, a host that drops what was read longest ago gets only the media of the one
+/// asked last together. That is the first in the list; after a turn in vain it is the next one, which
+/// stays the last asked while it gets on: the first may need more than the host can ever keep. The turns
+/// get longer, for one that only needs more time.
+#[test]
+fn exports_that_wait_take_turns_at_being_asked_last() {
+    const LONG: std::time::Duration = std::time::Duration::from_secs(3600);
+    let dir = Scratch::new("turns");
+    let (mut s, host, files, _) = exports_that_wait(&dir, 3, &[0..1, 1..3]);
+    let [a, b, c] = files.as_slice() else { panic!("three files") };
+    assert!(s.pump_jobs(LONG), "neither has its media");
+    // each is asked once a call, however much time there is
+    let calls = |s: &mut Session, n: u32, order: [&PathBuf; 2]| {
+        for call in 0..n {
+            assert_eq!(asked_for(s, &host, LONG), order.map(|f| f.to_string_lossy()), "call {call} of {n}");
+        }
+    };
+    let turn = crate::SteppedJob::TURN;
+    for turn in [turn, turn, 2 * turn] {
+        calls(&mut s, turn, [b, a]);
+        calls(&mut s, turn, [a, b]);
+    }
+    calls(&mut s, 1, [b, a]);
+    host.arrive(b);
+    assert!(s.pump_jobs(LONG), "the second one needs the third file now");
+    calls(&mut s, turn, [a, c]);
+}
+
+/// Asking an export that waits takes time from the interface too. When the time is up, the rest of them
+/// come first in the next call, so none is left out for good.
+#[test]
+fn exports_that_wait_are_asked_as_far_as_the_time_goes() {
+    use std::time::Duration;
+    let dir = Scratch::new("asked");
+    let (mut s, host, files, _) = exports_that_wait(&dir, 4, &[0..1, 1..2, 2..3, 3..4]);
+    let [a, b, c, d] = files.as_slice() else { panic!("four files") };
+    assert_eq!(asked_for(&mut s, &host, Duration::ZERO), [a.to_string_lossy()], "finding that the first one waits takes time too");
+    assert_eq!(asked_for(&mut s, &host, Duration::from_secs(3600)), [a, b, c, d].map(|f| f.to_string_lossy()));
+
+    for other in [b, c, d, b, c, d] {
+        assert_eq!(
+            asked_for(&mut s, &host, Duration::ZERO),
+            [other, a].map(|f| f.to_string_lossy()),
+            "the one asked longest ago, and the one whose turn it is"
+        );
+    }
+    host.arrive(d);
+    assert!(s.pump_jobs(Duration::ZERO) && s.pump_jobs(Duration::ZERO) && s.pump_jobs(Duration::ZERO));
+    assert_eq!(s.jobs[3].progress.done.load(std::sync::atomic::Ordering::Relaxed), 1, "the fourth goes on, behind three that wait");
+}
+
+/// An export that waits goes on after later commands, and would replace what a later one wrote to its
+/// file. The later one is refused until the first has ended or is cancelled.
+#[test]
+fn a_file_still_being_exported_is_not_exported_to_again() {
+    let dir = Scratch::new("same-file");
+    let (mut s, _host, _, seq) = exports_that_wait(&dir, 2, &[0..1, 1..2]);
+    let refused = |s: &mut Session, name: &str| {
+        let r = s.execute("file.exportMedia", json!({"sequence": seq.0, "format": "png", "path": dir.path(name), "wait": true}));
+        r.unwrap_err().to_string().contains("still being exported")
+    };
+    assert!(refused(&mut s, "0.png") && refused(&mut s, "1.png"));
+    assert!(!refused(&mut s, "other.png"), "another file");
+    s.jobs[0].progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(!refused(&mut s, "0.png") && refused(&mut s, "1.png"), "only the first one is cancelled");
+}
+
+/// The same goes for every other file a command names: a project saved there would be lost, and the
+/// session would still take it for saved.
+#[test]
+fn a_file_still_being_exported_is_not_written_by_another_command() {
+    let dir = Scratch::new("written-over");
+    let (mut s, _host, _, seq) = exports_that_wait(&dir, 1, &[]);
+    let out = dir.path("out.wav");
+    start_advanced(&mut s, seq, filmcraft_export::ExportSettings { format: filmcraft_export::Format::Wav, path: out.clone(), ..Default::default() });
+    s.execute("captions.newTrack", json!({})).unwrap();
+    let name = s.project.name.clone();
+    let commands = [
+        ("file.saveAs", json!({"path": out})),
+        ("file.saveCopy", json!({"path": out})),
+        ("file.newProject", json!({"path": out, "force": true})),
+        ("markers.exportCsv", json!({"path": out})),
+        ("captions.export", json!({"path": out})),
+        ("file.exportAaf", json!({"path": out, "sequence": seq.0})),
+        ("file.exportInterchange", json!({"path": out, "format": "edl"})),
+    ];
+    let run = |s: &mut Session, (command, p): &(&str, Value)| s.execute(command, p.clone()).map_err(|e| e.to_string());
+    for command in &commands {
+        let refused = run(&mut s, command).unwrap_err();
+        assert_eq!(refused, format!("{out}: still being exported: wait for that export to end, or cancel it"), "{}", command.0);
+    }
+    assert_eq!((s.path.clone(), &s.project.name), (None, &name), "the project is not saved");
+    s.jobs.last().unwrap().progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    run(&mut s, &commands[0]).unwrap();
+    assert_eq!(s.path, Some(out), "a cancelled export lets go of its file");
+}
+
+/// A command that picks the name of a new file itself passes over what an export has yet to write.
+#[test]
+fn new_files_are_not_named_like_what_an_export_will_write() {
+    let dir = Scratch::new("new-names");
+    let (mut s, _host, files, seq) = exports_that_wait(&dir, 1, &[]);
+    s.path = Some(dir.path("project.fcproj"));
+    let clip = *s.project.items.iter().find(|(_, item)| item.as_media().is_some()).unwrap().0;
+    let sequence = s.project.item(seq).unwrap().name.clone();
+    let extracted = format!("{} Audio Extracted.wav", files[0].file_stem().unwrap().to_string_lossy());
+    for (format, name) in [
+        (filmcraft_export::Format::PngSequence, format!("{sequence}.Still.png")),
+        (filmcraft_export::Format::Wav, "Take 1.wav".into()),
+        (filmcraft_export::Format::Wav, extracted.clone()),
+        (filmcraft_export::Format::Wav, "Cut_2.wav".into()),
+    ] {
+        start_advanced(&mut s, seq, filmcraft_export::ExportSettings { format, path: dir.path(&name), ..Default::default() });
+    }
+
+    let frame = s.execute("file.exportFrame", json!({"sequence": seq.0})).unwrap();
+    assert_eq!(frame["path"], dir.path(&format!("{sequence}.Still004.png")), "after the four stills of the sequence");
+    assert_eq!(crate::voiceover::unique_wav_path(&s, &dir.path(""), "Take").unwrap(), dir.path("Take 2.wav"));
+    let audio = s.execute("clip.extractAudio", json!({"items": [clip.0]})).unwrap();
+    assert_ne!(audio["extracted"][0]["path"], dir.path(&extracted));
+    assert!(!std::path::Path::new(&dir.path(&extracted)).exists());
+    for queued in ["Cut.wav", "Cut_3.wav"] {
+        let r = s.execute("export.queue.add", json!({"sequence": seq.0, "format": "wav", "path": dir.path("Cut.wav")})).unwrap();
+        assert_eq!(r["items"].as_array().unwrap().last().unwrap()["path"], dir.path(queued));
+    }
+    // one that has not started yet writes its file later still
+    s.execute("export.queue.add", json!({"sequence": seq.0, "format": "png", "path": dir.path("Take.png")})).unwrap();
+    s.execute("export.queue.add", json!({"sequence": seq.0, "format": "wav", "path": dir.path("Take 2.wav")})).unwrap();
+    assert_eq!(crate::voiceover::unique_wav_path(&s, &dir.path(""), "Take").unwrap(), dir.path("Take 3.wav"));
+    assert!(!crate::export_tools::name_is_free(&s, &dir.path("Take003.png")));
+}
+
+/// A running export holds every file it writes, not only the first still or the picture of OP-Atom.
+#[test]
+fn a_running_export_holds_every_file_it_writes() {
+    let mut s = demo();
+    let dir = Scratch::new("every-file");
+    let seq = s.state.active_sequence.unwrap();
+    let frame = s.project.sequence(seq).unwrap().settings.frame_rate.frame_duration();
+    let mut start = |format, name: &str| {
+        let range = Some(filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, frame));
+        start_advanced(&mut s, seq, filmcraft_export::ExportSettings { format, path: dir.path(name), range, ..Default::default() });
+    };
+    start(filmcraft_export::Format::PngSequence, "long_21.png");
+    start(filmcraft_export::Format::MxfOpAtom, "atom.mxf");
+    start(filmcraft_export::Format::MxfOp1a, "other_A2.mxf");
+
+    // over 1000 stills of `long_2.png` have four digits: 1000 of them on is `long_21000.png`
+    for queued in ["long.png", "long_3.png"] {
+        let long = json!({"path": dir.path("long.png"), "format": "png", "range": "custom", "startFrame": 0, "endFrame": 1100});
+        let r = s.execute("export.queue.add", long).unwrap();
+        assert_eq!(r["items"].as_array().unwrap().last().unwrap()["path"], dir.path(queued));
+    }
+    let sound = s.execute("export.queue.add", json!({"path": dir.path("atom_A1.mxf"), "format": "mxf-op1a"})).unwrap();
+    assert_eq!(sound["items"][2]["path"], dir.path("atom_A1_2.mxf"), "numbered as after an item of the queue");
+    assert_eq!(sound["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
+    assert!(!crate::export_tools::name_is_free(&s, &dir.path("atom_A1.mxf")));
+    for (format, name, refused) in
+        [("mxf-op1a", "atom_A2.mxf", true), ("mxf-op1a", ".//atom_A2.mxf", true), ("mxf-opatom", "other.mxf", true), ("mxf-op1a", "atom_A3.mxf", false)]
+    {
+        let one = json!({"path": dir.path(name), "format": format, "range": "custom", "startFrame": 0, "endFrame": 1, "wait": true});
+        let r = s.execute("file.exportMedia", one);
+        assert_eq!(r.is_err_and(|e| e.to_string().contains("still being exported")), refused, "{name}");
+    }
+}
+
+/// The bin's exports are named apart from one that runs outside the queue too, whose file is in no
+/// listing yet.
+#[test]
+fn bin_names_avoid_what_an_export_outside_the_queue_will_write() {
+    let dir = Scratch::new("bin-running");
+    let (mut s, _host, _, seq) = exports_that_wait(&dir, 1, &[]);
+    s.services = std::sync::Arc::new(crate::FsServices);
+    let name = s.project.item(seq).unwrap().name.clone();
+    let bin = s.execute("file.newBinFromSelection", json!({"items": [seq.0], "name": "Cuts"})).unwrap()["bin"].clone();
+    start_advanced(
+        &mut s,
+        seq,
+        filmcraft_export::ExportSettings { format: filmcraft_export::Format::Wav, path: dir.path(&format!("{name}.wav")), ..Default::default() },
+    );
+    let mut named = || {
+        let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav"})).unwrap();
+        s.execute("export.queue.clear", json!({"all": true})).unwrap();
+        let path = added["items"][0]["path"].as_str().unwrap().to_string();
+        s.stepped[0].outcome.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        path
+    };
+    assert_eq!(named(), dir.path(&format!("{name}_2.wav")));
+    assert_eq!(named(), dir.path(&format!("{name}.wav")), "a cancelled one lets go of its file");
+}
+
+/// A single frame is not exported to a still that an image sequence has yet to write either.
+#[test]
+fn a_frame_is_not_exported_to_a_still_of_a_sequence_that_waits() {
+    let dir = Scratch::new("frame-still");
+    let (mut s, _host, _, seq) = exports_that_wait(&dir, 2, &[0..1, 1..2]);
+    let mut refused = |name: &str| {
+        let r = s.execute("file.exportFrame", json!({"sequence": seq.0, "path": dir.path(name)}));
+        r.is_err_and(|e| e.to_string().contains("still being exported"))
+    };
+    assert!(refused("0000.png") && refused("1003.PNG"), "the first still of one, the last of the other");
+    for free in ["0004.png", "00000.png", "0.png", "0000.jpg", "2000.png"] {
+        assert!(!refused(free), "{free}");
     }
 }
 

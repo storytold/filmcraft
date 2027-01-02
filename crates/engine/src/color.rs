@@ -200,7 +200,7 @@ fn export_cube(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let text = sample.lut.to_cube();
-    s.services.write_file(path, text.as_bytes()).map_err(|e| bad(CMD, format!("{path}: {e}")))?;
+    s.write_file(path, text.as_bytes()).map_err(|e| bad(CMD, format!("{path}: {e}")))?;
     Ok(json!({"clip": clip.0, "path": path, "size": size, "bytes": text.len(), "leftOut": left_out}))
 }
 
@@ -505,7 +505,7 @@ fn preset_thumbnails(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(path) = str_p(p, "path") {
         let png = filmcraft_export::encode_png(img.over_black_rgba8(), img.w as u32, img.h as u32).map_err(|e| bad(cmd, e.to_string()))?;
         // Through the host, like every other export (#379): `std::fs` traps on the web.
-        s.services.write_file(path, &png).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+        s.write_file(path, &png).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
         out["path"] = json!(path);
     }
     Ok(out)

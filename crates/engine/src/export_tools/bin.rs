@@ -307,18 +307,18 @@ impl<'a> OutputNames<'a> {
                 names.stems.insert(stem);
             }
         }
-        for job in &s.export_queue.items {
-            if exclude == Some(job.id) {
-                continue;
-            }
-            let path = Path::new(&job.settings.path);
+        let queued = s.export_queue.items.iter().filter(|job| exclude != Some(job.id)).map(|job| &job.settings);
+        // An export outside the queue that the host advances is in no listing until it has written its file.
+        let running = s.stepped.iter().filter(|job| !job.cancelled()).map(|job| &job.settings);
+        for settings in queued.chain(running) {
+            let path = Path::new(&settings.path);
             if path.parent().is_some_and(
                 |parent| {
                     if s.services.export_in_memory() { parent == dir } else { same_directory(&normalized_dir(parent), &resolved) }
                 },
             ) {
-                for stem in output_stems(&job.settings.path, &job.settings) {
-                    if job.settings.is_image_sequence() {
+                for stem in output_stems(&settings.path, settings) {
+                    if settings.is_image_sequence() {
                         names.stems.insert(stem.trim_end_matches(|c: char| c.is_ascii_digit()).to_string());
                     }
                     names.stems.insert(stem);
@@ -357,7 +357,8 @@ fn output_stems(path: &str, settings: &ExportSettings) -> Vec<String> {
     paths.iter().filter_map(|path| Path::new(path).file_stem().map(|stem| stem.to_string_lossy().to_lowercase())).collect()
 }
 
-fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
+/// The sound files an export writes next to `path`: OP-Atom has one for each channel.
+pub(super) fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
     if settings.format == Format::MxfOpAtom && settings.has_audio() {
         let channels = settings.resolve(1, 1, Default::default(), 48_000).channels as usize;
         filmcraft_export::opatom_audio_paths(path, channels)

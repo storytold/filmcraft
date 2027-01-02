@@ -177,7 +177,7 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
     let mut path = Value::Null;
     if let Some(dest) = str_p(p, "path") {
         let bytes = crate::voiceover::write_wav_f32(&audio.samples, rate);
-        s.services.write_file(dest, &bytes).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
+        s.write_file(dest, &bytes).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
         path = json!(dest);
     }
     s.tts_preview = Some(audio);
@@ -207,7 +207,7 @@ fn write_and_import(s: &mut Session, p: &Value, samples: &[f32], rate: u32, near
         std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
     }
     let bytes = crate::voiceover::write_wav_f32(samples, rate);
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let item = crate::commands::import_bytes(s, &path, bytes.into(), None)?;
     Ok((item, path))
 }

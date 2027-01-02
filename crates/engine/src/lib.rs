@@ -780,10 +780,28 @@ pub struct Session {
 /// An export advanced a batch at a time on the host's thread ([`Session::pump_jobs`]).
 pub struct SteppedJob {
     pub job: u64,
-    pub exporter: filmcraft_export::Exporter,
+    pub exporter: filmcraft_export::SteppedExport,
     pub provider: media_pool::PoolProvider,
-    pub progress: Arc<filmcraft_export::Progress>,
-    pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
+    pub outcome: export_tools::ExportOutcome,
+    pub(crate) settings: filmcraft_export::ExportSettings,
+    /// The files it writes.
+    pub(crate) output: export_tools::OutputClaims,
+    /// Its last step found media still loading.
+    pub(crate) waiting: bool,
+    /// When its last step ended.
+    pub(crate) stepped_at: web_time::Instant,
+    /// The calls, since it last got any further, that asked it last of those that wait.
+    pub(crate) asked_last: u32,
+}
+
+impl SteppedJob {
+    /// How many calls ask one waiting job last before another has its turn. In the browser that is
+    /// some seconds, enough for most steps to get their media together.
+    pub(crate) const TURN: u32 = 300;
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.outcome.progress.cancel.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// What a background job is, so readers need not parse its label.
@@ -937,31 +955,68 @@ impl Session {
     }
 
     /// Advance stepped jobs ([`SteppedJob`]) for up to `budget` (at least one step). Returns
-    /// whether jobs remain. A job whose media is still loading waits for the next call.
+    /// whether jobs remain. The first job that can go on has the time; one whose media is still
+    /// loading is asked again at most once a call, and holds up none of the others.
     pub fn pump_jobs(&mut self, budget: std::time::Duration) -> bool {
         export_tools::pump_queue(self, false);
         let t0 = web_time::Instant::now();
-        while let Some(j) = self.stepped.first_mut() {
-            match j.exporter.step(&j.provider, &j.progress) {
-                Ok(filmcraft_export::Step::Progress) => {}
-                Ok(filmcraft_export::Step::Pending) => return true,
-                Ok(filmcraft_export::Step::Done(r)) => {
-                    *j.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r));
-                    self.stepped.remove(0);
-                }
-                Err(e) => {
-                    let e = e.to_string();
-                    *j.progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
-                    j.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
-                    *j.result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(e));
-                    self.stepped.remove(0);
-                }
-            }
+        let cancelled: Vec<u64> = self.stepped.iter().filter(|job| job.cancelled()).map(|job| job.job).collect();
+        for job in cancelled {
+            self.step_job(job);
+        }
+        // A host that keeps only so much of its files drops what was read longest ago, so of the jobs
+        // that wait only the one asked last is sure to get its media together. That is the first in the
+        // list, until it has had its turn in vain: it may need more than such a host can ever keep.
+        // Its turns get longer and longer, so one that only needs more time gets there too.
+        let turns = |job: &SteppedJob| (job.asked_last / SteppedJob::TURN).checked_ilog2();
+        let last = self.stepped.iter_mut().filter(|job| job.waiting).min_by_key(|job| turns(job)).map(|job| {
+            job.asked_last += 1;
+            job.job
+        });
+        // Asking one can draw most of a picture before it comes to what is missing. So the others are
+        // asked only while there is time, but one at least, and those left out are the next call's first.
+        let mut others: Vec<_> = self.stepped.iter().filter(|job| job.waiting && Some(job.job) != last).map(|job| (job.stepped_at, job.job)).collect();
+        others.sort_unstable();
+        let mut stepped = false;
+        for (_, job) in others {
+            stepped |= self.step_job(job);
             if t0.elapsed() >= budget {
                 break;
             }
         }
+        if let Some(job) = last {
+            stepped |= self.step_job(job);
+        }
+        while !(stepped && t0.elapsed() >= budget)
+            && let Some(job) = self.stepped.iter().find(|job| !job.waiting).map(|job| job.job)
+        {
+            self.step_job(job);
+            stepped = true;
+        }
         !self.stepped.is_empty() || self.export_queue.is_active()
+    }
+
+    /// Do the next step of stepped job `id`, which leaves the list when that ends it. Whether it got
+    /// any further: not when its media is still loading, or when it failed or was cancelled.
+    fn step_job(&mut self, id: u64) -> bool {
+        let Some(i) = self.stepped.iter().position(|job| job.job == id) else { return false };
+        let job = &mut self.stepped[i];
+        let step = job.exporter.step(&job.provider, &job.outcome.progress);
+        job.stepped_at = web_time::Instant::now();
+        job.waiting = matches!(step, Ok(filmcraft_export::Step::Pending));
+        let ended = match step {
+            Ok(filmcraft_export::Step::Progress) => {
+                job.asked_last = 0;
+                return true;
+            }
+            Ok(filmcraft_export::Step::Pending) => return false,
+            Ok(filmcraft_export::Step::Done(report)) => Ok(report),
+            Err(e) => Err(e),
+        };
+        let finished = ended.is_ok();
+        let job = self.stepped.remove(i);
+        job.outcome.settle(&job.provider, ended);
+        finished
     }
 
     /// Start auto-save and the crash-recovery journal (native frontends). Loads preferences from

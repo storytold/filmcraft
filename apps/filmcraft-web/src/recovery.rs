@@ -157,7 +157,8 @@ pub async fn restore_media() -> usize {
     let files = opfs::files_in("media").await;
     let n = files.len();
     for (name, f) in files {
-        crate::fs::register_blob(&name, f.into());
+        // nothing is exported yet: the app has not started
+        crate::fs::register_blob(&name, f.into(), |_| true);
     }
     n
 }

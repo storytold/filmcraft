@@ -1,8 +1,9 @@
 //! Test media made with our own encoders (no ffmpeg needed): short movies of the procedural demo
 //! scenes, written to temporary folders; and sessions holding test media.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator, MediaSource};
@@ -10,7 +11,7 @@ use filmcraft_project::{ItemId, ItemKind, Label, MediaClip, MediaRef, Project, S
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::json;
 
-use crate::Session;
+use crate::{Services, Session};
 
 pub fn tmp_dir(name: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -78,6 +79,48 @@ pub fn make_movie_at(path: &Path, scene: DemoScene, w: u32, h: u32, rate: FrameR
     let shared: filmcraft_media::SharedSource = Arc::new(src);
     let provider = move |id: ItemId| (id == item).then(|| shared.clone());
     filmcraft_export::export(&Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
+}
+
+/// A host that fetches files as the browser's `BlobReader` does: a read of one that is not there yet
+/// is marked pending.
+#[derive(Default)]
+pub struct Fetching {
+    /// Files come only with [`Self::arrive`]. Otherwise the first read of one fetches it for the next.
+    held_back: bool,
+    there: Mutex<HashSet<String>>,
+    /// The files asked for, in order.
+    pub asked: Mutex<Vec<String>>,
+}
+
+impl Fetching {
+    /// One whose files come only with [`Self::arrive`].
+    pub fn held_back() -> Self {
+        Self { held_back: true, ..Self::default() }
+    }
+
+    pub fn arrive(&self, file: &Path) {
+        self.there.lock().unwrap().insert(file.to_string_lossy().into_owned());
+    }
+}
+
+impl Services for Fetching {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        Err(std::io::Error::other(format!("{path}: read whole")))
+    }
+    fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        self.asked.lock().unwrap().push(path.into());
+        if self.there.lock().unwrap().contains(path) {
+            return Some(std::fs::read(path).map(|file| Arc::new(filmcraft_media::reader::MemReader(file.into())) as _));
+        }
+        if !self.held_back {
+            self.arrive(Path::new(path));
+        }
+        filmcraft_media::pending::mark();
+        Some(Err(filmcraft_media::pending::would_block()))
+    }
 }
 
 /// A session with `files` imported and a sequence (sized like the first file) holding each file

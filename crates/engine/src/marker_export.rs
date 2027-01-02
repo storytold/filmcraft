@@ -95,7 +95,7 @@ pub(crate) fn export(s: &mut Session, p: &Value) -> Result<Value> {
         }
         csv.push_str("\r\n");
     }
-    s.services.write_file(path, csv.as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(path, csv.as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "markers": seq.markers.len(), "bytes": csv.len()}))
 }
 

@@ -482,7 +482,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
     let n = doc.cues.len();
-    let bytes = write_streamed(s, &path, &doc, format, opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    let bytes = write_streamed(s, &path, &doc, format, opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "format": format.name(), "captions": n, "bytes": bytes, "warnings": warnings}))
 }
 
@@ -509,7 +509,7 @@ pub(crate) fn every_frame_until(cmd: &str, option: &str, format: Format, rate: f
 /// is never held in memory. Returns the bytes written.
 pub(crate) fn write_streamed(s: &Session, path: &str, doc: &Document, format: Format, opts: filmcraft_captions::WriteOptions) -> std::io::Result<u64> {
     let mut bytes = 0u64;
-    s.services.write_file_with(path, &mut |out: &mut dyn std::io::Write| -> std::io::Result<()> {
+    s.write_file_with(path, &mut |out: &mut dyn std::io::Write| -> std::io::Result<()> {
         let mut out = Counted { inner: out, bytes: 0 };
         filmcraft_captions::write_to(&mut out, doc, format, opts)?;
         bytes = out.bytes;

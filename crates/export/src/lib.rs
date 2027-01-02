@@ -24,13 +24,16 @@ mod mp3_out;
 mod mxf_out;
 mod pace;
 mod pcm;
+mod pictures;
 mod pipeline;
 pub mod presets;
 mod raster;
 pub mod settings;
+mod sound;
+mod stepped;
 pub mod still;
 pub use audio_out::LoudnessReport;
-pub use job::{Exporter, Step, stepped, timecode_track_supported};
+pub use job::{Exporter, Step, timecode_track_supported};
 pub use mxf_out::opatom_audio_paths;
 pub use pcm::{PcmContainer, encode, header, image_sequence_path, write_aiff, write_wav};
 pub use pipeline::limit_rgba8;
@@ -38,6 +41,7 @@ pub use presets::{ExportPreset, builtin_presets};
 pub use settings::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+pub use stepped::SteppedExport;
 
 use filmcraft_isobmff::SampleEntry;
 use filmcraft_project::{ItemId, Project};
@@ -66,6 +70,8 @@ pub use format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass};
 use output::Out;
 pub use output::{OutputSink, path_is_file};
 #[cfg(test)]
+use pictures::gif_delay_cs;
+#[cfg(test)]
 pub(crate) use registry::reset_frame_renderers_for_tests;
 pub use registry::{
     AudioEncoder, AudioEncoderFactory, EncodedPacket, EncoderFactory, EncoderFrame, FrameRenderer, FrameRendererFactory, GpuRgba8Frame, GpuRgba8Render,
@@ -75,8 +81,6 @@ pub use registry::{
 };
 use registry::{audio_factories, video_factories};
 pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
-#[cfg(test)]
-use run::gif_delay_cs;
 pub(crate) use run::sound_span;
 pub use run::{export, export_range, frame_span, on_own_threads, validate_range};
 #[cfg(test)]
@@ -100,6 +104,10 @@ pub enum ExportError {
     Encode(String),
     #[error("cancelled")]
     Cancelled,
+    /// A blocking export came to media that the browser has not loaded yet: it can't wait for it, as
+    /// nothing arrives while it runs.
+    #[error("some of the media is still loading; try again once it has loaded")]
+    StillLoading,
 }
 
 pub type Result<T> = std::result::Result<T, ExportError>;
@@ -206,6 +214,9 @@ mod mxf_tests;
 
 #[cfg(test)]
 mod determinism_tests;
+
+#[cfg(test)]
+mod loading_tests;
 
 #[cfg(test)]
 mod hdr_tests;
