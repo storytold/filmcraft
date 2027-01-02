@@ -354,7 +354,9 @@ fn work_area(app: &mut FilmcraftApp, event: &DragEvent<craft::timeline::TimeRang
         DragEvent::Set(r) => (r, true),
         _ => return,
     };
-    let (start, end) = (range.start, if clamp { range.end().min(end_limit) } else { range.end() });
+    // a snap onto an audio edge between two frames still leaves the work area on frames, as the playhead lands
+    let rate = app.session.sequence_rate();
+    let (start, end) = (rate.snap_nearest(range.start), rate.snap_nearest(if clamp { range.end().min(end_limit) } else { range.end() }));
     // a double click past the end of the sequence leaves the bar as it is
     if end > start {
         exec(app, "sequence.setWorkArea", json!({"start": start.0, "end": end.0}));

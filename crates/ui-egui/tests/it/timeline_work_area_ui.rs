@@ -5,6 +5,7 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, build, builder, demo_session, driver, painted_rects, start};
+use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
 
@@ -91,6 +92,38 @@ fn dragging_and_double_clicking_the_work_area_bar() {
     d.exec("sequence.workAreaBar", json!({"show": false}));
     d.frames(2);
     assert_eq!(d.bar(), None);
+}
+
+/// With Snap on, the Out end dragged onto an audio clip's edge that stands between two frames lands on the frame
+/// nearest it, as the playhead does, so a preview or render of the work area holds whole frames.
+#[test]
+fn a_work_area_end_snapped_to_an_audio_edge_between_frames_lands_on_a_frame() {
+    let mut d = Driver::demo();
+    d.exec("sequence.snap", json!({"on": true}));
+    let rate = d.harness.state().session.sequence_rate();
+    let frame = rate.frame_duration().0;
+    let on_frame = |t: i64| rate.snap_nearest(Tick(t)).0 == t;
+    // the demo's music on A2: an audio clip with no picture linked to it
+    let music = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        seq.audio_tracks.iter().flat_map(|t| &t.items).find(|i| i.name == "Ambient_Score.wav").expect("the demo's music").id
+    };
+    d.exec("timeline.trim", json!({"clip": music.0, "edge": "out", "mode": "regular", "delta": -(frame * 10 + frame / 2)}));
+    let edge = d.harness.state().session.active_sequence().unwrap().find_item(music).unwrap().1.end().0;
+    assert!(!on_frame(edge), "the trim leaves the music's Out edge between two frames: {edge}");
+    let at = rate.frame_at(Tick(edge));
+    let (start, end) = (rate.tick_of(at - 48).0, rate.tick_of(at - 24).0);
+    d.exec("sequence.setWorkArea", json!({"start": start, "end": end}));
+    // the whole sequence in view, the edge included
+    d.ok("ui.menu.invoke", json!({"id": "view.zoomToSequence"}));
+    d.frames(60);
+    let r = d.bar().expect("the bar is drawn once it is set");
+    let (y, per_tick) = (r[1] + r[3] / 2.0, r[2] / (end - start) as f64);
+    d.drag((r[0] + r[2] - 1.0, y), (edge - end) as f64 * per_tick);
+    let (start2, end2) = d.area().unwrap();
+    assert_eq!(start2, start, "the In end stays");
+    assert!(on_frame(end2), "the Out end lands on a frame: {end2}, edge {edge}");
+    assert!((end2 - edge).abs() <= frame / 2, "on the frame nearest the edge: {end2}, edge {edge}");
 }
 
 /// A work area set to the marked span (the Out frame in) is the reference: the In/Out shade on the ruler and over the
