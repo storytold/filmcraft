@@ -344,7 +344,7 @@ fn continuous(a: &TrackItem, b: &TrackItem) -> bool {
         && !local_time(b)
         && !clip_timed(a)
         && !clip_timed(b)
-        && through::is_through_edit(a, b)
+        && through::continues(a, b)
         && (a.frame_hold.is_none() || a.effect_time_at(b.start).0.abs_diff(b.effect_time_at(b.start).0) <= through::MEDIA_SLACK)
 }
 

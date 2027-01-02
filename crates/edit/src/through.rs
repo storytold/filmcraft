@@ -17,8 +17,15 @@ use crate::remove_orphan_transitions;
 pub(super) const MEDIA_SLACK: u64 = 2;
 
 /// Whether the cut between adjacent items `a` (left) and `b` (right) is a through edit: same
-/// source, same speed and direction, and `b` continues `a` in media time.
+/// source, same speed and direction, `b` continues `a` in media time, and the same picture
+/// and sound settings (joining keeps only the left piece's).
 pub fn is_through_edit(a: &TrackItem, b: &TrackItem) -> bool {
+    a.essential == b.essential && a.graphic == b.graphic && continues(a, b)
+}
+
+/// [`is_through_edit`] without the Essential Sound and graphic settings: a transition may reach
+/// across a cut where those differ, as long as the pieces play the same (see `crate::continuous`).
+pub(super) fn continues(a: &TrackItem, b: &TrackItem) -> bool {
     if a.end() != b.start || a.item != b.item || a.speed != b.speed || a.reverse != b.reverse || a.multicam != b.multicam {
         return false;
     }
@@ -170,7 +177,7 @@ pub fn clip_item_to(it: &TrackItem, range: TimeRange) -> Option<TrackItem> {
 mod tests {
     use super::*;
     use crate::{EditCtx, razor};
-    use filmcraft_project::{ItemId, Label, SequenceSettings, TrackKind};
+    use filmcraft_project::{AudioType, EssentialSound, GraphicMeta, ItemId, Label, Roll, RollMode, SequenceSettings, TrackKind};
 
     fn item(id: u64, start: i64, dur: i64, src: i64) -> TrackItem {
         TrackItem {
@@ -232,7 +239,16 @@ mod tests {
     #[test]
     fn pieces_with_different_settings_are_not_through_edits() {
         // Maintain Audio Pitch: joining would play one half stretched and the other resampled
-        let tweaks: [fn(&mut TrackItem); 4] = [|t| t.enabled = false, |t| t.gain_db = -20.0, |t| t.scale_to_frame = true, |t| t.maintain_pitch = true];
+        // Essential Sound and roll / crawl settings are not in `effects`: joining would drop the right
+        // piece's (a muted half would play again, or the left half's mute would silence both)
+        let tweaks: [fn(&mut TrackItem); 6] = [
+            |t| t.enabled = false,
+            |t| t.gain_db = -20.0,
+            |t| t.scale_to_frame = true,
+            |t| t.maintain_pitch = true,
+            |t| t.essential = Some(EssentialSound { mute: true, ..EssentialSound::new(AudioType::Dialogue) }),
+            |t| t.graphic = Some(Box::new(GraphicMeta { roll: Roll { mode: RollMode::Roll, ..Default::default() }, ..Default::default() })),
+        ];
         for tweak in tweaks {
             let mut q = seq_with(vec![item(10, 0, 100, 500)]);
             let mut n = 1000;
