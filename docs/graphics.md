@@ -290,7 +290,13 @@ screen. At 0° the ramp runs left to right across the layer's bounds. **Gradient
 slides the whole ramp along that direction as a percentage of its span. Positive values move
 the ramp toward Gradient End. The ramp turns with the layer.
 
-`graphics.set` accepts `fill_kind` (`solid` or `linear gradient`), `gradient_start`,
+Choose **Radial Gradient** to blend from Gradient Start at the centre to Gradient End
+in a circle. The radius is half the longer side of the layer's bounds. The end colour
+continues beyond that circle. **Gradient Position** moves the centre by a percentage
+of the radius along **Angle**. For example, 50% at 90° moves it down half a radius.
+At zero position the centre stays put at every angle.
+
+`graphics.set` accepts `fill_kind` (`solid`, `linear gradient` or `radial gradient`), `gradient_start`,
 `gradient_end`, `gradient_angle` and `gradient_offset`. A per-character fill colour still paints those characters
 as a solid; the rest of the text keeps the ramp. A singular layer transform falls back to the
 solid fill colour.

@@ -24,7 +24,7 @@ pub const ALIGN_OPTS: &[&str] = &["Left", "Center", "Right", "Justify"];
 pub const CAPS_OPTS: &[&str] = &["Normal", "All Caps", "Small Caps"];
 pub const STROKE_OPTS: &[&str] = &["Outer", "Center", "Inner"];
 pub const SHAPE_OPTS: &[&str] = &["Rectangle", "Ellipse", "Polygon", "Path"];
-pub const FILL_KIND_OPTS: &[&str] = &["Solid", "Linear Gradient"];
+pub const FILL_KIND_OPTS: &[&str] = &["Solid", "Linear Gradient", "Radial Gradient"];
 
 /// Whether an effect instance is a graphic layer.
 pub fn is_layer_id(id: &str) -> bool {
@@ -192,14 +192,15 @@ pub(crate) fn layer_defs() -> Vec<EffectDef> {
     ]
 }
 
-/// A linear fill across the layer's local bounds. Colours are sRGB-encoded straight RGBA.
-/// Angle is degrees clockwise on screen (y down); 0 runs left to right.
+/// A two-colour fill in layer space. Colours are sRGB-encoded straight RGBA.
+/// Angle is clockwise on screen (y down), with 0 pointing right.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LinearGradient {
+pub struct GradientFill {
+    pub radial: bool,
     pub start: [f32; 4],
     pub end: [f32; 4],
     pub angle: f32,
-    /// Offset along the ramp, as a percentage of its full span.
+    /// Shift along the angle, as a percentage of the linear span or radial radius.
     pub offset: f32,
 }
 
@@ -207,9 +208,9 @@ pub struct LinearGradient {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Appearance {
     pub fill: Option<[f32; 4]>,
-    /// Set when Fill Type is Linear Gradient. Replaces the solid fill. A text run with its own
+    /// A gradient replaces the solid fill. A text run with its own
     /// fill colour stays solid; the other characters keep the ramp.
-    pub gradient: Option<LinearGradient>,
+    pub gradient: Option<GradientFill>,
     /// Enabled strokes, outermost last.
     pub strokes: Vec<Stroke>,
     /// (colour with opacity in alpha, padding px, corner radius px).
@@ -439,6 +440,7 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
     let position = if pos.x.is_nan() || pos.y.is_nan() { Vec2::new(frame.0 as f64 / 2.0, frame.1 as f64 / 2.0) } else { pos };
     let s = ff(e, "scale", t) as f64 / 100.0;
     let sw = if bb(e, "uniform_scale", t) { s } else { ff(e, "scale_width", t) as f64 / 100.0 };
+    let fill_kind = ch(e, "fill_kind", t);
     Some(LayerSpec {
         name: ss(e, "name", t),
         enabled: e.enabled,
@@ -447,7 +449,8 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
         content,
         appearance: Appearance {
             fill: bb(e, "fill", t).then(|| cc(e, "fill_color", t)),
-            gradient: (bb(e, "fill", t) && ch(e, "fill_kind", t) == 1).then(|| LinearGradient {
+            gradient: (bb(e, "fill", t) && matches!(fill_kind, 1 | 2)).then(|| GradientFill {
+                radial: fill_kind == 2,
                 start: cc(e, "gradient_start", t),
                 end: cc(e, "gradient_end", t),
                 angle: ff(e, "gradient_angle", t),

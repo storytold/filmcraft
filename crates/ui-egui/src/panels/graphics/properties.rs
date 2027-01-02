@@ -788,7 +788,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             _ => 0,
                         };
                         // A switched part's own rows stand indented under it, so they read as its rows, not the section's.
-                        if fill_on && fill_kind == 1 {
+                        if fill_on && matches!(fill_kind, 1 | 2) {
                             Stack::new().indent(1).fill_width().show(ui, |ui, _| {
                                 Field::new(tl!("Gradient")).show(ui, |ui, _| {
                                     Row::new().show(ui, |ui, _| {

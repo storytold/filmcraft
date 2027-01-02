@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::graphic::{LayerContent, LayerSpec, LinearGradient, ShapeProps, Stroke, StrokeStyle, TextProps, eval_layer};
+use filmcraft_project::graphic::{GradientFill, LayerContent, LayerSpec, ShapeProps, Stroke, StrokeStyle, TextProps, eval_layer};
 use filmcraft_project::graphic_design::{GraphicMeta, PinNode, remap_time, resolve_pins, roll_offset};
 use filmcraft_project::{EffectInstance, TrackItem};
 use filmcraft_text::raster::{Xform, apply, fill_into, xform_scale};
@@ -206,9 +206,8 @@ fn invert_xform(m: &Xform) -> Option<Xform> {
     Some([a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])])
 }
 
-/// Paint `grad` through `msk`. 0° runs left to right across `lb` in layer space; the angle is
-/// clockwise on screen and turns with `inv` (the device→layer transform).
-fn over_linear_gradient(px: &mut [f32], msk: &Mask, grad: &LinearGradient, lb: [f32; 4], inv: &Xform, origin: (i32, i32)) {
+/// Paint the ramp in layer space so the centre and direction follow the layer transform.
+fn over_gradient(px: &mut [f32], msk: &Mask, grad: &GradientFill, lb: [f32; 4], inv: &Xform, origin: (i32, i32)) {
     if msk.w == 0 {
         return;
     }
@@ -220,6 +219,10 @@ fn over_linear_gradient(px: &mut [f32], msk: &Mask, grad: &LinearGradient, lb: [
     let w = msk.w;
     let (start, end) = (grad.start, grad.end);
     let center = 1.0 - grad.offset / 50.0;
+    // A single radius keeps the rings circular even on a wide title.
+    let radius = (lb[2] - cx).max(lb[3] - cy).max(1e-3);
+    let shift = radius * grad.offset / 100.0;
+    let (rx, ry) = (cx + ax * shift, cy + ay * shift);
     px.par_chunks_mut(4 * w).enumerate().for_each(|(row, dest)| {
         let py = origin.1 as f32 + row as f32 + 0.5;
         let mrow = &msk.a[row * w..(row + 1) * w];
@@ -228,7 +231,13 @@ fn over_linear_gradient(px: &mut [f32], msk: &Mask, grad: &LinearGradient, lb: [
                 continue;
             }
             let (lx, ly) = apply(inv, origin.0 as f32 + col as f32 + 0.5, py);
-            let t = (((((lx - cx) * ax + (ly - cy) * ay) / half) + center) * 0.5).clamp(0.0, 1.0);
+            let t = if grad.radial {
+                let (dx, dy) = (lx - rx, ly - ry);
+                (dx * dx + dy * dy).sqrt() / radius
+            } else {
+                (((lx - cx) * ax + (ly - cy) * ay) / half + center) * 0.5
+            }
+            .clamp(0.0, 1.0);
             let c = premul_linear_lerp(start, end, t);
             let k = 1.0 - c[3] * cov;
             for i in 0..4 {
@@ -370,7 +379,7 @@ impl StrokeCoverage<'_> {
 struct MixedGradient<'a> {
     px: &'a mut [f32],
     cover: &'a Mask,
-    grad: &'a LinearGradient,
+    grad: &'a GradientFill,
     bounds: [f32; 4],
     inverse: &'a Xform,
     origin: (i32, i32),
@@ -401,7 +410,7 @@ fn paint_mixed_gradient(input: MixedGradient<'_>) {
             render::draw_run(layout, transform, &mut grad_mask, origin, Some(run));
         }
     }
-    over_linear_gradient(px, &grad_mask, grad, bounds, inverse, origin);
+    over_gradient(px, &grad_mask, grad, bounds, inverse, origin);
     for (col, runs) in solids {
         let mut m_run = Mask::new(cover.w, cover.h);
         for r in runs {
@@ -537,7 +546,7 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
                 run_fills: &run_fills,
             });
         } else {
-            over_linear_gradient(&mut px, &cover, grad, lb, &inv, (x0, y0));
+            over_gradient(&mut px, &cover, grad, lb, &inv, (x0, y0));
         }
     } else if let Some(c) = ap.fill {
         paint_solid(&mut px, &cover, c, text.as_deref(), m, &run_fills, (x0, y0));
