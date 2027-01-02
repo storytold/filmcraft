@@ -296,6 +296,17 @@ fn transcript_search_next_and_previous_step_to_each_match() {
     d.frames(90);
     assert_eq!(playhead(&mut d), first, "Previous went back to the first match");
 
+    // an edit at a match (here a marker) makes new highlights, but the next Next still moves on to the next match
+    d.exec("markers.add", json!({"frame": 5}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.search.next"}));
+    d.frames(60);
+    assert!(playhead(&mut d) > first, "Next after an edit moved on");
+    assert_eq!(place(&mut d), "2 of 2");
+    d.ok("ui.click", json!({"id": "text.transcript.search.previous"}));
+    d.frames(90);
+    assert_eq!(playhead(&mut d), first, "Previous went back again");
+
     // a new search's first Next takes the match already under the playhead; the next one moves on
     d.ok("ui.click", json!({"id": "text.transcript.search"}));
     d.frames(2);

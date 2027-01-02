@@ -151,7 +151,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             if !app.ui.transcript_search.trim().is_empty() {
                 let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
                 let any = highlights.iter().any(|hit| *hit);
-                if let Some((_, index, count)) = app.ui.transcript_find.as_ref().filter(|(found_in, ..)| std::sync::Arc::ptr_eq(found_in, &highlights)) {
+                if let Some((_, index, count, _)) = app.ui.transcript_find.as_ref().filter(|(found_in, ..)| std::sync::Arc::ptr_eq(found_in, &highlights)) {
                     Text::new(tlf!("{index} of {count}", index = index + 1, count = count))
                         .shade(Shade::Muted)
                         .automation_key("text.transcript.search.place")
@@ -284,19 +284,20 @@ const REAIM_PASSES: u8 = 30;
 /// for the toolbar and scrolls its paragraph into view on the next pass.
 fn find(app: &mut FilmcraftApp, ui: &egui::Ui, backward: bool) {
     let query = app.ui.transcript_search.clone();
-    // The first Next of a new search (no place kept for these highlights) takes a match right under the playhead.
-    let highlights = app.transcript_cache.highlights(&query);
-    let fresh = !app.ui.transcript_find.as_ref().is_some_and(|(found_in, ..)| std::sync::Arc::ptr_eq(found_in, &highlights));
+    // The first Next of a new search text takes a match right under the playhead. An edit makes new highlights too,
+    // but the search goes on: the match under the playhead was shown already.
+    let fresh = !app.ui.transcript_find.as_ref().is_some_and(|(.., searched)| *searched == query);
     let mut params = json!({"query": query, "backward": backward, "atPlayhead": fresh && !backward});
     // A kept place steps from the match shown, so matches on the same frame are each reached.
-    if let Some((.., index, _)) = app.ui.transcript_find.as_ref().filter(|_| !fresh) {
+    let highlights = app.transcript_cache.highlights(&query);
+    if let Some((_, index, ..)) = app.ui.transcript_find.as_ref().filter(|(found_in, ..)| std::sync::Arc::ptr_eq(found_in, &highlights)) {
         params["current"] = json!(index);
     }
     match crate::menus::invoke(app, ui.ctx(), "transcript.findNext", params) {
         Ok(found) => {
             let place = |key: &str| found.get(key).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
             if let (Some(index), Some(count)) = (place("index"), place("count")) {
-                app.ui.transcript_find = Some((app.transcript_cache.highlights(&query), index, count));
+                app.ui.transcript_find = Some((app.transcript_cache.highlights(&query), index, count, query.clone()));
                 // the place changes away from the focused field or button: screen readers hear it once per step
                 announce(ui.ctx(), tlf!("{index} of {count}", index = index + 1, count = count), Politeness::Polite);
             }
