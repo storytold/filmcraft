@@ -851,3 +851,23 @@ fn gesture_edits_of_template_time_and_roll_are_one_undo_step() {
     s.execute("graphics.setRoll", json!({"clip": c.0, "easeInFrames": 4})).unwrap();
     assert_eq!(s.history.undo.len(), undo + 2);
 }
+
+/// Export gives the clip's layers their uids without an undo step, so the project stays the state its last edit made:
+/// what an Alt click on a track switch kept is found by that stamp.
+#[test]
+fn export_that_writes_layer_uids_keeps_the_edit_stamp() {
+    let mut s = demo("gt-export-stamp");
+    let clip = clip_of(&s.execute("graphics.newText", json!({"text": "Headline"})).unwrap());
+    let seq = s.state.active_sequence.unwrap();
+    let project = std::sync::Arc::make_mut(&mut s.project);
+    let (_, it) = project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap();
+    // as a project from before layers had uids
+    it.effects.iter_mut().filter_map(|effect| effect.layer.as_mut()).for_each(|layer| layer.uid = 0);
+    let (stamp, steps) = (s.project.edit_stamp, s.history.undo.len());
+
+    s.execute("graphics.template.export", json!({"clip": clip.0, "name": "Stamped"})).unwrap();
+
+    assert!(item(&s, clip).effects.iter().filter_map(|effect| effect.layer.as_ref()).any(|layer| layer.uid != 0), "premise: the uids were written");
+    assert_eq!(s.history.undo.len(), steps, "premise: with no undo step");
+    assert!(stamp.same(s.project.edit_stamp), "no new edit");
+}
