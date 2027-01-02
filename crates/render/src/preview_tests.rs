@@ -5,7 +5,7 @@ use filmcraft_media::{DemoScene, Generator, MediaSource};
 use filmcraft_project::{ClipId, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
-use crate::preview::{Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
+use crate::preview::{HASHED_ITEMS, Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
 
 fn add_gen(p: &mut Project, g: GeneratorSource) -> ItemId {
     let info = g.info().clone();
@@ -338,6 +338,27 @@ fn a_layer_showing_other_frames_depends_on_the_clips_at_those_frames() {
         add_fx(&mut p, seq, before, "invert");
         assert_eq!(by_frame(&video_segments(&p, seq), 60) != first, id != "invert", "{id}: an earlier clip under the layer");
     }
+}
+
+#[test]
+fn a_layer_showing_other_frames_hashes_every_clip_once() {
+    let hashed = |cuts: i64| {
+        let (mut p, matte, _, seq) = setup();
+        for i in 0..cuts {
+            place(&mut p, seq, 0, matte, i * 10, 10);
+        }
+        let r = FrameRate::FPS_24;
+        let length = r.tick_of(cuts * 10);
+        let a = p.add_item("a", Label::Iris, ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: length }, None);
+        let adj = place(&mut p, seq, 1, a, 0, cuts * 10);
+        add_fx(&mut p, seq, adj, "posterize_time");
+        HASHED_ITEMS.with(|n| n.set(0));
+        assert_eq!(video_segments(&p, seq).len() as i64, cuts);
+        HASHED_ITEMS.with(|n| n.get()) as i64
+    };
+    // the clip and the layer of each segment, and once every clip and the layer
+    assert_eq!(hashed(50), 50 * 3 + 1);
+    assert_eq!(hashed(100), 100 * 3 + 1);
 }
 
 /// The project of the tests below: a clip, then another, under a layer with Echo.

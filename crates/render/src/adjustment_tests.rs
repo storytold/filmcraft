@@ -714,6 +714,27 @@ fn a_held_picture_has_the_layers_earlier_effects_and_reaches_across_a_cut() {
 }
 
 #[test]
+fn a_hold_that_starts_on_a_cut_shows_the_new_shot() {
+    for r in [R, FrameRate::FPS_23_976, FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
+        let mut s = scene(2);
+        s.p.sequence_mut(s.seq).unwrap().settings.frame_rate = r;
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        let blue = matte(&mut s.p, &mut s.map, [0.0, 0.0, 1.0, 1.0]);
+        let a = place(&mut s.p, s.seq, 0, red);
+        let b = place(&mut s.p, s.seq, 0, blue);
+        clip(&mut s, a).duration = r.tick_of(60);
+        clip(&mut s, b).start = r.tick_of(60);
+        let adj = adjustment(&mut s.p, s.seq, 1);
+        clip(&mut s, adj).duration = r.tick_of(90);
+        fx(&mut s, adj, "posterize_time");
+        // 12 pictures a second: a hold starts at frame 60 at each of these rates
+        let px = |f: i64| render_sequence(&s.p, s.seq, r.tick_of(f), RenderOptions { scale: 0.25, ..Default::default() }, &s.map).get(20, 20);
+        assert!(near(px(59), [1.0, 0.0, 0.0], 1e-4), "{r:?} before the cut: {:?}", px(59));
+        assert!(near(px(60), [0.0, 0.0, 1.0], 1e-4), "{r:?} after the cut: {:?}", px(60));
+    }
+}
+
+#[test]
 fn stacked_layers_each_read_the_result_of_the_ones_below() {
     let (mut s, _, adj) = moving();
     fx(&mut s, adj, "posterize_time");

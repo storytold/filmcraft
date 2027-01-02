@@ -138,6 +138,8 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
     let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
     let seq_name = project.item(seq_id).map_or("", |i| i.name.as_str());
     let rate = seq.settings.frame_rate;
+    // (the same for every segment that needs it: hashing the clips once per cut is slow in a long sequence)
+    let mut every_track = None;
     let mut cuts: Vec<i64> = Vec::new();
     for tr in seq.video_tracks.iter().filter(|t| t.enabled) {
         for it in &tr.items {
@@ -198,23 +200,8 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         }
         if shows_other_frames(project, &layers) {
             absolute = true;
-            for (ti, tr) in seq.video_tracks.iter().enumerate() {
-                h.json(&("other frames", ti, tr.enabled, tr.items.len()));
-                for it in &tr.items {
-                    hash_item(&mut h, project, seq_name, it, t, TrackKind::Video, 0);
-                }
-                for x in &tr.transitions {
-                    let mut xc = x.clone();
-                    xc.id = Default::default();
-                    xc.start -= t;
-                    // (ids differ between copies of a project: the clips by their place instead)
-                    let place = |id: Option<ClipId>| id.and_then(|id| tr.items.iter().position(|i| i.id == id));
-                    h.json(&(place(x.from), place(x.to)));
-                    xc.from = None;
-                    xc.to = None;
-                    h.json(&xc);
-                }
-            }
+            let all = every_track.get_or_insert_with(|| hash_every_track(project, seq, seq_name));
+            h.json(&("other frames", all.as_str()));
         }
         if absolute {
             h.json(&("absolute", fa));
@@ -323,6 +310,35 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Clips hashed on this thread, for the test that a long sequence hashes each only a few times.
+    pub(crate) static HASHED_ITEMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Hash of every video track of `seq`, for the segments that may show any frame of it. Times count from the
+/// start of the sequence; such a segment adds its own first frame.
+fn hash_every_track(project: &Project, seq: &Sequence, seq_name: &str) -> String {
+    let mut h = Fnv128::new();
+    for (ti, tr) in seq.video_tracks.iter().enumerate() {
+        h.json(&("track", ti, tr.enabled, tr.items.len()));
+        for it in &tr.items {
+            hash_item(&mut h, project, seq_name, it, Tick::ZERO, TrackKind::Video, 0);
+        }
+        for x in &tr.transitions {
+            let mut xc = x.clone();
+            xc.id = Default::default();
+            // (ids differ between copies of a project: the clips by their place instead)
+            let place = |id: Option<ClipId>| id.and_then(|id| tr.items.iter().position(|i| i.id == id));
+            h.json(&(place(x.from), place(x.to)));
+            xc.from = None;
+            xc.to = None;
+            h.json(&xc);
+        }
+    }
+    h.hex()
+}
+
 /// Whether an adjustment layer among `layers` shows other frames of the tracks under it.
 fn shows_other_frames(project: &Project, layers: &[Layer]) -> bool {
     let shows = |it: &TrackItem| {
@@ -342,6 +358,8 @@ fn prints_time(it: &TrackItem) -> bool {
 /// Hash a clip and its source as heard (`kind` Audio) or seen (`kind` Video): a nested sequence
 /// contributes only the tracks of that kind, so editing its picture keeps its sound's previews.
 fn hash_item(h: &mut Fnv128, project: &Project, seq_name: &str, it: &TrackItem, origin: Tick, kind: TrackKind, depth: u32) {
+    #[cfg(test)]
+    HASHED_ITEMS.with(|n| n.set(n.get() + 1));
     let mut c = it.clone();
     c.id = Default::default();
     c.start -= origin;

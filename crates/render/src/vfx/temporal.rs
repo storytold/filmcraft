@@ -24,7 +24,12 @@ pub fn posterize_time(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let Some(env) = cx.env else { return };
     let rate = fv(e, "rate", cx).max(0.01) as f64;
     let t = cx.seconds;
-    let q = (t * rate + 1e-6).floor() / rate;
+    let hold = (t * rate + 1e-6).floor();
+    // The first frame of the hold: at 23.976 fps, 1/12 s is just before one, where the last shot may still be.
+    let q = match cx.frame_rate {
+        fps if fps > 0.0 => (((hold - 1e-6) * fps / rate).ceil() / fps).min(t),
+        _ => hold / rate,
+    };
     let dt = q - t;
     if dt.abs() < 1e-6 {
         return;
