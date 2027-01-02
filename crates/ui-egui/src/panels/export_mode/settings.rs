@@ -1111,7 +1111,7 @@ mod switch_tests {
         switch_format(&mut s, Format::Wav);
         assert!(s.validate().is_ok());
         assert_ne!(s.multiplexer, Multiplexer::Mkv);
-        let summary = s.summary(64, 36, filmcraft_time::FrameRate::FPS_24, 48_000, filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND));
+        let summary = s.summary(64, 36, filmcraft_time::FrameRate::FPS_24, 48_000, filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND), false);
         assert!(!summary.format.contains("Matroska"), "{}", summary.format);
     }
 }
