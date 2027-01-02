@@ -71,9 +71,10 @@ use rayon::prelude::*;
 
 use crate::audio_out::AudioOut;
 use crate::mkv_out::{EncodedAudio, MkvMux};
-use crate::mxf_out::{MxfMux, MxfSetup};
+use crate::mxf_out::{MxfMux, MxfSetup, opatom_audio_paths};
 use crate::pipeline::{Frame, Pipeline};
 use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
+use crate::staged::StagedFiles;
 use crate::stats::note_hw_resident_frame;
 use crate::{
     AudioEncoder, ColorSignal, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, HwEncodeWalk, Out, PrepareAhead,
@@ -202,6 +203,9 @@ pub struct Exporter {
     mux_entry_pending: bool,
     /// MXF exports write through this instead of `mux`.
     mxf: Option<MxfMux>,
+    /// Where the files of an OP-Atom export are finished. After `mxf`, which has them open: they
+    /// are closed before this removes them.
+    staged: Option<StagedFiles>,
     /// Matroska exports write through this instead of `mux`.
     mkv: Option<MkvMux>,
     seq: ItemId,
@@ -379,6 +383,14 @@ impl Exporter {
             _ => None,
         };
         let measured = !settings.effects.loudness.enabled || audio.is_none();
+        // before anything is rendered: an earlier file that can't be replaced refuses the export
+        let staged = if settings.format == Format::MxfOpAtom {
+            let mut files = opatom_audio_paths(&settings.path, audio.as_ref().map_or(0, |a| a.channels));
+            files.push(settings.path.clone());
+            StagedFiles::reserve(&settings, &files)?
+        } else {
+            None
+        };
         Ok(Self {
             pipe,
             f0,
@@ -400,6 +412,7 @@ impl Exporter {
             mux: None,
             mux_entry_pending: false,
             mxf: None,
+            staged,
             mkv: None,
             seq,
             project: project.clone(),
@@ -562,13 +575,18 @@ impl Exporter {
         }
         if self.settings.format.is_mxf() {
             let name = self.project.item(self.seq).map(|i| i.name.clone()).unwrap_or_default();
+            let audio = self.audio.as_ref().map(|a| (a.sr, a.channels));
+            let mut settings = self.settings.clone();
+            if let Some(staged) = &self.staged {
+                settings.path = staged.path(&settings.path);
+            }
             self.mxf = Some(MxfMux::new(MxfSetup {
-                settings: &self.settings,
+                settings: &settings,
                 name,
                 width: self.pipe.w,
                 height: self.pipe.h,
                 rate: self.pipe.rate,
-                audio: self.audio.as_ref().map(|a| (a.sr, a.channels)),
+                audio,
                 timecode: self.start_timecode()?,
             })?);
             return Ok(());
@@ -705,7 +723,20 @@ impl Exporter {
         let (bytes, extra_files) = match self.mkv.take() {
             Some(m) => m.finish(&self.settings)?,
             None => match self.mxf.take() {
-                Some(m) => m.finish(&self.settings)?,
+                Some(m) => match self.staged.take() {
+                    Some(staged) => {
+                        let mut settings = self.settings.clone();
+                        settings.path = staged.path(&settings.path);
+                        let (bytes, audio) = m.finish(&settings)?;
+                        let audio = opatom_audio_paths(&self.settings.path, audio.len());
+                        for file in &audio {
+                            staged.path(file);
+                        }
+                        staged.publish()?;
+                        (bytes, audio)
+                    }
+                    None => m.finish(&self.settings)?,
+                },
                 None => {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
