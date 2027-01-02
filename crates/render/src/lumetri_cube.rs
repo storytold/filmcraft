@@ -102,6 +102,7 @@ pub fn sample_lumetri(
         project,
         env: None,
         frame_rate: if frame_rate.is_finite() && frame_rate > 0.0 { frame_rate } else { 24.0 },
+        speed: 1.0,
         working: pipe.working,
     };
     for e in &graded {
@@ -164,6 +165,7 @@ mod tests {
             project: None,
             env: None,
             frame_rate: 24.0,
+            speed: 1.0,
             working: ColorPipeline::REC709.working,
         };
         let mut worst = 0.0f32;

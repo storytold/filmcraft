@@ -20,6 +20,7 @@ fn cx(px_scale: f32) -> FxCtx<'static> {
         project: None,
         env: None,
         frame_rate: 24.0,
+        speed: 1.0,
         working: filmcraft_color::WorkingSpace::Rec709,
     }
 }

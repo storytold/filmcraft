@@ -367,6 +367,7 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         project: Some(project),
         env: None,
         frame_rate: seq.settings.frame_rate.as_f64(),
+        speed: item.effect_speed(),
         working: seq.settings.color.working,
     };
     let ss = &seq.settings;
@@ -670,6 +671,7 @@ pub(crate) fn item_layer_ex(
             project: Some(project),
             env: Some(&env),
             frame_rate: seq.settings.frame_rate.as_f64(),
+            speed: item.effect_speed(),
             working: seq.settings.color.working,
         };
         for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e)) {
@@ -911,6 +913,9 @@ mod tests;
 
 #[cfg(test)]
 mod lumetri_hdr_tests;
+
+#[cfg(test)]
+mod motion_blur_tests;
 
 #[cfg(test)]
 #[path = "adjustment_tests.rs"]
