@@ -215,6 +215,32 @@ struct Clip {
 
 const SCALE: &str = "properties.motion.scale";
 
+#[test]
+fn blend_mode_follows_the_value_column_when_the_divider_moves() {
+    let (mut d, clip) = Driver::demo();
+    let field = "effectControls.opacity.blend";
+    d.reveal(field);
+    let initial = d.rect(field);
+    let divider = center(d.rect("effectControls.divider"));
+    d.gesture(divider, divider + egui::vec2(125., 0.), egui::Modifiers::NONE, None);
+    let wide = d.rect(field);
+    let reset = d.rect("effectControls.opacity.blend.reset");
+    assert!(wide[2] > initial[2], "Blend Mode should grow with the column: {initial:?} -> {wide:?}");
+    assert!(wide[0] > initial[0], "the name column should also grow: {initial:?} -> {wide:?}");
+    assert!(wide[0] + wide[2] <= reset[0]);
+    let divider = center(d.rect("effectControls.divider"));
+    d.gesture(divider, divider - egui::vec2(155., 0.), egui::Modifiers::NONE, None);
+    let narrow = d.rect(field);
+    assert!(narrow[2] < wide[2]);
+    assert!(narrow[0] + narrow[2] <= d.rect("effectControls.opacity.blend.reset")[0]);
+    let before = d.parameter(&clip, "opacity", "blend").value;
+    d.click(field);
+    d.click("effectControls.opacity.blend.option.1");
+    assert_ne!(d.parameter(&clip, "opacity", "blend").value, before);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.parameter(&clip, "opacity", "blend").value, before);
+}
+
 /// #284: every Effect Controls property has a reset button; on an animated property it puts the
 /// default in as a keyframe at the playhead and keeps the other keyframes.
 #[test]

@@ -133,6 +133,9 @@ value; a choice supplied by name is returned as its numeric option index. An ani
 edit reports the value written at the requested time, rather than the static fallback.
 For example, setting opacity `blend` to `"Screen"` returns
 `{"keyframes": 0, "param": "blend", "value": 8}`.
+In the window, `effectControls.opacity.blend` shows the selected mode. Drag
+`effectControls.divider` to widen or narrow the value column. Choice fields such as
+Blend Mode fill the space up to the row's reset button.
 
 When `with` lists other clips, `skipped` identifies each clip left unchanged and gives the reason.
 An ordinary value edit skips an animated parameter on a companion clip outside the playhead.
