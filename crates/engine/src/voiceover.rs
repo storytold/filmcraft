@@ -182,6 +182,48 @@ pub struct Recording {
     pub epoch: u64,
 }
 
+/// Why a finished take has less in it than was said: the device reported no error, but the audio
+/// that arrived from it is not a recording of a voice (#2204).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum InputProblem {
+    /// The recorded channel has no signal; `signal_on` is the loudest input channel (0-based) that clearly has.
+    Silent { signal_on: Option<u32> },
+    /// `seconds` of the audio did not arrive. When they were lost isn't known: a device that started late
+    /// leaves the take out of sync, one that stopped leaves its end silent.
+    Missing { seconds: f64 },
+}
+
+/// Peak below which a channel has no signal (-80 dBFS): a muted or unconnected input, not a quiet voice.
+const NO_SIGNAL: f32 = 1e-4;
+
+/// Peak from which another channel is worth pointing to (-50 dBFS): sound, not the noise of an empty input.
+const CLEAR_SIGNAL: f32 = 3.2e-3;
+
+/// Frames below which nothing is said about the input: half a second, in which a device may still be starting.
+fn too_short_to_judge(rate: u32) -> usize {
+    rate as usize / 2
+}
+
+impl InputProblem {
+    /// The problem of a take of `want` frames of which the first `skip` (the pre-roll) are not
+    /// kept, when `got` (planar) is what arrived and `channel` is recorded.
+    fn of(got: &[Vec<f32>], channel: usize, skip: usize, want: usize, rate: u32) -> Option<Self> {
+        let recorded = got.get(channel).or(got.first())?;
+        // The last buffers are still on their way when a take ends; a second of them is not.
+        let missing = want.saturating_sub(recorded.len());
+        if missing > rate as usize {
+            return Some(Self::Missing { seconds: missing as f64 / f64::from(rate.max(1)) });
+        }
+        let peak = |c: &[f32]| c.get(skip..).unwrap_or_default().iter().fold(0f32, |m, x| m.max(x.abs()));
+        if want.saturating_sub(skip) < too_short_to_judge(rate) || peak(recorded) >= NO_SIGNAL {
+            return None;
+        }
+        let loudest = (0u32..).zip(got).map(|(i, c)| (i, peak(c))).max_by(|a, b| a.1.total_cmp(&b.1));
+        Some(Self::Silent { signal_on: loudest.filter(|l| l.1 >= CLEAR_SIGNAL).map(|l| l.0) })
+    }
+}
+
 /// Voice-over state of a session: the input device and the recording in progress.
 #[derive(Default)]
 pub struct VoiceOver {
@@ -192,11 +234,19 @@ pub struct VoiceOver {
     captured: Vec<f32>,
     /// A stopped take awaiting a successful save; retries keep its original end point.
     pending_stop: Option<Tick>,
+    /// What was wrong with the stopped take's input, for the try that saves it.
+    problem: Option<InputProblem>,
 }
 
 impl VoiceOver {
+    /// There is a take: being captured, or stopped and waiting for another try to save it.
     pub fn recording(&self) -> bool {
         self.rec.is_some()
+    }
+    /// The take is being captured. One whose save failed has stopped: only an explicit stop or
+    /// discard acts on it, playback has nothing to do with it any more.
+    pub fn capturing(&self) -> bool {
+        self.rec.is_some() && self.pending_stop.is_none()
     }
     fn input(&mut self) -> &mut Box<dyn AudioInput> {
         self.input.get_or_insert_with(|| Box::new(SyntheticInput::clicks()))
@@ -206,7 +256,7 @@ impl VoiceOver {
 /// While recording, post the input's peaks since the last call to the live mixer's input meter
 /// (the UI calls this once per frame before reading the meters).
 pub fn post_input_meter(s: &mut Session) {
-    if !s.voiceover.recording() {
+    if !s.voiceover.capturing() {
         return;
     }
     let Some(input) = s.voiceover.input.as_mut() else { return };
@@ -364,6 +414,7 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let channel = vo.input_channel.min(format.channels.saturating_sub(1) as u32);
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
+    s.voiceover.problem = None;
     s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -423,18 +474,49 @@ pub(crate) fn media_dir(s: &Session, p: &Value, fallback: &str) -> Result<String
     Ok(base.join(fallback).to_string_lossy().into_owned())
 }
 
-/// `<dir>/<base> <n>.wav` with the first `n` used by neither a project item nor an existing file;
-/// an error once `n` passes 99 999 (bounded: `file_size` is a filesystem call per try).
-pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<String> {
+/// The paths `<dir>/<base> <n>.wav` whose `n` is used by neither a project item nor an existing
+/// file, up to 99 999 (bounded: `file_size` is a filesystem call per try).
+fn free_wav_paths(s: &Session, dir: &str, base: &str) -> impl Iterator<Item = String> {
     let names: std::collections::HashSet<String> = s.project.items.values().map(|i| i.name.clone()).collect();
-    for k in 1..=99_999u32 {
+    (1..=99_999u32).filter_map(move |k| {
         let file = format!("{base} {k}.wav");
         let path = std::path::Path::new(dir).join(&file).to_string_lossy().into_owned();
-        if !names.contains(&file) && s.services.file_size(&path).is_err() {
-            return Ok(path);
+        (!names.contains(&file) && s.services.file_size(&path).is_err()).then_some(path)
+    })
+}
+
+fn no_free_wav_path(dir: &str, base: &str) -> EngineError {
+    EngineError::Other(format!("{dir}: no free file name for \"{base} <n>.wav\""))
+}
+
+/// The first of [`free_wav_paths`]; an error when there is none.
+pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<String> {
+    free_wav_paths(s, dir, base).next().ok_or_else(|| no_free_wav_path(dir, base))
+}
+
+/// Write a take to the next free WAV of the recording folder: its path and the file's bytes. A name
+/// that another editor sharing the folder took since it was looked up is passed over: that file
+/// may hold the only copy of a take. (Hosts without exclusive writes, the browser's private
+/// storage, can only replace.)
+fn write_take(s: &Session, p: &Value, samples: &[f32], rate: u32) -> Result<(String, Vec<u8>)> {
+    let dir = record_dir(s, p)?;
+    let base = &s.prefs.voice_over.name;
+    if !cfg!(target_arch = "wasm32") {
+        std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
+    }
+    let bytes = write_wav_f32(samples, rate);
+    if bytes.is_empty() {
+        return Err(EngineError::Other(format!("{dir}: the recording could not be encoded")));
+    }
+    let exclusive = s.services.exclusive_writes(&dir);
+    for path in free_wav_paths(s, &dir, base) {
+        match if exclusive { s.services.write_file_new(&path, &bytes) } else { s.services.write_file(&path, &bytes) } {
+            Ok(()) => return Ok((path, bytes)),
+            Err(e) if exclusive && e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(EngineError::Other(format!("{path}: {e}"))),
         }
     }
-    Err(EngineError::Other(format!("{dir}: no free file name for \"{base} <n>.wav\"")))
+    Err(no_free_wav_path(&dir, base))
 }
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
@@ -454,22 +536,35 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         s.voiceover.captured.clear();
         return Err(bad("audio.voiceover.stop", "the project was replaced; the take was not placed"));
     }
-    let t_stop = s.voiceover.pending_stop.unwrap_or_else(|| time_p(s, p, "").unwrap_or(s.playhead()));
+    // whatever becomes of the take, the input records no further; what it captured can still be read
+    s.voiceover.input().stop();
+    let failed = s.voiceover.input().error().is_some();
     let sr = rec.format.sample_rate.max(1) as i64;
     let c0 = rec.capture_start.to_units_floor(sr);
     let r0 = rec.record_start.to_units_floor(sr);
-    let end = rec.punch_out.map_or(t_stop, |o| o.min(t_stop)).to_units_floor(sr);
+    let limit = 268_435_456 / usize::from(rec.format.channels).max(1);
+    // the samples from the capture start to the end of a take stopped at `t`
+    let samples_to = |t: Tick| rec.punch_out.map_or(t, |o| o.min(t)).to_units_floor(sr).saturating_sub(c0).max(0) as usize;
+    // a retry keeps the end of the take, unless it was refused for reaching too far
+    let kept = s.voiceover.pending_stop.filter(|t| failed || samples_to(*t) <= limit);
+    let t_stop = kept.unwrap_or_else(|| time_p(s, p, "").unwrap_or(s.playhead()));
+    s.voiceover.pending_stop = Some(t_stop);
     // read the input up to the end of the take
-    let want = end.saturating_sub(c0).max(0) as usize;
-    if want.saturating_mul(usize::from(rec.format.channels).max(1)) > 268_435_456 {
-        return Err(bad("audio.voiceover.stop", "recording exceeds the input buffer limit"));
-    }
+    let want = match samples_to(t_stop) {
+        // a failed input holds no more than the limit, however far the timeline went on
+        want if failed => want.min(limit),
+        want if want > limit => {
+            return Err(bad(
+                "audio.voiceover.stop",
+                "recording exceeds the input buffer limit; the take is kept: move the playhead back to where it ends, then stop the recording again to save it",
+            ));
+        }
+        want => want,
+    };
     let have = s.voiceover.captured.len();
     s.voiceover.captured.try_reserve(want.saturating_sub(have)).map_err(|e| bad("audio.voiceover.stop", format!("unable to allocate the recording: {e}")))?;
-    s.voiceover.pending_stop = Some(t_stop);
     let (got, input_error) = {
         let input = s.voiceover.input();
-        input.stop();
         let got = input.read(want.saturating_sub(have));
         let input_error = input.error();
         if input_error.is_some() {
@@ -481,14 +576,48 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(c) = got.get(ch).or(got.first()) {
         s.voiceover.captured.extend_from_slice(c);
     }
+    let skip = r0.saturating_sub(c0).clamp(0, want as i64) as usize;
     if let Some(error) = input_error {
+        let failed = format!("input failed: {error}; check Settings > Audio Hardware and select a working input");
+        // What was captured before the failure can't be recorded again: it is saved, without the
+        // silence that would pass it off as the whole take. When that fails the take is kept.
+        let captured = s.voiceover.captured.get(skip..).filter(|samples| !samples.is_empty());
+        let saved = captured.map(|samples| write_take(s, p, samples, sr as u32)).transpose();
+        let saved = saved.map_err(|e| {
+            bad(
+                "audio.voiceover.stop",
+                format!(
+                    "{failed}. The take could not be saved ({e}) and is kept: free space or choose another Captured scratch folder, then stop the recording again to save it, or discard it in Voice-Over Record Settings"
+                ),
+            )
+        })?;
         s.voiceover.rec = None;
         s.voiceover.pending_stop = None;
         s.voiceover.captured.clear();
-        return Err(bad("audio.voiceover.stop", format!("input failed: {error}; check Settings > Audio Hardware and select a working input, then retry")));
+        return Err(bad(
+            "audio.voiceover.stop",
+            match saved {
+                Some((path, _)) => format!("{failed}, then retry. The audio recorded before the failure is saved in {path}"),
+                None => format!("{failed}, then retry"),
+            },
+        ));
+    }
+    if s.voiceover.captured.is_empty() {
+        s.voiceover.rec = None;
+        s.voiceover.pending_stop = None;
+        // stopped in the pre-roll, or too soon after the record point to say what is wrong
+        if want <= skip || want - skip < too_short_to_judge(rec.format.sample_rate) {
+            return Ok(json!({"recording": false, "placed": false}));
+        }
+        return Err(bad(
+            "audio.voiceover.stop",
+            "no audio arrived from the input, so nothing was recorded; check that the microphone is connected and that the system lets FilmCraft use it, or select another input in Settings > Audio Hardware, then retry",
+        ));
+    }
+    if have == 0 {
+        s.voiceover.problem = InputProblem::of(&got, ch, skip, want, rec.format.sample_rate);
     }
     s.voiceover.captured.resize(want, 0.0);
-    let skip = r0.saturating_sub(c0).clamp(0, want as i64) as usize;
     let samples = s.voiceover.captured.get(skip..).ok_or_else(|| bad("audio.voiceover.stop", "invalid recording trim range"))?;
     if samples.is_empty() {
         s.voiceover.rec = None;
@@ -501,16 +630,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     if !sequence.audio_tracks.iter().any(|track| track.id == rec.track && !track.locked) {
         return Err(bad("audio.voiceover.stop", "the record track was deleted or locked; restore it before saving the take"));
     }
-    // write the file
-    let dir = record_dir(s, p)?;
-    let base = s.prefs.voice_over.name.clone();
-    let path = unique_wav_path(s, &dir, &base)?;
-    if !cfg!(target_arch = "wasm32") {
-        std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
-    }
-    let samples = s.voiceover.captured.get(skip..).ok_or_else(|| bad("audio.voiceover.stop", "invalid recording trim range"))?;
-    let bytes = write_wav_f32(samples, sr as u32);
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let (path, bytes) = write_take(s, p, samples, sr as u32)?;
     // import + place as one undo step
     let dur = Tick::from_units(sample_count as i64, sr);
     let at = rec.record_start;
@@ -553,6 +673,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         "start": at.0,
         "duration": dur.0,
         "samples": sample_count,
+        "inputProblem": s.voiceover.problem,
         "sampleRate": sr,
     }))
 }

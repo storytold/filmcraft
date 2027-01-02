@@ -245,6 +245,73 @@ fn replacing_a_multicam_audio_fade_across_picture_cuts_keeps_its_span() {
     }
 }
 
+/// The record button ends both recordings; what is wrong with the voice-over take is what the status bar says.
+#[test]
+fn a_silent_voice_over_is_still_named_when_camera_cuts_end_with_it() {
+    use filmcraft_engine::voiceover::{Synthetic, SyntheticInput};
+    let (s, items) = session();
+    let mut d = Driver::new(s);
+    d.exec("clip.createMulticam", json!({"items": items, "method": "in"}));
+    let src = d.app().session.state.project_selection[0];
+    d.exec("source.open", json!({"item": src.0}));
+    d.exec("source.overwrite", json!({}));
+    let takes = tempfile::tempdir().unwrap();
+    d.exec("file.projectSettings.scratchDisks", json!({"captured": takes.path().to_string_lossy()}));
+    d.exec("audio.voiceover.settings", json!({"prerollSeconds": 0}));
+    d.app().session.voiceover.input = Some(Box::new(SyntheticInput::new(Synthetic::Buffer(vec![vec![0.0]]))));
+    d.exec("playhead.set", json!({"frame": 0}));
+    filmcraft_ui_egui::panels::voiceover::toggle(d.app(), None).unwrap();
+    d.exec("multicam.recordStart", json!({"frame": 0}));
+    d.exec("multicam.cut", json!({"frame": 12, "camera": 2}));
+    d.exec("playhead.set", json!({"frame": 48}));
+    assert!(d.app().playback.playing && d.app().session.mcrec.active());
+    let ended = filmcraft_ui_egui::panels::voiceover::toggle(d.app(), None).unwrap();
+    assert_eq!(ended["inputProblem"]["kind"], "silent", "{ended}");
+    assert!(!d.app().session.mcrec.active() && d.app().session.active_sequence().unwrap().video_tracks[0].items.len() > 1, "the camera cut is recorded");
+    let status = &d.app().ui.status;
+    assert!(status.contains("not muted"), "{status}");
+}
+
+/// The same when playback ends by itself. The camera pass could stay open a little longer then, but ends with the take,
+/// and what is wrong with a take is said of that one only.
+#[test]
+fn a_silent_voice_over_is_still_named_when_play_in_to_out_ends() {
+    use filmcraft_engine::voiceover::{Synthetic, SyntheticInput};
+    let (s, items) = session();
+    let mut d = Driver::new(s);
+    d.exec("clip.createMulticam", json!({"items": items, "method": "in"}));
+    let src = d.app().session.state.project_selection[0];
+    d.exec("source.open", json!({"item": src.0}));
+    d.exec("source.overwrite", json!({}));
+    d.ok("ui.menu.invoke", json!({"id": "multicam.toggleView"}));
+    let takes = tempfile::tempdir().unwrap();
+    d.exec("file.projectSettings.scratchDisks", json!({"captured": takes.path().to_string_lossy()}));
+    d.exec("audio.voiceover.settings", json!({"prerollSeconds": 0}));
+    for key in ["playback.prerollSeconds", "playback.postrollSeconds"] {
+        d.exec("prefs.set", json!({"key": key, "value": 0.0}));
+    }
+    let cut = d.app().session.state.active_sequence.unwrap().0;
+    d.app().audio = Some(super::playback_clock_ui::stepped_audio(2_000)); // one 24 fps frame per poll
+    for (level, silent) in [(0.0, true), (0.5, false)] {
+        d.exec("project.setMarks", json!({"item": cut, "in": 0, "out": FrameRate::FPS_24.tick_of(23).0}));
+        d.exec("playhead.set", json!({"frame": 0}));
+        d.app().session.voiceover.input = Some(Box::new(SyntheticInput::new(Synthetic::Buffer(vec![vec![level]]))));
+        d.exec("audio.voiceover.start", json!({}));
+        d.ok("ui.menu.invoke", json!({"id": "playback.inToOutPreroll", "params": {"monitor": "program"}}));
+        d.until("recording", |d| d.app().session.mcrec.active());
+        d.until("playhead past 0.3 s", |d| d.app().session.playhead() > FrameRate::FPS_24.tick_of(7));
+        d.ok("ui.key", json!({"key": "2"}));
+        d.until("the pass ends", |d| !d.app().session.mcrec.active());
+        d.frames(4);
+        assert!(!d.app().playback.playing && !d.app().session.voiceover.recording());
+        assert!(d.app().session.active_sequence().unwrap().video_tracks[0].items.len() > 1, "the camera cut is recorded");
+        let status = d.app().ui.status.clone();
+        assert!(status.starts_with("Voice-over recorded") && status.contains("not muted") == silent, "level {level}: {status}");
+        d.exec("edit.undo", json!({}));
+        d.exec("edit.undo", json!({}));
+    }
+}
+
 #[test]
 fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     let (s, items) = session();

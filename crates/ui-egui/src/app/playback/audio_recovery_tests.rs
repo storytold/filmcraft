@@ -591,6 +591,67 @@ fn a_scrub_stops_a_text_to_speech_preview_but_not_an_idle_output() {
     assert_eq!(stops.load(Ordering::Relaxed), before + 1, "and a second seek has nothing left to stop");
 }
 
+/// The microphone button ends a take: the program goes silent first, not after the take is saved.
+#[test]
+fn the_program_is_silent_before_a_voice_over_take_is_saved() {
+    type Log = Arc<std::sync::Mutex<Vec<&'static str>>>;
+    struct Output(Log);
+    impl AudioOut for Output {
+        fn sample_rate(&self) -> u32 {
+            48000
+        }
+        fn channels(&self) -> usize {
+            2
+        }
+        fn configure(&mut self, _: &filmcraft_engine::settings::AudioHardwarePrefs, _: Option<u32>) {}
+        fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+            Ok(48000)
+        }
+        fn stop(&mut self) {
+            self.0.lock().unwrap().push("output");
+        }
+        fn played_frames(&self) -> Option<u64> {
+            None
+        }
+    }
+    struct Microphone(Log);
+    impl filmcraft_engine::voiceover::AudioInput for Microphone {
+        fn devices(&self) -> Vec<String> {
+            vec!["Microphone".into()]
+        }
+        fn channels(&self, _: &str) -> u16 {
+            1
+        }
+        fn start(&mut self, _: &str, sample_rate: u32) -> Result<filmcraft_engine::voiceover::InputFormat, String> {
+            Ok(filmcraft_engine::voiceover::InputFormat { sample_rate, channels: 1 })
+        }
+        fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+            vec![vec![0.5; frames]]
+        }
+        fn error(&self) -> Option<String> {
+            None
+        }
+        fn discard(&mut self) {}
+        fn stop(&mut self) {
+            self.0.lock().unwrap().push("microphone"); // the take is saved after this
+        }
+    }
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    session.execute("audio.voiceover.settings", json!({"prerollSeconds": 0.0})).unwrap();
+    let log = Log::default();
+    session.voiceover.input = Some(Box::new(Microphone(log.clone())));
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.audio = Some(Box::new(Output(log.clone())));
+    panels::voiceover::toggle(&mut app, None).unwrap();
+    app.end_preroll(0.0);
+    assert!(app.playback.playing && app.session.voiceover.recording());
+    log.lock().unwrap().clear();
+    let _ = panels::voiceover::toggle(&mut app, None); // no time has passed, so there may be nothing to save
+    assert!(!app.playback.playing && !app.session.voiceover.recording(), "{}", app.ui.status);
+    assert_eq!(log.lock().unwrap()[..2], ["output", "microphone"]);
+}
+
 /// What a recording scrub output was asked to do, next to the playback output's starts.
 #[derive(Clone, Default)]
 struct ScrubLog {
