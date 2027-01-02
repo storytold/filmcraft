@@ -12,6 +12,8 @@ UI fidelity was compared with Premiere reference screenshots by the agents that 
 comparison has not been repeated independently. The ready figure is pulled down by the volume of
 open interaction reports (about 40 of the 188 open issues).
 
+When the Timecode panel is tall enough, enter a non-negative **Target frames** count. The signed difference compares the Program In/Out range (including the Out frame) with that target. Moving the playhead does not change it.
+
 ## Areas
 
 | Area | Premiere | Ours | % | Open issues | Est. | Headless |
