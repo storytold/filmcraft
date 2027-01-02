@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test for packaging/linux/AppRun: the AppImage's desktop integration writes and refreshes the
 # host .desktop entry and icons, is idempotent, honours the opt-out and an unwritable HOME, always
-# launches the app, and a Nightly AppImage starts it with the Launcher's private profile.
+# launches the app, and a Nightly AppImage starts it with the Launcher's private profile. Both
+# channels' AppImages run the bundled command-line tool for `--cli`.
 #
 # Runs in seconds with no build (CI: .github/workflows/packaging-lint.yml).
 set -euo pipefail
@@ -127,4 +128,52 @@ out="$(env -u APPIMAGE -u XDG_DATA_HOME HOME="$TMP/linked-home" "$NIGHTLY_APPDIR
 expected="$(printf '<%s>\n' --launch-profile nightly-v1 --profile-root "$TMP/var/linked-home/.local/share/filmcraft-nightly/profile" -- a.fcproj)"
 [[ "$out" = "$expected" ]] || fail "Nightly AppRun kept a link above the data folder: $out"
 
-echo "AppRun desktop integration ok"
+# 12. `--cli`, or a link named filmcraft-cli, runs the command-line tool on every AppImage: arguments,
+#     stdin, stdout and the exit status pass through, and nothing is installed on the host.
+CLI_STUB="$TMP/filmcraft-cli"
+cat >"$CLI_STUB" <<'STUB'
+#!/bin/sh
+case "${1-}" in
+  mcp) cat; echo "cli stderr" >&2 ;;
+  fail) exit 37 ;;
+  *) echo "cli${ARGV0:+ with ARGV0}"; for arg do printf '<%s>\n' "$arg"; done ;;
+esac
+STUB
+STABLE_APPDIR="$TMP/Stable test.AppDir"
+mkdir -p "$STABLE_APPDIR/usr/bin"
+install -Dm755 "$HERE/AppRun-stable" "$STABLE_APPDIR/AppRun"
+cp "$NIGHTLY_APPDIR/usr/bin/filmcraft" "$STABLE_APPDIR/usr/bin/filmcraft"
+export APPIMAGE="$TMP/moved.AppImage"
+for dir in "$APPDIR" "$NIGHTLY_APPDIR" "$STABLE_APPDIR"; do
+  run="$dir/AppRun"
+  rm -rf "$XDG_DATA_HOME"
+  # An AppImage without the tool says so rather than opening the window.
+  if out="$("$run" --cli --version 2>"$TMP/stderr")"; then fail "$dir: a missing CLI succeeded"; fi
+  [[ -z "$out" && -s "$TMP/stderr" ]] || fail "$dir: a missing CLI is not reported: $out"
+  install -m755 "$CLI_STUB" "$dir/usr/bin/filmcraft-cli"
+  out="$(ARGV0="$APPIMAGE" "$run" --cli render 'my film.fcproj' '' '*' --cli)" || fail "$dir: --cli exited non-zero"
+  [[ "$out" = "$(printf 'cli\n<%s>\n<%s>\n<%s>\n<%s>\n<%s>' render 'my film.fcproj' '' '*' --cli)" ]] || fail "$dir: --cli changed the arguments: $out"
+  [[ "$("$run" --cli)" = cli ]] || fail "$dir: --cli alone does not run the CLI"
+  for name in filmcraft-cli ./filmcraft-cli "$TMP/my tools/filmcraft-cli"; do
+    out="$(ARGV0="$name" "$run" --version)" || fail "$dir: the link $name exited non-zero"
+    [[ "$out" = "$(printf 'cli\n<--version>')" ]] || fail "$dir: the link $name does not run the CLI: $out"
+  done
+  request='{"jsonrpc":"2.0","id":1,"method":"initialize"}'
+  out="$(printf '%s\n' "$request" | "$run" --cli mcp 2>"$TMP/stderr")" || fail "$dir: --cli mcp exited non-zero"
+  [[ "$out" = "$request" && "$(cat "$TMP/stderr")" = "cli stderr" ]] || fail "$dir: --cli mcp changed the streams: $out"
+  status=0
+  "$run" --cli fail || status=$?
+  [[ "$status" = 37 ]] || fail "$dir: --cli lost the exit status: $status"
+  [[ ! -e "$XDG_DATA_HOME" ]] || fail "$dir: --cli installed files on the host"
+  # Only a leading --cli selects the tool, and only a link of exactly that name.
+  out="$(ARGV0=my-filmcraft-cli "$run" a.fcproj --cli)" || fail "$dir: the app exited non-zero"
+  [[ "$out" != cli* && "$out" = *a.fcproj*--cli* ]] || fail "$dir: the app was not started: $out"
+done
+
+# 13. A stable AppImage starts the app with its arguments as they are and installs nothing.
+rm -rf "$XDG_DATA_HOME"
+out="$("$STABLE_APPDIR/AppRun" 'my film.fcproj' -- '')" || fail "stable AppRun exited non-zero"
+[[ "$out" = "$(printf '<%s>\n' 'my film.fcproj' -- '')" ]] || fail "stable AppRun changed the arguments: $out"
+[[ ! -e "$XDG_DATA_HOME" ]] || fail "stable AppRun installed files on the host"
+
+echo "AppRun desktop integration and CLI selection ok"

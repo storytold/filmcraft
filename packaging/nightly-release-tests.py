@@ -982,16 +982,16 @@ class LinuxNightlyTarTemplate(unittest.TestCase):
         self.assertIn('cp "$ROOT/ATTRIBUTION.md" "$destination/"', (ROOT / "packaging/nightly-common.sh").read_text(),
                       "the tar and the macOS bundle require ATTRIBUTION.md")
 
-    def test_the_appimage_apprun_is_a_script_only_for_nightly(self):
+    def test_only_the_nightly_appimage_integrates_with_the_desktop(self):
         package = (ROOT / "packaging/linux/package.sh").read_text()
-        # Stable keeps Dylan's `ln -s usr/bin/filmcraft AppRun`: installing the script there would
-        # write desktop entries and icons on every stable start, which is new stable behaviour.
+        # Stable has its own AppRun: installing the Nightly's there would write desktop entries and
+        # icons on every stable start, which is new stable behaviour.
         section = package[package.index('  APPDIR="$WORK/FilmCraft.AppDir"'):]
         nightly, stable = section.split("\n  else\n", 1)
         self.assertIn('install -Dm755 "$HERE/AppRun" "$APPDIR/AppRun"', nightly, "the Nightly installs the AppRun script")
-        self.assertNotIn("ln -s usr/bin/filmcraft", nightly, "a Nightly AppRun must not be a symlink")
         self.assertNotIn('install -Dm755 "$HERE/AppRun"', stable, "stable installs no desktop entry or icon on start")
-        self.assertIn('ln -s usr/bin/filmcraft "$APPDIR/AppRun"', stable)
+        self.assertIn('install -Dm755 "$HERE/AppRun-stable" "$APPDIR/AppRun"', stable)
+        self.assertNotIn("integrate", (ROOT / "packaging/linux/AppRun-stable").read_text())
         self.assertIn('$0 == "CHANNEL=stable" { print "CHANNEL=nightly-v1"; next }', nightly)
         apprun = ROOT / "packaging/linux/AppRun"
         self.assertTrue(apprun.is_file() and not apprun.is_symlink())
