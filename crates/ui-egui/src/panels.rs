@@ -62,6 +62,7 @@ pub mod remix;
 pub(crate) mod save_prompts;
 pub mod scopes;
 pub mod script;
+pub(crate) mod select_by_rate;
 pub mod sequence_settings;
 pub mod settings;
 pub(crate) mod shortcuts;

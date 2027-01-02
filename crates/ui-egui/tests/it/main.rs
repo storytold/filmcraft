@@ -70,6 +70,7 @@ mod script_ui;
 mod scripted;
 mod scrub_stop_ui;
 mod scrub_stream_ui;
+mod select_by_rate_ui;
 mod sequence_tabs_ui;
 mod sequence_ui;
 mod settings_menus_ui;
