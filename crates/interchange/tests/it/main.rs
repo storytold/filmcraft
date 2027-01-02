@@ -12,5 +12,6 @@ mod otio;
 mod point_markers;
 mod rates;
 mod support;
+mod track_state;
 mod uncarried_clips;
 mod wav_extensible;

@@ -439,7 +439,8 @@ fn to_track(project: &film::Project, t: &film::Track) -> Result<shared::Track, s
         items: t.items.iter().map(|item| to_track_item(project, item, t)).collect::<Result<_, _>>()?,
         transitions: t.transitions.iter().map(to_transition).collect::<Result<_, _>>()?,
         locked: t.locked,
-        enabled: t.enabled,
+        // the files have one switch per track, FilmCraft's audio tracks are switched off by Mute
+        enabled: t.enabled && !(t.kind == film::TrackKind::Audio && t.muted),
         channels: to_channels(t.channels),
         ext: Some(
             serde_json::json!({"sync_lock":t.sync_lock,"muted":t.muted,"solo":t.solo,"volume_db":t.volume_db,"pan":t.pan,"effects":t.effects}).to_string(),
@@ -521,7 +522,10 @@ fn from_track(t: &shared::Track, builder: &mut crate::common::Builder) -> Result
     out.kind = kind;
     out.name = t.name.clone();
     out.locked = t.locked;
-    out.enabled = t.enabled;
+    match kind {
+        film::TrackKind::Video => out.enabled = t.enabled,
+        film::TrackKind::Audio => out.muted |= !t.enabled,
+    }
     out.channels = from_channels(t.channels);
     out.items = t.items.iter().map(|item| from_track_item(item, kind, builder)).collect::<Result<_, _>>()?;
     out.transitions = t.transitions.iter().map(from_transition).collect::<Result<_, _>>()?;
@@ -1657,7 +1661,7 @@ fn read_fcpxml_toggles(project: &mut film::Project) {
 }
 
 /// The shared FCPXML writer writes numeric parameters only, so declared on/off switches go to it
-/// as 0 and 1.
+/// as 0 and 1. FCPXML has no tracks either, so the clips of a hidden or muted one are disabled.
 fn write_fcpxml_with_toggles(
     project: &shared::Project,
     seq: shared::ItemId,
@@ -1669,6 +1673,9 @@ fn write_fcpxml_with_toggles(
     for item in project.items.values_mut() {
         let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
         for track in seq.video_tracks.iter_mut().chain(seq.audio_tracks.iter_mut()) {
+            if !track.enabled {
+                track.items.iter_mut().for_each(|it| it.enabled = false);
+            }
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
                 let Some(def) = film::find_effect(&e.effect).filter(|d| !d.intrinsic) else { continue };
                 for pd in def.params.iter().filter(|pd| matches!(pd.default, film::ParamValue::Bool(_))) {
