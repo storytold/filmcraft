@@ -698,6 +698,20 @@ fn run_that_stops_early_or_replaces_the_project_warns_about_dropped_edits() {
             assert_eq!(std::fs::read(&proj).unwrap(), before, "{second} {save:?}");
         }
     }
+    // stopped after a `file.save` line, in a script that opens the project itself: running the lines after the
+    // save with --project, as the line says, keeps both edits, each once
+    let path = dir.join("resumed.fcproj").to_str().unwrap().to_string();
+    std::fs::copy(&proj, &path).unwrap();
+    let bin = |name: &str| format!("{{\"id\":\"file.newBin\",\"params\":{{\"name\":\"{name}\"}}}}\n");
+    let opens = format!("{{\"id\":\"file.open\",\"params\":{{\"path\":{}}}}}\n", json!(path));
+    let save = "{\"id\":\"file.save\"}\n";
+    let o = run_script(&["run", "-"], &format!("{opens}{}{save}{}{{\"id\":\"no.such\"}}\n{save}", bin("before"), bin("after")));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains(&format!("start after it, with --project {path}")), "{stderr}");
+    let o = run_script(&["--project", &path, "run", "-"], &format!("{}{save}", bin("after")));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let resumed = json_out(&cli(&["--project", &path, "inspect", "project"])).to_string();
+    assert_eq!((resumed.matches("before").count(), resumed.matches("after").count()), (1, 1), "{resumed}");
     // a run that stops before any edit has nothing to report
     let o = run_script(&["--project", &proj, "run", "-"], "{\"id\":\"no.such\"}\n");
     assert!(!String::from_utf8_lossy(&o.stderr).contains("stopped early"), "{}", String::from_utf8_lossy(&o.stderr));
