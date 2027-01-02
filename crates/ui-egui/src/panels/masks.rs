@@ -7,7 +7,7 @@
 //! `effectControls.<effect>.mask<k>` (+ `.mode`, `.inverted`, `.track.{back,backFrame,fwdFrame,fwd}`,
 //! `.trackMethod`, and the parameter rows `effectControls.<effect>.mask<k>.<param>.*`); on the
 //! Program canvas the controls are keyed `program.mask`: `program.mask.vertex.<i>`, the feather
-//! (`program.mask.offset.0`) and expansion (`program.mask.offset.1`) handles, and a widget per
+//! (`program.mask.offset.0`) and expansion (`program.mask.expansion.offset.0`) handles, and a widget per
 //! roundable corner (`program.mask.widget.<i>`).
 
 use filmcraft_geom::Vec2;
@@ -72,6 +72,76 @@ fn point(v: Vec2) -> craft::behavior::kurbo::Point {
     craft::behavior::kurbo::Point::new(v.x, v.y)
 }
 
+/// The unit normals of the closed outline `points`: of the edge from each point to the next, and at each point across the
+/// chord of its neighbours, outward.
+fn normals(points: &[craft::behavior::kurbo::Point]) -> impl Fn(usize, usize) -> craft::behavior::kurbo::Vec2 {
+    use craft::behavior::kurbo::Vec2;
+
+    let n = points.len();
+    let area: f64 = (0..n).map(|i| points[i].to_vec2().cross(points[(i + 1) % n].to_vec2())).sum();
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    move |from, to| {
+        let along = points[to] - points[from];
+        let length = along.hypot();
+        if length == 0.0 { Vec2::ZERO } else { Vec2::new(along.y, -along.x) * (sign / length) }
+    }
+}
+
+/// The edge of the closed outline `points` moved outward by `by`, as the mask is drawn: each side at that distance, and
+/// round where it turns about a corner.
+fn contour(points: &[craft::behavior::kurbo::Point], by: f64) -> craft::behavior::kurbo::BezPath {
+    use craft::behavior::kurbo::{BezPath, Vec2};
+
+    /// The most an arc turns from one of its points to the next.
+    const STEP: f64 = std::f64::consts::PI / 24.0;
+    let n = points.len();
+    let normal = normals(points);
+    let mut out = Vec::new();
+    for (i, &p) in points.iter().enumerate() {
+        let (a, b) = (normal((i + n - 1) % n, i), normal(i, (i + 1) % n));
+        let (along, turn) = (a.dot(b), a.cross(b));
+        // the side of the corner the contour is on: the outer one is an arc about it
+        let outer = turn * by * a.cross(points[i] - points[(i + n - 1) % n]).signum() > 0.0;
+        if outer {
+            let angle = turn.atan2(along);
+            let steps = (angle.abs() / STEP).ceil().max(1.0);
+            out.extend((0..=steps as usize).map(|k| {
+                let (sin, cos) = (angle * k as f64 / steps).sin_cos();
+                p + Vec2::new(a.x * cos - a.y * sin, a.x * sin + a.y * cos) * by
+            }));
+        } else if along > -0.9 {
+            // where the two moved sides meet
+            out.push(p + (a + b) * (by / (1.0 + along)));
+        } else {
+            out.push(p);
+        }
+    }
+    let mut path = BezPath::new();
+    for (i, &p) in out.iter().enumerate() {
+        if i == 0 { path.move_to(p) } else { path.line_to(p) }
+    }
+    path.close_path();
+    path
+}
+
+/// Three points an offset handle stands on as it does on the closed outline `points`, `by` further out. It takes the top
+/// or bottom point of what it is given and the normal there: on a contour, those change with the distance, and a handle
+/// being dragged would jump to another point or leave the pointer.
+fn handle_base(points: &[craft::behavior::kurbo::Point], by: f64, top: bool) -> Option<[craft::behavior::kurbo::Point; 3]> {
+    let n = points.len();
+    let height = |&a: &usize, &b: &usize| points[a].y.total_cmp(&points[b].y);
+    let at = if top { (0..n).min_by(height) } else { (0..n).max_by(height) }?;
+    let (before, after) = ((at + n - 1) % n, (at + 1) % n);
+    let normal = normals(points)(before, after);
+    let (p, out) = (points[at], normal * by);
+    // three points in a line have no outside: the neighbours go inward
+    let flat = (points[before] - p).cross(points[after] - p).abs() < 1e-9;
+    let back = if flat { out - normal } else { out };
+    let (before, after) = (points[before] + back, points[after] + back);
+    // of points at one height the first is taken as the top, the last as the bottom
+    Some(if top { [p + out, after, before] } else { [after, before, p + out] })
+}
+
 /// The masks' controls on the Program canvas, after the picture and graphics controls. They work in clip
 /// pixels through the clip's Motion, so a drag, an offset and a corner radius are the mask's own numbers.
 pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -79,6 +149,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
     use craft::draw::ui::offset::{OffsetHandle, OffsetHandles, OffsetMark, OffsetPlace};
     use craft::draw::ui::pen::{AnchorDelete, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, Knot, PathSelection};
+    use craft::ui::canvas_controls::SelectionOutline;
     use craft::ui::contract::{Bind, CanvasControl as _, CanvasLayer, Props as _, Show as _};
     use std::hash::{Hash, Hasher};
 
@@ -211,25 +282,36 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // presses, whatever their hit levels, and at no feather the feather handle lies on the top vertex, where
     // production's drag moves the feather. They paint under the path's anchors and handles, as production draws them.
     if path.closed {
-        let outline: Vec<_> = path.flatten(0.5).into_iter().map(point).collect();
-        // the feather handle sits half the feather outside the expansion contour and moves at twice the pointer
-        let mut handles = vec![
-            OffsetHandle::new(0, tl!("Feather"), feather, expansion + feather / 2.0, OffsetMark::Circle, OffsetPlace::Top).rate(2.0).min(0.0),
-            OffsetHandle::new(1, tl!("Expansion"), expansion, expansion, OffsetMark::Diamond, OffsetPlace::Bottom),
+        let mut outline: Vec<_> = path.flatten(0.5).into_iter().map(point).collect();
+        outline.dedup();
+        if outline.len() > 1 && outline.first() == outline.last() {
+            outline.pop();
+        }
+        // The feather handle sits half the feather outside the expansion contour and moves at twice the pointer. Each
+        // handle is its own control on its own contour: a handle placed by its distance has another distance once its
+        // drag changes the mask, which the control takes for a change by the app and ends the drag.
+        let offsets = [
+            ("program.mask", "feather", tl!("Feather"), feather, expansion + feather / 2.0, OffsetMark::Circle, OffsetPlace::Top),
+            ("program.mask.expansion", "expansion", tl!("Expansion"), expansion, expansion, OffsetMark::Diamond, OffsetPlace::Bottom),
         ];
-        let output = OffsetHandles::new(tl!("Mask offsets"), &outline, Bind::bound(&mut handles))
-            .automation_key("program.mask")
-            .object_transform(to_doc)
-            .canvas_layer(CanvasLayer::UnderControls)
-            .show_at(ui, canvas_rect);
-        for event in output.edit.events {
-            // Begin carries no value: the gesture starts from the mask's own numbers
-            let value = |key: u64, current: f64| event.value().and_then(|handles| handles.iter().find(|h| h.key == key)).map_or(current, |h| h.value);
-            let mut params = target.clone();
-            params["feather"] = json!(value(0, feather));
-            params["expansion"] = json!(value(1, expansion));
-            if let Err(err) = crate::value_edit::run(app, &event, "masks.set", params, &merge) {
-                app.ui.status = err;
+        let contours: Vec<_> = offsets.iter().filter(|o| o.4 != 0.0 && outline.len() > 2).map(|o| to_doc * contour(&outline, o.4)).collect();
+        let _ = SelectionOutline::dashed(tl!("Mask offsets"), &contours).canvas_layer(CanvasLayer::UnderControls).show_at(ui, canvas_rect);
+        for (key, param, name, value, distance, mark, place) in offsets {
+            let Some(base) = handle_base(&outline, distance, place == OffsetPlace::Top) else { continue };
+            let handle = OffsetHandle::new(0, name, value, 0.0, mark, place);
+            let mut handles = vec![if param == "feather" { handle.rate(2.0).min(0.0) } else { handle }];
+            let output = OffsetHandles::new(name, &base, Bind::bound(&mut handles))
+                .automation_key(key)
+                .object_transform(to_doc)
+                .canvas_layer(CanvasLayer::UnderControls)
+                .show_at(ui, canvas_rect);
+            for event in output.edit.events {
+                // Begin carries no value: the gesture starts from the mask's own number
+                let mut params = target.clone();
+                params[param] = json!(event.value().and_then(|handles| handles.first()).map_or(value, |h| h.value));
+                if let Err(err) = crate::value_edit::run(app, &event, "masks.set", params, &merge) {
+                    app.ui.status = err;
+                }
             }
         }
     }
@@ -614,10 +696,28 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
 
 #[cfg(test)]
 mod tests {
-    use super::with_new_mask;
+    use super::{contour, with_new_mask};
+    use craft::behavior::kurbo::{ParamCurve, ParamCurveNearest, Point, Shape};
     use filmcraft_geom::Vec2;
     use filmcraft_project::{ItemKind, Label, Mask, MaskPath, Project, SequenceSettings, TrackKind, find_effect};
     use filmcraft_time::{FrameRate, Tick, TimeRange};
+
+    /// The renderer adds the expansion to the distance from the outline: the contour drawn for it is that far from it
+    /// everywhere, at the corners too, either way round.
+    #[test]
+    fn a_mask_contour_is_everywhere_at_its_distance() {
+        let mut outline = [(0.0, 0.0), (100.0, 0.0), (140.0, 60.0), (0.0, 60.0)].map(Point::from);
+        for by in [20.0, -20.0] {
+            outline.reverse();
+            let sides: Vec<_> = (0..4).map(|i| craft::behavior::kurbo::Line::new(outline[i], outline[(i + 1) % 4])).collect();
+            let drawn = contour(&outline, by);
+            for at in drawn.segments().flat_map(|side| [side.eval(0.0), side.eval(0.5)]) {
+                let distance = sides.iter().map(|side| side.nearest(at, 1e-9).distance_sq.sqrt()).fold(f64::INFINITY, f64::min);
+                assert!((distance - by.abs()).abs() < 0.1, "{by}: {at:?} is {distance} away");
+            }
+            assert_eq!(drawn.area().abs() > 6_000.0, by > 0.0);
+        }
+    }
 
     #[test]
     fn the_pen_draws_a_first_mask_on_auto_reframe_where_it_shows() {

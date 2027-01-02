@@ -95,15 +95,15 @@ fn create_and_edit_masks_on_the_monitor() {
     let m = d.masks();
     assert_ne!(m[0]["path"]["vertices"][1]["out"], out_before);
 
-    // feather handle (offset 0, at the top) outward = up grows the feather
+    // feather handle (at the top) outward = up grows the feather
     let f0 = m[0]["feather"].as_f64().unwrap();
     d.drag("program.mask.offset.0", 0.0, -20.0);
     let m = d.masks();
     let f1 = m[0]["feather"].as_f64().unwrap();
     assert!(f1 > f0 + 10.0, "feather {f0} → {f1}");
-    // expansion handle (offset 1, at the bottom) outward = down
+    // expansion handle (at the bottom) outward = down
     let e0 = m[0]["expansion"].as_f64().unwrap();
-    d.drag("program.mask.offset.1", 0.0, 20.0);
+    d.drag("program.mask.expansion.offset.0", 0.0, 20.0);
     let m = d.masks();
     let e1 = m[0]["expansion"].as_f64().unwrap();
     assert!(e1 > e0, "expansion {e0} → {e1}");
@@ -114,6 +114,72 @@ fn create_and_edit_masks_on_the_monitor() {
     assert!(d.masks()[0]["feather"].as_f64().unwrap() >= 0.0, "feather cannot go negative");
 
     d.shot("mask-edited");
+}
+
+/// The feather and expansion handles follow the pointer to the end of a drag, on a rotated and scaled clip too, and
+/// change their own property only.
+#[test]
+fn feather_and_expansion_handles_follow_the_whole_drag() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let id = clip["clip"].as_u64().unwrap();
+    d.exec("playhead.set", json!({"time": clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap() / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "ellipse"}));
+    // half size, upside down: the handle at the top of the mask is at the bottom of the screen
+    for (scale, rotation, up) in [(100.0, 0.0, -1.0), (50.0, 180.0, 1.0)] {
+        d.exec("effects.setParam", json!({"clip": id, "effect": "motion", "param": "scale", "value": scale}));
+        d.exec("effects.setParam", json!({"clip": id, "effect": "motion", "param": "rotation", "value": rotation}));
+        d.frames(3);
+        for (handle, param, other, dy) in
+            [("program.mask.offset.0", "feather", "expansion", 24.0 * up), ("program.mask.expansion.offset.0", "expansion", "feather", -24.0 * up)]
+        {
+            let (at, before) = (d.center(handle), d.masks()[0].clone());
+            d.drag(handle, 0.0, dy);
+            let (to, after) = (d.center(handle), d.masks()[0].clone());
+            assert!((to.0 - at.0).abs() < 1.0 && (to.1 - at.1 - dy).abs() < 1.0, "{param}: dragged by {dy}, moved {at:?} → {to:?}");
+            assert!(after[param].as_f64() > before[param].as_f64(), "{param}: {before} → {after}");
+            assert_eq!(after[other], before[other]);
+            d.exec("edit.undo", json!({}));
+            d.frames(2);
+            assert_eq!(d.masks()[0], before, "one undo takes the drag back");
+        }
+    }
+}
+
+/// The feather and expansion handles move along the direction their drag is measured in, whatever the distance does to
+/// the contour: another peak of the mask becomes its highest, or a rectangle is shrunk past its middle.
+#[test]
+fn feather_and_expansion_handles_stay_on_their_point_of_the_mask() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let id = clip["clip"].as_u64().unwrap();
+    d.exec("playhead.set", json!({"time": clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap() / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "ellipse"}));
+    // a snap to the frame's middle or edge would bend the drag
+    d.menu("view.snapInProgramMonitor");
+    let ellipse = d.masks()[0].clone();
+    let (points, n) = (|i| v0(&ellipse, i), ellipse["path"]["vertices"].as_array().unwrap().len());
+    let (left, right) = ((0..n).map(|i| points(i).0).fold(f64::MAX, f64::min), (0..n).map(|i| points(i).0).fold(f64::MIN, f64::max));
+    let (top, bottom) = ((0..n).map(|i| points(i).1).fold(f64::MAX, f64::min), (0..n).map(|i| points(i).1).fold(f64::MIN, f64::max));
+    let (x, y, r) = ((left + right) / 2.0, (top + bottom) / 2.0, (right - left).min(bottom - top) / 2.0);
+    let peaks = &[(-1.0, 0.9), (-0.5, -1.0), (-0.1, -0.2), (0.5, -0.97), (1.1, -0.2), (1.0, 0.9)][..];
+    let square = &[(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)][..];
+    for (shape, expansion, handle) in [(peaks, 0.0, "program.mask.offset.0"), (square, -0.8 * r, "program.mask.expansion.offset.0")] {
+        let vertices: Vec<_> = shape.iter().map(|(px, py)| json!({"p": [x + px * r, y + py * r], "in": [0, 0], "out": [0, 0]})).collect();
+        let path = json!({"closed": true, "vertices": vertices});
+        d.exec("masks.set", json!({"clip": id, "effect": "opacity", "mask": 0, "path": path, "expansion": expansion}));
+        d.frames(3);
+        let (at, dy) = (d.center(handle), -30.0);
+        d.drag(handle, 0.0, dy);
+        let to = d.center(handle);
+        // the drag's part along the handle's direction, and nothing across it
+        let (mx, my) = (to.0 - at.0, to.1 - at.1);
+        assert!(my < -5.0 && (mx.hypot(my) - (my * dy).sqrt()).abs() < 1.0, "{handle}: dragged up by 30, moved by {mx}, {my}");
+    }
 }
 
 /// A mask's properties stand in their effect's property column, as production's did: the mask's stopwatches line up
