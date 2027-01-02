@@ -40,7 +40,10 @@ impl FilmcraftApp {
         }
         let last: f64 = ctx.data(|d| d.get_temp(last_key)).unwrap_or(f64::NEG_INFINITY);
         if now - last >= every || (focused && !was_focused) {
-            ctx.data_mut(|d| d.insert_temp(last_key, now));
+            // A look still running would swallow this one: it stays due, and starts in the frame
+            // that collects the running one.
+            let busy = self.session.media_scan.is_some();
+            ctx.data_mut(|d| d.insert_temp(last_key, if busy { f64::NEG_INFINITY } else { now }));
             self.session.start_media_scan();
         }
         let wait = if self.session.media_scan.is_some() { 0.1 } else { (every - (now - last)).clamp(0.1, every) };
@@ -303,5 +306,33 @@ impl FilmcraftApp {
         if out.closed.is_some() {
             self.ui_error = None;
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod media_refresh_tests {
+    use filmcraft_project::{ItemKind, MediaRef};
+
+    #[test]
+    fn a_look_that_falls_due_during_another_starts_when_that_one_is_collected() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = crate::FilmcraftApp::new(session, &ctx);
+        app.session.prefs.media.refresh_growing_files = true;
+        // a file to watch: the demo's media is generated
+        for item in std::sync::Arc::make_mut(&mut app.session.project).items.values_mut() {
+            if let ItemKind::Media(m) = &mut item.kind {
+                m.media = MediaRef::File { path: "no-such-file.mov".into() };
+                m.offline = false;
+            }
+        }
+        // a look that is still running
+        app.session.media_scan = Some(Default::default());
+        app.tick_media_refresh(&ctx, 10.0);
+        // it is collected: the due look starts at once, not an interval later
+        app.session.media_scan = None;
+        app.tick_media_refresh(&ctx, 10.1);
+        assert!(app.session.media_scan.is_some());
     }
 }

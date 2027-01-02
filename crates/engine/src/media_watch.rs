@@ -53,9 +53,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project};
+use filmcraft_media::{MediaInfo, MediaKind};
+use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project, ProjectItem};
+use filmcraft_time::{FrameRate, format_timecode_frames, parse_timecode};
 use serde_json::{Value, json};
 
+use crate::clip_ops::FILE_TC;
 use crate::media_pool::{Identify, OfflineChange};
 use crate::{MediaPool, Result, Services, Session};
 
@@ -72,6 +75,26 @@ pub struct Seen {
     /// record here as well as in the item. Kept while the project is open, whether or not an item
     /// names the path now, as its history can bring back any path.
     pub read: Option<FileRecord>,
+    /// The media info the latest read found, as an item that records the read and has its identity
+    /// held it ([`Session::keep_found`]: an import, a link, the watcher's look, and the items of
+    /// both projects at each history change), with that read: one for each way of reading the file
+    /// that gives other details ([`reads_alike`]: a sequence at each rate, and the file not as a
+    /// sequence), so two items on the path that read it differently each keep their own. Only the
+    /// latest read's are kept. A history change gives one to an item on the path that doesn't hold
+    /// it itself ([`Session::carry_details`]), though the items that did are gone: an item given it
+    /// keeps its own identity, which proves nothing of the read.
+    pub found: Vec<(FileRecord, MediaInfo)>,
+}
+
+/// Whether media info `a` and `b`, two reads of one path, read the file the same way, so one item's
+/// can be another's. The rate of an image sequence is chosen for each item as it is imported, and
+/// its length follows from it: a sequence at another rate is not this item's, nor is the file read
+/// as a still rather than a sequence (a sequence and its first frame alone differ). A file can lose
+/// its picture or gain one, and a still's rate, also chosen as it is imported, is put back after
+/// ([`Session::carry_details`]), so neither tells reads apart.
+fn reads_alike(a: &MediaInfo, b: &MediaInfo) -> bool {
+    let sequence = |i: &MediaInfo| i.kind == MediaKind::ImageSequence;
+    sequence(a) == sequence(b) && (!sequence(a) || a.frame_rate() == b.frame_rate())
 }
 
 /// Stamps of the project's media files taken on a worker thread.
@@ -81,6 +104,16 @@ pub type MediaScan = Arc<Mutex<Option<Vec<(String, Option<Stamp>)>>>>;
 /// ([`Services::file_stamp`]).
 fn stamp(services: &dyn Services, path: &str) -> Option<Stamp> {
     services.file_stamp(path).ok().flatten()
+}
+
+/// Timecode frame `frame`, counted at `from`'s rate and drop-frame flag, as the frame `to` gives
+/// the same label (the same time where `to` can't read that label).
+fn recount(frame: i64, from: (FrameRate, bool), to: (FrameRate, bool)) -> i64 {
+    if from == to {
+        return frame;
+    }
+    let label = format_timecode_frames(frame, from.0, from.1);
+    parse_timecode(&label, to.0, to.1, 0).unwrap_or_else(|_| to.0.frame_at(from.0.tick_of(frame)))
 }
 
 /// A file a proxy's record needs read anew ([`due_reads`]): the path its items name, the file the
@@ -377,7 +410,7 @@ impl Session {
         // time by the next look, a change made meanwhile would only be remembered, and never read.
         // A path no item uses keeps only its read.
         for (path, seen) in before {
-            let seen = if used.contains_key(path.as_str()) { seen } else { Seen { stamp: None, read: seen.read } };
+            let seen = if used.contains_key(path.as_str()) { seen } else { Seen { stamp: None, ..seen } };
             if seen != Seen::default() {
                 self.media_stamps.insert(path, seen);
             }
@@ -442,6 +475,8 @@ impl Session {
         // from that file is stale. Its identity is kept: Make Offline trusts it as the file the
         // project imported or linked.
         self.give_reads(reads);
+        let project = self.project.clone();
+        self.keep_found(refreshed.iter().filter_map(|id| project.item(*id)));
         self.bump_view();
         Ok(json!({"refreshed": refreshed.iter().map(|i| i.0).collect::<Vec<_>>()}))
     }
@@ -576,7 +611,11 @@ impl Session {
                 (m.last_read.as_ref() == Some(record)).then(|| (it.id, read.clone()))
             })
             .collect();
+        let ids: Vec<ItemId> = newer.iter().map(|(id, _)| *id).collect();
         self.take_records(newer);
+        // a revert or roll-back can skip every step that holds these, so keep what they read now
+        let items: Vec<ProjectItem> = ids.iter().filter_map(|id| self.project.item(*id).cloned()).collect();
+        self.keep_found(&items);
         self.bump_view();
     }
 
@@ -592,6 +631,8 @@ impl Session {
             })
             .collect();
         self.keep_reads(reads);
+        let project = self.project.clone();
+        self.keep_found(items.iter().filter_map(|id| project.item(*id)));
     }
 
     /// Keep what the project saved of `items`' files as the last reads of them
@@ -641,6 +682,7 @@ impl Session {
         self.pending_reads.awaited.clear();
         self.media_stamps.retain(|_, seen| {
             seen.read = None;
+            seen.found.clear();
             seen.stamp.is_some()
         });
     }
@@ -653,17 +695,162 @@ impl Session {
     /// brings back (undo, redo, a revert, a roll-back) takes it too: no history change brings back
     /// a record older than what FilmCraft has read of the file since.
     ///
-    /// Here, and where a read anew lands, an item's record changes without the read that changes it
-    /// opening a source for it, so an item whose record changes lets go of the sources opened under
-    /// the old one ([`Self::take_records`]).
-    pub(crate) fn take_latest_reads(&mut self) {
-        self.take_reads(|_| true);
+    /// The record alone would leave the item with the details of the file before the read, and the
+    /// watcher would not read it again. So the item brought back takes the media info an item that
+    /// records that read of the same path and has its identity held, but keeps its own start
+    /// timecode ([`Self::carry_details`]): its own in `previous`, the project before the history
+    /// change, else what the session kept of any such item ([`Seen::found`], kept as an import, a
+    /// link or the watcher gave an item the read, and here for the items of `previous` and of the
+    /// project brought back, before any item changes; one for each way of reading the file, so
+    /// items on the path at two sequence rates each find their own). So the info comes though the
+    /// item that held it was deleted by an edit since, or is only in the project brought back, and
+    /// again at every later history change, though the item's own identity proves nothing of the
+    /// read. It takes the identity too only from itself: Make Offline deletes by the identity,
+    /// and another item's read may have opened a replacement this one was never linked to. An image
+    /// sequence only takes them from a sequence at the same rate. Where no item was ever given what
+    /// the read found (a read anew, a file that won't open), only the record comes. A later history
+    /// change brings the rest once an item holds it: where both have an identity, a record that
+    /// matches the read beside another one marks an item still behind. An item whose own details never came from a file (no identity:
+    /// media an EDL names, say) takes only the record at every history change. So does an item that
+    /// is made offline in the project brought back: nothing read a file for it, and Make Offline
+    /// deletes by its identity, which must stay that of the file it was linked to. Once a history
+    /// change brings it back online, it takes the rest like any other.
+    ///
+    /// Here, and where a read anew lands, an item's record or details change without the read that
+    /// changes them opening a source for it, so such an item lets go of the sources opened under
+    /// the old ones ([`Self::take_records`], [`MediaPool::drop_sources`]).
+    pub(crate) fn take_latest_reads(&mut self, previous: &Project) {
+        // what the items of both projects hold of the latest reads, before any item here changes
+        let restored = self.project.clone();
+        self.keep_found(previous.items.values().chain(restored.items.values()));
+        let newer = self.newer_reads(|_| true);
+        // and the items an earlier history change gave only the record, or another item's details
+        let behind =
+            self.reads_where(|_| true, |m, read| m.last_read.as_ref() == Some(read) && m.identity.zip(read.identity).is_some_and(|(own, found)| own != found));
+        for (id, read) in &newer {
+            self.carry_details(*id, read, previous);
+        }
+        for (id, read) in behind {
+            // its record stays, but what the pool opened for it may answer with the old details: its
+            // proxy's source does
+            if self.carry_details(id, &read, previous) {
+                self.media.drop_sources(id, OfflineChange::Keep);
+            }
+        }
+        self.take_records(newer);
     }
 
-    /// [`Self::take_latest_reads`] for the items whose paths `at` takes.
+    /// Give item `id` what `read`, the read it is about to record, found: from itself in
+    /// `previous`, where it holds it, else what an item that held it read the same way was kept
+    /// with ([`Seen::found`], [`Self::keep_found`]). The item's info name stays, and
+    /// so does the rate chosen for a sequence or a still. Each clip's Motion anchor keeps its spot
+    /// in a picture of another size, as at a relink.
+    ///
+    /// The start timecode stays too, as do the clips that were placed against it: Align Timecode
+    /// moves them by the difference between it and a linked file's, so after an undone link the
+    /// file's own start here would make the same link move nothing. It keeps its label, recounted
+    /// where the file counts its timecode another way now.
+    ///
+    /// The identity comes only from the item itself: Make Offline deletes by it and relinking
+    /// checks against it, so it is that of a file the item was imported from, linked to or read
+    /// again at by the watcher. Another item's read at the path may have opened a replacement this
+    /// item was never linked to; from it the item takes only what the file is now.
+    ///
+    /// Whether the item took any.
+    fn carry_details(&mut self, id: ItemId, read: &FileRecord, previous: &Project) -> bool {
+        let Some(m) = self.project.item(id).and_then(|it| it.as_media()) else { return false };
+        // without an identity of its own, the item's details are what a document says, not a file;
+        // made offline, it keeps them and the identity Make Offline may delete by
+        if read.identity.is_none() || m.identity.is_none() || m.offline {
+            return false;
+        }
+        let MediaRef::File { path } = &m.media else { return false };
+        // details an item holds having read the file another way (a sequence at another rate) are
+        // not this item's
+        let fits = |info: &MediaInfo| reads_alike(info, &m.info);
+        let holds = |it: &&ProjectItem| {
+            it.as_media().is_some_and(|k| k.media == m.media && fits(&k.info) && k.identity == read.identity && k.last_read.as_ref() == Some(read))
+        };
+        let own = previous.item(id).filter(holds);
+        let known = match own.and_then(|it| it.as_media()) {
+            Some(k) => k.info.clone(),
+            None => match self.media_stamps.get(path).and_then(|seen| seen.found.iter().find(|(at, info)| at == read && fits(info))) {
+                Some((_, info)) => info.clone(),
+                None => return false,
+            },
+        };
+        let mut next = m.clone();
+        let (start, count) = (m.info.start_timecode, (m.frame_rate(), m.info.drop_frame_timecode));
+        // a sequence's info name is its item's name
+        next.info = MediaInfo { name: m.info.name.clone(), ..known };
+        // a still's rate too is chosen as it is imported, and only its rate
+        let stills = m.info.kind == MediaKind::Still && next.info.kind == MediaKind::Still;
+        if let (Some(rate), Some(v)) = (m.info.video.as_ref().filter(|_| stills).map(|v| v.frame_rate), next.info.video.as_mut()) {
+            v.frame_rate = rate;
+        }
+        if own.is_some() {
+            next.identity = read.identity;
+        }
+        let now = (next.frame_rate(), next.info.drop_frame_timecode);
+        next.info.start_timecode = start.map(|f| recount(f, count, now));
+        // already given what the file is now by another item's read, at an earlier history change
+        if next.info == m.info && next.identity == m.identity {
+            return false;
+        }
+        let p = Arc::make_mut(&mut self.project);
+        let size = p.source_size(id);
+        if let Some(it) = p.item_mut(id) {
+            let Some(m) = it.as_media_mut() else { return false };
+            *m = next;
+            // the file's own start, which Modify Timecode's reset goes back to
+            if let Some(own) = it.metadata.get_mut(FILE_TC)
+                && let Ok(f) = own.parse::<i64>()
+            {
+                *own = recount(f, count, now).to_string();
+            }
+        }
+        if let (Some(from), Some(to)) = (size, p.source_size(id)) {
+            crate::relink::rescale_anchors(p, id, from, to);
+        }
+        true
+    }
+
+    /// Keep, in [`Seen::found`], the media info of each of `items` that holds the latest read at
+    /// its path: it records that read and has its identity, so its info is what the read found,
+    /// read its way. One entry is kept for each way of reading the file ([`reads_alike`]), in place
+    /// of the entries of older reads. Called wherever an item may come to hold a read (an import,
+    /// a link, the watcher's look) and, at a history change, for the items of both projects, so a
+    /// history change later finds what the read found though every item that held it is gone by
+    /// then: deleted by an edit, or left in a step the history went past.
+    fn keep_found<'a>(&mut self, items: impl IntoIterator<Item = &'a ProjectItem>) {
+        for m in items.into_iter().filter_map(|it| it.as_media()) {
+            let MediaRef::File { path } = &m.media else { continue };
+            let Some(seen) = self.media_stamps.get_mut(path) else { continue };
+            let Some(read) = seen.read.as_ref().filter(|r| r.identity.is_some() && m.identity == r.identity && m.last_read.as_ref() == Some(*r)).cloned()
+            else {
+                continue;
+            };
+            seen.found.retain(|(at, info)| *at == read && !reads_alike(info, &m.info));
+            seen.found.push((read, m.info.clone()));
+        }
+    }
+
+    /// Each item whose path `at` takes gets the latest read there as its record.
     fn take_reads(&mut self, at: impl Fn(&str) -> bool) {
-        let newer: Vec<(ItemId, FileRecord)> = self
-            .project
+        let newer = self.newer_reads(at);
+        self.take_records(newer);
+    }
+
+    /// The items whose paths `at` takes and whose record is not the latest read there, each with
+    /// that read.
+    fn newer_reads(&self, at: impl Fn(&str) -> bool) -> Vec<(ItemId, FileRecord)> {
+        self.reads_where(at, |m, read| m.last_read.as_ref() != Some(read))
+    }
+
+    /// The items whose paths `at` takes and which `takes` beside the latest read there, each with
+    /// that read.
+    fn reads_where(&self, at: impl Fn(&str) -> bool, takes: impl Fn(&MediaClip, &FileRecord) -> bool) -> Vec<(ItemId, FileRecord)> {
+        self.project
             .items
             .values()
             .filter_map(|it| {
@@ -673,10 +860,9 @@ impl Session {
                     return None;
                 }
                 let read = self.media_stamps.get(path)?.read.as_ref()?;
-                (m.last_read.as_ref() != Some(read)).then(|| (it.id, read.clone()))
+                takes(m, read).then(|| (it.id, read.clone()))
             })
-            .collect();
-        self.take_records(newer);
+            .collect()
     }
 
     /// Each of `newer`'s items records its read, and lets go of the source the pool opened under

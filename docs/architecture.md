@@ -266,8 +266,27 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   read anew once it lands, the newest asked for at the path or a proxy job's own copy of the same
   file opened since (`Session::land_reads`), and any read at a history change
   (`Session::take_latest_reads`): what was read of a file is a fact
-  about the file, not an edit. An item whose record changes so lets go of the source opened under
-  the old one. Export
+  about the file, not an edit. At a history change the media info that read found comes along
+  too, from an item of the project open before it that records the read of the same path and has
+  its identity (an image sequence only from a sequence at the same rate; a sequence's and a still's
+  own rate stays), and Motion anchors keep their spot in a picture of another size, as at a relink.
+  The identity comes along only from the item itself: Make Offline deletes by it, and another
+  item's read may have opened a replacement the item was never linked to. Where the item itself
+  doesn't hold it in the project before, the media info comes from what the session kept of that
+  read (`Seen::found`): the info of any item that held the read with its identity, kept as an
+  import, a link or the watcher gave it the read and, at each history change, from the items of
+  both projects, one for each way of reading the file (a sequence at each rate, and the file read
+  as no sequence). So it comes though every item that held it was deleted by an edit, or is only
+  in the project brought back, and again at every later history change. The start timecode does not come along: the clips brought back
+  were placed against their own, which Align Timecode compares with a linked file's. It keeps its
+  label, recounted if the file's rate or drop-frame counting changed. Where no item holds what
+  the read found, only the record comes; a later history change brings the rest once an item
+  holds it. A brought-back item whose details never came from a file (media an EDL names) takes
+  only the record. So does one made offline in the project brought back: it keeps its details and
+  the identity Make Offline may delete by, until a later history change brings it back online. An
+  item whose record or details change so lets go of the sources opened under the old ones, its
+  proxy's included.
+  Export
   always uses `MediaPool::full_res_provider`. Background jobs open their own copy of a file, so
   they never take turns with the monitors on one decoder. Exports and Render Previews open one of
   each file they can stream (`MediaPool::own_source`, `PoolProvider::own_sources`). Proxy and transcode jobs open one of every file, and each output

@@ -7,12 +7,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use filmcraft_media::{DemoScene, SharedSource};
+use filmcraft_media::{DemoScene, MediaKind, SharedSource};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
-use crate::media_test_util::{frame_rgba, make_movie, psnr, session_with, tmp_dir};
+use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir, write_wav};
 use crate::{Services, Session};
 
 const W: u32 = 160;
@@ -61,6 +62,563 @@ fn a_rerendered_movie_is_read_again_without_an_undo_step() {
     assert_eq!(s.history.undo.len(), undo, "the file changed, not the edit");
     assert!(!s.is_dirty());
     assert_eq!(refresh(&mut s), json!({"refreshed": []}), "acted on once");
+}
+
+/// The file is read again after an edit. The history then brings back a project from before that read, and it has the
+/// file as it is now: length and identity come with the record of the read.
+#[test]
+fn a_project_brought_back_knows_a_changed_file_as_it_was_last_read() {
+    let edit = |s: &mut Session| s.execute("markers.add", json!({"time": 0})).map(|_| ());
+    type Way = (&'static str, fn(&mut Session));
+    let ways: [Way; 4] = [("revert_to", |_| {}), ("undo", |s| drop(s.undo())), ("redo", |s| drop(s.redo())), ("roll_back", |_| {})];
+    for (way, bring_back) in ways {
+        let root = tmp_dir(&format!("watch-history-{way}"));
+        let a = root.join("a.mov");
+        make_movie(&a, DemoScene::Aurora, W, H, 12);
+        let (mut s, items, _) = session_with(&[&a]);
+        refresh(&mut s);
+        let (old, mark) = (s.project.item(items[0]).unwrap().as_media().unwrap().clone(), s.undo_mark());
+        let look = |s: &mut Session| {
+            rerender(&a, DemoScene::CityNight, 24);
+            assert_eq!(refresh(s), json!({"refreshed": [items[0].0]}), "{way}");
+        };
+        if way == "roll_back" {
+            let failed: crate::Result<()> = s.edit_group("test", |s| {
+                edit(s)?;
+                look(s);
+                Err(crate::EngineError::NoSequence)
+            });
+            assert!(failed.is_err());
+        } else {
+            edit(&mut s).unwrap();
+            if way == "redo" {
+                s.undo();
+            }
+            look(&mut s);
+        }
+        if way == "revert_to" {
+            assert_eq!(s.revert_to(mark), 1);
+        }
+        bring_back(&mut s);
+        let m = s.project.item(items[0]).unwrap().as_media().unwrap();
+        assert!(m.info.duration > old.info.duration, "{way}: the new length");
+        let now = crate::relink::identity_of(&*s.services, &a.to_string_lossy()).ok();
+        assert_eq!(m.identity, now, "{way}: relinking compares with the new file");
+        assert_ne!(m.identity, old.identity, "{way}");
+        assert_eq!(refresh(&mut s), json!({"refreshed": []}), "{way}: nothing is left to read");
+    }
+}
+
+/// A file read again without its picture is of another kind now, and that comes back with its record too.
+#[test]
+fn a_project_brought_back_knows_a_file_read_again_as_another_kind() {
+    let root = tmp_dir("watch-history-kind");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    refresh(&mut s);
+    s.execute("markers.add", json!({"time": 0})).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    // the file is opened by what it holds, not by its name
+    write_wav(&a, 0.5);
+    assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}));
+    s.undo();
+    let info = &s.project.item(items[0]).unwrap().as_media().unwrap().info;
+    assert_eq!((info.kind, info.video.is_some()), (MediaKind::AudioOnly, false));
+}
+
+/// Where the clips of the sequences start in their media.
+fn source_ins(s: &Session) -> Vec<Tick> {
+    let clips = s.project.sequences().filter_map(|i| i.as_sequence()).flat_map(|q| q.video_tracks.iter().flat_map(|t| t.items.iter()));
+    clips.map(|c| c.source_in).collect()
+}
+
+fn link_aligned(s: &mut Session, item: ItemId, path: &std::path::Path) {
+    s.execute("media.relink", json!({"item": item.0, "path": path.to_string_lossy(), "alignTimecode": true, "force": true})).unwrap();
+}
+
+/// An aligned link moves the clips against the file's start timecode. Undone, the item has the start the clips came
+/// back with, so the same link moves them to the same place again.
+#[test]
+fn an_aligned_link_that_was_undone_places_the_clips_the_same_way_again() {
+    let root = tmp_dir("watch-history-aligned");
+    let a = root.join("a.mxf");
+    let write = |start| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie_at(&a, DemoScene::Aurora, W, H, FrameRate::FPS_24, 48, start);
+    };
+    write(100);
+    let (mut s, items, _) = session_with(&[&a]);
+    let placed = source_ins(&s);
+    write(90);
+    link_aligned(&mut s, items[0], &a);
+    let moved = source_ins(&s);
+    assert_ne!(moved, placed, "premise");
+    s.undo();
+    link_aligned(&mut s, items[0], &a);
+    assert_eq!(source_ins(&s), moved);
+}
+
+/// What an EDL says of its media comes from no file. A history change gives such an item the record of a read and
+/// nothing else, so it stays at the list's timecodes and Align Timecode finds its place again.
+#[test]
+fn media_an_edl_names_keeps_its_own_details_when_a_link_is_undone() {
+    let root = tmp_dir("watch-history-edl");
+    let (a, doc) = (root.join("A001.mxf"), root.join("cut.edl"));
+    let edl = "TITLE: Cut\nFCM: NON-DROP FRAME\n\n001  AX       V     C        01:00:00:00 01:00:01:00 01:00:00:00 01:00:01:00\n* SOURCE FILE: A001.mxf\n";
+    std::fs::write(&doc, edl).unwrap();
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [doc.to_string_lossy()]})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).unwrap().id;
+    let info = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.clone();
+    let (own, placed) = (info(&s), source_ins(&s));
+    make_movie_at(&a, DemoScene::Aurora, W, H, FrameRate::FPS_24, 48, 24 * 3600);
+    link_aligned(&mut s, item, &a);
+    let moved = source_ins(&s);
+    assert_ne!(moved, placed, "premise");
+    s.undo();
+    assert_eq!(info(&s), own);
+    link_aligned(&mut s, item, &a);
+    assert_eq!(source_ins(&s), moved);
+}
+
+/// The start timecode is the one the history brings back, set with Modify Timecode or the file's own of then, while
+/// the length is as the file is now.
+#[test]
+fn a_project_brought_back_after_a_read_keeps_its_start_timecode() {
+    let root = tmp_dir("watch-history-timecode");
+    let a = root.join("a.mxf");
+    let write = |frames, start| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie_at(&a, DemoScene::Aurora, W, H, filmcraft_time::FrameRate::FPS_24, frames, start);
+    };
+    // 0: no Modify Timecode; 1: it is undone when the file is read; 2: a later edit is undone after the read
+    for case in 0..3 {
+        write(12, 100);
+        let (mut s, items, _) = session_with(&[&a]);
+        refresh(&mut s);
+        let now = |s: &Session| {
+            let m = s.project.item(items[0]).unwrap().as_media().unwrap();
+            (m.info.start_timecode, m.info.duration)
+        };
+        let (first, length) = now(&s);
+        if case != 0 {
+            s.execute("clip.modifyTimecode", json!({"item": items[0].0, "timecode": "01:00:00:00"})).unwrap();
+        }
+        let by_hand = now(&s).0;
+        s.execute("markers.add", json!({"time": 0})).unwrap();
+        if case == 1 {
+            s.undo();
+            s.undo();
+        }
+        write(24, 200);
+        assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}), "case {case}");
+        match case {
+            1 => {
+                s.redo();
+            }
+            _ => {
+                s.undo();
+            }
+        }
+        let (start, new_length) = now(&s);
+        assert!(new_length > length, "case {case}: the new length");
+        if case == 0 {
+            assert_eq!(start, first, "case {case}: the start the clips were placed against");
+        } else {
+            assert_ne!(by_hand, first, "premise");
+            assert_eq!(start, by_hand, "case {case}");
+        }
+    }
+}
+
+/// A timecode set with Modify Timecode keeps its label where the file read again counts at another
+/// rate, and so does the file's own start that its reset goes back to.
+#[test]
+fn a_timecode_set_by_hand_keeps_its_label_at_the_rate_of_the_file_read_again() {
+    let root = tmp_dir("watch-history-rate");
+    let a = root.join("a.mxf");
+    let write = |rate, frames| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie_at(&a, DemoScene::Aurora, W, H, rate, frames, 100);
+    };
+    write(FrameRate::FPS_24, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    refresh(&mut s);
+    let label = |s: &Session| {
+        let m = s.project.item(items[0]).unwrap().as_media().unwrap();
+        filmcraft_time::format_timecode_frames(m.info.start_timecode.unwrap(), m.frame_rate(), m.info.drop_frame_timecode)
+    };
+    let own = label(&s);
+    s.execute("clip.modifyTimecode", json!({"item": items[0].0, "timecode": "01:00:00:00"})).unwrap();
+    s.execute("markers.add", json!({"time": 0})).unwrap();
+    write(FrameRate::FPS_30, 24);
+    assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}));
+    s.undo();
+    assert_eq!(s.project.item(items[0]).unwrap().as_media().unwrap().frame_rate(), FrameRate::FPS_30, "premise");
+    assert_eq!(label(&s), "01:00:00:00");
+    s.execute("clip.modifyTimecode", json!({"item": items[0].0, "reset": true})).unwrap();
+    assert_eq!(label(&s), own, "the reset");
+}
+
+/// A file of another picture size takes its place: a project the history brings back shows it
+/// centred, as the clips showed the file before, whether a relink or the watcher read it.
+#[test]
+fn a_project_brought_back_keeps_the_picture_centred_at_the_new_size() {
+    let movie = |path: &std::path::Path, w, h| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie(path, DemoScene::Aurora, w, h, 12);
+    };
+    let link = |s: &mut Session, item: ItemId, path: &std::path::Path| {
+        s.execute("media.relink", json!({"item": item.0, "path": path.to_string_lossy(), "force": true})).unwrap();
+    };
+    for relink in [true, false] {
+        let root = tmp_dir(&format!("watch-history-size-{relink}"));
+        let a = root.join("a.mov");
+        // what the sequence shows of the larger file where the clip's anchor is its centre
+        movie(&a, W, H);
+        let (mut r, ids, _) = session_with(&[&a]);
+        movie(&a, W * 2, H * 2);
+        link(&mut r, ids[0], &a);
+        let centred = frame_rgba(&mut r, 3, 1.0).2;
+
+        movie(&a, W, H);
+        let (mut s, items, _) = session_with(&[&a]);
+        refresh(&mut s);
+        if relink {
+            movie(&a, W * 2, H * 2);
+            link(&mut s, items[0], &a);
+        } else {
+            s.execute("markers.add", json!({"time": 0})).unwrap();
+            movie(&a, W * 2, H * 2);
+            assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}));
+            assert!(psnr(&frame_rgba(&mut s, 3, 1.0).2, &centred) < 30.0, "premise: the watcher leaves the anchors");
+        }
+        s.undo();
+        assert_eq!(s.project.source_size(items[0]), Some((W * 2, H * 2)), "relink {relink}: the new size");
+        assert!(psnr(&frame_rgba(&mut s, 3, 1.0).2, &centred) > 40.0, "relink {relink}: centred");
+    }
+}
+
+/// What a read found comes back with its record also where the item itself did not hold it before
+/// the step: made offline while another item on the file was read, or linked elsewhere.
+#[test]
+fn a_project_brought_back_takes_what_a_read_found_from_another_item_on_the_file() {
+    for offline in [true, false] {
+        let root = tmp_dir(&format!("watch-history-other-{offline}"));
+        let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+        make_movie(&a, DemoScene::Aurora, W, H, 12);
+        std::fs::copy(&a, &b).unwrap();
+        let (mut s, items, _) = session_with(&[&a]);
+        s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+        refresh(&mut s);
+        let length = |s: &Session| s.project.item(items[0]).unwrap().duration();
+        let old = length(&s);
+        if offline {
+            s.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        } else {
+            s.execute("media.relink", json!({"item": items[0].0, "path": b.to_string_lossy(), "force": true})).unwrap();
+        }
+        rerender(&a, DemoScene::CityNight, 24);
+        assert_eq!(refresh(&mut s)["refreshed"].as_array().map(Vec::len), Some(1), "offline {offline}: the other item");
+        s.undo();
+        assert!(length(&s) > old, "offline {offline}: the new length");
+    }
+}
+
+/// The frame rate of an image sequence, and of a still, is chosen for each item as it is imported. What a read for another
+/// item on the file found doesn't change it: a sequence, whose length follows its rate, takes nothing from an item at
+/// another rate, and a still takes the rest and keeps its own.
+#[test]
+fn a_project_brought_back_keeps_the_rate_each_item_was_imported_at() {
+    for (sequence, other) in [(true, 24), (true, 30), (false, 30)] {
+        let case = format!("sequence {sequence}, other item at {other}");
+        let root = tmp_dir(&format!("watch-history-own-rate-{sequence}-{other}"));
+        let frames = [root.join("shot_0001.png"), root.join("shot_0002.png")];
+        let write = |path: &std::path::Path, w, h| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            image::RgbaImage::new(w, h).save(path).unwrap();
+        };
+        frames.iter().for_each(|f| write(f, 32, 18));
+        let mut s = Session::default();
+        let import = |s: &mut Session, rate: u32| {
+            s.execute("prefs.set", json!({"key": "media.indeterminateTimebase", "value": rate.to_string()})).unwrap();
+            let mut p = json!({"paths": [frames[0].to_string_lossy()]});
+            if sequence {
+                p["imageSequence"] = json!(true);
+                p["fps"] = json!(rate);
+            }
+            ItemId(s.execute("file.import", p).unwrap()["items"][0].as_u64().unwrap())
+        };
+        let item = import(&mut s, 24);
+        refresh(&mut s);
+        let info = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.clone();
+        let before = info(&s);
+        write(&frames[0], 64, 36);
+        import(&mut s, other);
+        s.undo();
+        let after = info(&s);
+        assert_eq!((after.frame_rate(), after.duration), (before.frame_rate(), before.duration), "{case}");
+        let takes = !sequence || other == 24;
+        assert_eq!(s.project.source_size(item), Some(if takes { (64, 36) } else { (32, 18) }), "{case}");
+    }
+}
+
+/// A history change that finds no item with what a read found brings only the record. The item still takes it at a later
+/// one, once an item on the file holds it, although its record matches the read by then.
+#[test]
+fn an_item_given_only_the_record_takes_what_was_read_at_a_later_history_change() {
+    let root = tmp_dir("watch-history-record-first");
+    let frames = [root.join("shot_0001.png"), root.join("shot_0002.png")];
+    let write = |path: &std::path::Path, w, h| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        image::RgbaImage::new(w, h).save(path).unwrap();
+    };
+    frames.iter().for_each(|f| write(f, 32, 18));
+    let mut s = Session::default();
+    let import = |s: &mut Session, rate: u32| {
+        let p = json!({"paths": [frames[0].to_string_lossy()], "imageSequence": true, "fps": rate});
+        ItemId(s.execute("file.import", p).unwrap()["items"][0].as_u64().unwrap())
+    };
+    let item = import(&mut s, 24);
+    let identity = |s: &Session, id| s.project.item(id).unwrap().as_media().unwrap().identity;
+    let own = identity(&s, item);
+    write(&frames[0], 64, 36);
+    // an item at another rate: its details are not this one's, so only the record comes
+    import(&mut s, 30);
+    s.undo();
+    assert_eq!(s.project.source_size(item), Some((32, 18)), "premise");
+    // an item at this rate holds what the file is now
+    import(&mut s, 24);
+    s.undo();
+    assert_eq!(s.project.source_size(item), Some((64, 36)));
+    // the other item's read is not this item's link to the file
+    assert_eq!(identity(&s, item), own);
+}
+
+/// The same later history change for an item with a proxy in use: the source the pool opened under the old details is
+/// let go of, so the proxy stands in at the picture size the item has now.
+#[test]
+fn a_proxy_of_an_item_that_takes_the_details_later_stands_in_at_the_new_size() {
+    let root = tmp_dir("watch-history-record-first-proxy");
+    let (frame, proxy) = (root.join("shot_0001.png"), root.join("proxy.mov"));
+    let write = |w, h| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        image::RgbaImage::new(w, h).save(&frame).unwrap();
+    };
+    write(32, 18);
+    make_movie(&proxy, DemoScene::Aurora, 32, 18, 2);
+    let mut s = Session::default();
+    let import = |s: &mut Session, rate: u32| {
+        let p = json!({"paths": [frame.to_string_lossy()], "imageSequence": true, "fps": rate});
+        ItemId(s.execute("file.import", p).unwrap()["items"][0].as_u64().unwrap())
+    };
+    let item = import(&mut s, 24);
+    write(32, 32);
+    // only the record comes, as above
+    import(&mut s, 30);
+    s.undo();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy(), "force": true})).unwrap();
+    s.media.set_use_proxies(true);
+    let shown = |s: &Session| {
+        let source = s.media.source_for(&s.project, item, &*s.services).unwrap();
+        let frame = source.video_frame(filmcraft_media::FrameRequest { time: Tick(0), scale: 1.0 }).unwrap();
+        (frame.width, frame.height)
+    };
+    let (w, h) = shown(&s);
+    assert!(w > h, "premise: the proxy at the old size");
+    import(&mut s, 24);
+    s.undo();
+    assert_eq!(s.project.source_size(item), Some((32, 32)), "premise: the details came");
+    let (w, h) = shown(&s);
+    assert_eq!(w, h);
+}
+
+/// Media brought back online takes what another item's read found at its path, but not that item's identity: the read may
+/// have opened a replacement this item was never linked to, and Make Offline deletes by the identity.
+#[test]
+fn media_brought_back_online_never_takes_a_replacement_another_item_read_as_its_own() {
+    let a = tmp_dir("watch-history-online-delete").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let length = |s: &Session| s.project.item(item).unwrap().duration();
+    let old = length(&s);
+    rerender(&a, DemoScene::CityNight, 24);
+    // the replacement imported as an item of its own, then taken back before the item was read again
+    s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+    assert!(s.undo().is_some(), "the import is taken back");
+    assert!(length(&s) > old, "premise: what the file is now came");
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().identity, own);
+    let r = s.execute("media.makeOffline", json!({"items": [item.0], "deleteFiles": true})).unwrap();
+    assert_eq!(r["deleted"], json!([]), "{r}");
+    assert!(a.exists(), "the file the item was never linked to is still there");
+}
+
+/// What media took from another item's read at a history change comes back again at the next one, though that item is gone
+/// by then and the media kept its own identity: the record alone would leave the old length, and no look reads the file
+/// again, as the media records it.
+#[test]
+fn what_media_took_from_another_items_read_comes_back_at_the_next_history_change_too() {
+    let a = tmp_dir("watch-history-online-twice").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let length = |s: &Session| s.project.item(item).unwrap().duration();
+    let old = length(&s);
+    s.execute("markers.add", json!({"time": 0, "name": "Before"})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+    assert!(s.undo().is_some(), "the import is taken back");
+    let new = length(&s);
+    assert!(new > old, "premise: what the file is now came");
+    assert!(s.undo().is_some(), "the marker is taken back");
+    assert_eq!(length(&s), new, "the new length again");
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().identity, own);
+    assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
+}
+
+/// Media brought back by a history change takes what was read of its file also where no item on the path held it at the
+/// history changes between: deleted, then the file replaced and imported as an item of its own, and both steps taken back,
+/// the media gets the new length at the second undo, though at the first nothing on the path took anything. It keeps its
+/// own identity, and no look needs to read the file again for it.
+#[test]
+fn media_deleted_before_a_replacement_was_imported_takes_what_was_read_when_both_are_undone() {
+    let a = tmp_dir("watch-history-deleted-first").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let mut s = Session::default();
+    let import = |s: &mut Session| ItemId(s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    // the only item on the file, in no sequence, so the delete takes it
+    let item = import(&mut s);
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let old = s.project.item(item).unwrap().duration();
+    s.execute("project.delete", json!({"items": [item.0]})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    import(&mut s);
+    assert!(s.undo().is_some(), "the import is taken back");
+    assert!(s.project.item(item).is_none(), "premise: the media is still deleted");
+    assert!(s.undo().is_some(), "the delete is taken back");
+    let m = s.project.item(item).unwrap();
+    assert!(m.duration() > old, "the new length");
+    assert_eq!(m.as_media().unwrap().identity, own);
+    assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
+}
+
+/// A history change that brings back an item holding what was read of a file gives it to the other items on the path too,
+/// though the project before the change had no such item: a replacement imported and deleted, and the delete undone.
+#[test]
+fn an_item_a_history_change_brings_back_gives_what_it_read_to_the_other_items_on_the_file() {
+    let a = tmp_dir("watch-history-donor-restored").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let old = s.project.item(item).unwrap().duration();
+    rerender(&a, DemoScene::CityNight, 24);
+    let c = ItemId(s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    s.execute("project.delete", json!({"items": [c.0]})).unwrap();
+    assert!(s.undo().is_some(), "the delete is taken back");
+    let m = s.project.item(item).unwrap();
+    assert!(m.duration() > old, "the new length");
+    assert_eq!(m.duration(), s.project.item(c).unwrap().duration());
+    assert_eq!(m.as_media().unwrap().identity, own);
+    assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
+}
+
+/// What an import of a replacement read comes to the other items on the file at any later history change, though the item
+/// that held it was deleted by an edit before any history change saw it: imported, deleted, then another step taken back.
+#[test]
+fn what_a_deleted_import_read_comes_to_the_other_items_on_the_file_at_a_later_history_change() {
+    let a = tmp_dir("watch-history-donor-deleted").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    let old = s.project.item(item).unwrap().duration();
+    rerender(&a, DemoScene::CityNight, 24);
+    let c = ItemId(s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    let new = s.project.item(c).unwrap().duration();
+    s.execute("project.delete", json!({"items": [c.0]})).unwrap();
+    s.execute("markers.add", json!({"time": 0, "name": "After"})).unwrap();
+    assert!(s.undo().is_some(), "the marker is taken back");
+    let m = s.project.item(item).unwrap();
+    assert!(new > old, "premise");
+    assert_eq!(m.duration(), new, "the new length");
+    assert_eq!(m.as_media().unwrap().identity, own);
+    assert_eq!(refresh(&mut s)["refreshed"], json!([]), "premise: no look reads the file again");
+}
+
+/// Two items reading one file differently (an image sequence at 24 fps beside the same sequence at 30 fps, or beside its first
+/// frame as a still) each get back what was read their way at every history change: what one took from another item's read
+/// doesn't push out what the other took, though both items that held the new read are gone by then. Neither takes the
+/// identity of a file it was never linked to, and redoing and undoing again changes nothing.
+#[test]
+fn items_reading_one_file_two_ways_each_keep_what_was_read_their_way_over_two_history_changes() {
+    for other in ["sequence at 30", "still"] {
+        let root = tmp_dir(&format!("watch-history-two-ways-{}", other.replace(' ', "-")));
+        let frames = [root.join("shot_0001.png"), root.join("shot_0002.png")];
+        let write = |path: &std::path::Path, w, h| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            image::RgbaImage::new(w, h).save(path).unwrap();
+        };
+        frames.iter().for_each(|f| write(f, 32, 18));
+        let mut s = Session::default();
+        let import = |s: &mut Session, sequence: bool| {
+            let mut p = json!({"paths": [frames[0].to_string_lossy()]});
+            if sequence {
+                p["imageSequence"] = json!(true);
+                p["fps"] = json!(24);
+            } else if other != "still" {
+                p["imageSequence"] = json!(true);
+                p["fps"] = json!(30);
+            }
+            ItemId(s.execute("file.import", p).unwrap()["items"][0].as_u64().unwrap())
+        };
+        let (a, b) = (import(&mut s, true), import(&mut s, false));
+        let identity = |s: &Session, id| s.project.item(id).unwrap().as_media().unwrap().identity;
+        let own = (identity(&s, a), identity(&s, b));
+        write(&frames[0], 64, 36);
+        import(&mut s, true);
+        import(&mut s, false);
+        let sizes = |s: &Session| (s.project.source_size(a), s.project.source_size(b));
+        let new = (Some((64, 36)), Some((64, 36)));
+        assert!(s.undo().is_some(), "{other}: the second import is taken back");
+        assert_eq!(sizes(&s), new, "{other}: premise: each takes it from the item of its own kind");
+        assert!(s.undo().is_some(), "{other}: the first import is taken back");
+        assert_eq!(sizes(&s), new, "{other}");
+        assert_eq!((identity(&s, a), identity(&s, b)), own, "{other}: the other items' reads are not these items' links");
+        assert_eq!(s.project.item(b).unwrap().as_media().unwrap().info.kind == MediaKind::ImageSequence, other != "still", "{other}");
+        assert!(s.redo().is_some() && s.redo().is_some(), "{other}: both imports again");
+        assert!(s.undo().is_some() && s.undo().is_some(), "{other}: and taken back again");
+        assert_eq!(sizes(&s), new, "{other}: after a redo");
+        assert_eq!(refresh(&mut s)["refreshed"], json!([]), "{other}: premise: no look reads the file again");
+    }
+}
+
+/// Media made offline keeps the identity of the file it was linked to, whatever a history change finds another item read at
+/// its path: Make Offline deletes by that identity, and a replacement the item was never linked to is not its to delete.
+#[test]
+fn media_still_offline_after_a_history_change_never_takes_a_replacement_file_as_its_own() {
+    let a = tmp_dir("watch-history-offline-delete").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let own = s.project.item(item).unwrap().as_media().unwrap().identity;
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    // the first import brings the record with its undo, the second finds the item with that record already
+    for round in 0..2 {
+        s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+        assert!(s.undo().is_some(), "the import is taken back");
+        let m = s.project.item(item).unwrap().as_media().unwrap();
+        assert!(m.offline, "premise, round {round}");
+    }
+    let r = s.execute("media.makeOffline", json!({"items": [item.0], "deleteFiles": true})).unwrap();
+    assert_eq!(r["deleted"], json!([]), "{r}");
+    assert!(a.exists(), "the file the item was never linked to is still there");
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().identity, own);
 }
 
 #[test]
