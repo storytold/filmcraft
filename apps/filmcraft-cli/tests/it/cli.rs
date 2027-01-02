@@ -564,6 +564,35 @@ fn exec_save_as_then_reopen() {
 }
 
 #[test]
+fn dry_run_returns_one_report_and_rejects_writes() {
+    let run = |extra: &[&str], script: &[u8]| {
+        let mut child = crate::filmcraft_command()
+            .args(["--demo", "run", "-", "--dry-run"])
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(script).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let typo = crate::filmcraft_command().args(["--demo", "run", "-", "--dryrun"]).output().unwrap();
+    assert_eq!(typo.status.code(), Some(2));
+    let report = json_out(&run(&[], b"# begin\n{\"id\":\"markers.add\"}\n{\"id\":\"playhead.set\",\"params\":{\"frame\":1}}\n"));
+    assert_eq!(report["completed"], 2);
+    assert_eq!(report["results"][0]["line"], 2);
+    assert_eq!(report["results"][1]["id"], "playhead.set");
+    assert_eq!(report["rolledBack"], true);
+    assert_eq!(report["changes"][0]["change"], "added");
+    assert_eq!(run(&["--save"], b"").status.code(), Some(2));
+    let refused = run(&[], b"{\"id\":\"markers.add\"}\n{\"id\":\"file.save\"}\n");
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("step 2"));
+}
+
+#[test]
 fn run_keep_going_reports_failures() {
     let mut child = crate::filmcraft_command().args(["--demo", "--keep-going", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(b"{\"id\":\"no.such\"}\n{\"id\":\"file.newBin\",\"params\":{\"name\":\"x\"}}\n").unwrap();

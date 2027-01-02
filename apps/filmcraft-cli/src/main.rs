@@ -125,6 +125,7 @@ OPTIONS
                                 https://github.com/storytold/filmcraft/blob/main/docs/control-protocol.md)
   --data-dir <dir>              FilmCraft data directory for user export presets (headless;
                                 default: the app's data directory)
+  --dry-run                     preview supported timeline edits in `run` as one JSON report without saving
   --keep-going                  `run`: report failing lines and continue; without it a run stops
                                 at the first failure and skips --save / --save-as
   --compact                     one-line JSON output
@@ -410,6 +411,9 @@ async fn cli() {
     register_hardware_decoders();
     register_gpu_frame_renderer();
     let Some(cmd) = a.pos(0) else { usage("missing subcommand") };
+    if a.flag("--dry-run") && (cmd != "run" || a.flag("--save") || a.flag("--save-as")) {
+        usage("--dry-run requires run without --save or --save-as");
+    }
     match cmd {
         "help" | "-h" => out!("{HELP}"),
         "version" => outln!("filmcraft-cli {}", env!("CARGO_PKG_VERSION")),
@@ -504,6 +508,10 @@ fn save_target(a: &Args) -> Option<String> {
 }
 
 async fn cli_run(a: &Args) {
+    // A misspelled --dry-run must never execute the script in the open app.
+    if let Some(opt) = a.unknown_opt(&["--project", "--demo", "--bridge", "--data-dir", "--save", "--save-as", "--dry-run", "--keep-going", "--compact"]) {
+        usage(format!("run: unknown option {opt}"));
+    }
     let script = a.pos(1).unwrap_or_else(|| usage("run <script.jsonl | ->"));
     let text = if script == "-" {
         std::io::read_to_string(std::io::stdin()).unwrap_or_else(|e| fail(e))
@@ -516,6 +524,22 @@ async fn cli_run(a: &Args) {
         let mut v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}", n + 1)));
         let id = v["id"].as_str().map(str::to_string).unwrap_or_else(|| usage(format!("line {}: missing \"id\"", n + 1)));
         steps.push((n + 1, id, v.get_mut("params").map(Value::take).unwrap_or(json!({}))));
+    }
+    if a.flag("--dry-run") {
+        let commands: Vec<_> = steps.iter_mut().map(|(_, id, params)| json!({"id":id, "params":params.take()})).collect();
+        let params = json!({"steps":commands, "stopOnError":!a.flag("--keep-going")});
+        let mut report = Backend::open(a).exec("command.previewBatch", params).await.unwrap_or_else(|e| fail(e));
+        let Some(results) = report.get_mut("results").and_then(Value::as_array_mut) else { fail("invalid preview results") };
+        for (result, (line, id, _)) in results.iter_mut().zip(steps) {
+            let Some(row) = result.as_object_mut() else { fail("invalid preview result") };
+            row.insert("line".into(), json!(line));
+            row.insert("id".into(), Value::String(id));
+        }
+        outln!("{report}");
+        if report["failed"] != 0 {
+            std::process::exit(1);
+        }
+        return;
     }
     let _lock = project_lock::for_save(a);
     let mut b = Backend::open(a);

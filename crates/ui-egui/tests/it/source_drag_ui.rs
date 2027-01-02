@@ -298,6 +298,25 @@ fn chord(h: &mut Harness<'static, FilmcraftApp>, key: egui::Key, shift: bool, pr
     }
 }
 #[test]
+fn live_batch_preview_uses_the_focused_marker_owner_and_refuses_script_clear() {
+    use filmcraft_ui_egui::{dock::PanelKind, menus::invoke_command};
+    let mut h = marked_harness();
+    let app = h.state_mut();
+    let ctx = egui::Context::default();
+    app.ui.focused = PanelKind::Source;
+    let report = invoke_command(app, &ctx, "command.previewBatch", json!({"steps":[{"id":"markers.add"}]})).unwrap();
+    assert_eq!(report["changes"][0]["item"], 5);
+    let report = invoke_command(app, &ctx, "command.previewBatch", json!({"steps":[{"id":"markers.add","params":{"monitor":"program"}}]})).unwrap();
+    assert!(report["changes"][0]["sequence"].is_number());
+    let report = invoke_command(app, &ctx, "command.previewBatch", json!({"steps":[{"id":"markers.add","params":null}]})).unwrap();
+    assert_eq!(report["changes"][0]["item"], 5);
+    invoke_command(app, &ctx, "markers.add", serde_json::Value::Null).unwrap();
+    app.ui.focused = PanelKind::Script;
+    let error = invoke_command(app, &ctx, "command.previewBatch", json!({"steps":[{"id":"edit.clear"}]})).unwrap_err();
+    assert!(error.contains("edit.clear"), "{error}");
+}
+
+#[test]
 fn source_marker_navigation_and_clear_shortcuts_leave_program_alone() {
     use filmcraft_ui_egui::dock::PanelKind;
     let mut h = marked_harness();
