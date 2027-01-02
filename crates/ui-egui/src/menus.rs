@@ -535,7 +535,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
             crate::panels::script::history_enabled(app, id).unwrap_or(false)
         }
         "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => false,
-        _ if filmcraft_engine::find_command(id).is_some() => app.session.is_enabled(id),
+        _ if filmcraft_engine::find_command(id).is_some() || filmcraft_engine::presets::is_apply_command(id) => app.session.is_enabled(id),
         _ => true,
     };
     (enabled, checked)

@@ -96,6 +96,24 @@ the Markers menu and in `shortcuts.list`; the Keyboard Shortcuts dialog names th
 Tests: `crates/engine/src/marker_color_commands.rs` and
 `crates/ui-egui/tests/it/marker_color_keys_ui.rs`.
 
+## Effect preset commands
+
+Edit ▸ Keyboard Shortcuts lists every effect preset, built-in or saved, by its name under
+**Presets**, unbound in every built-in set. A key bound to one applies the preset to the selected
+clips, once per press however long it is held. The command is `presets.apply.<name>`: the name
+lower-cased, with every run of other characters as one `-` (`Blur In (Short)` is
+`presets.apply.blur-in-short`). It also runs from the CLI, the control channel and MCP. The first
+1000 presets are listed; the others run by id only.
+
+- The list follows the library: saving, renaming, deleting, importing and scanning update it. The
+  id follows the name, so after a rename or delete the old key does nothing until a preset has
+  that name again.
+- Save and Rename refuse a name without a letter or digit, and one that differs from another
+  preset's only in case or punctuation (`Fade-In` beside `Fade In`), because both would have one id.
+- Preset files keep the names they come with. Where those give one id, the presets after the first
+  are numbered in library order (`presets.apply.fade-in.2`); removing one of them renumbers the
+  ones after it.
+
 ## Skipped Premiere default shortcuts
 
 | Premiere command (key, scope) | Reason |

@@ -757,3 +757,140 @@ fn a_preset_without_a_point_places_it_like_a_new_effect() {
     assert_eq!(points(b), applied, "presets.apply");
     assert_eq!(points(c), applied, "presets.applyEffect");
 }
+
+/// The preset command ids listed for `query`, as Keyboard Shortcuts lists them.
+fn preset_commands(s: &mut Session, query: &str) -> Vec<String> {
+    let r = s.execute("shortcuts.list", json!({"query": query})).unwrap();
+    r.as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).filter(|id| crate::presets::is_apply_command(id)).map(str::to_string).collect()
+}
+
+/// #1356: every effect preset is a command, `presets.apply.<name>`, that a key can be bound to and that applies the
+/// preset to the selected clips in one undo step. The commands follow the library, and so does an open dialog's keymap.
+#[test]
+fn every_preset_is_a_shortcut_command() {
+    let (mut s, clips) = demo();
+    assert_eq!(preset_commands(&mut s, "Blur In"), ["presets.apply.blur-in"], "the built-in presets are there from the start");
+    s.state.selection = vec![clips[0]];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let revision = s.shortcuts.revision();
+    s.execute("presets.save", json!({"clip": clips[0].0, "name": "Soft Glow (1)!"})).unwrap();
+    assert_eq!(preset_commands(&mut s, "Soft Glow"), ["presets.apply.soft-glow-1"]);
+    assert_ne!(s.shortcuts.revision(), revision, "the app rebuilds its key map");
+    let info = s.shortcuts.command("presets.apply.soft-glow-1").unwrap();
+    assert_eq!((info.label.as_str(), info.category.as_str()), ("Soft Glow (1)!", "Presets"));
+
+    let bind = json!({"command": "presets.apply.soft-glow-1", "keys": "Cmd+Alt+Shift+G"});
+    s.execute("shortcuts.set", bind).unwrap();
+    let keys = |s: &Session| s.shortcuts.for_command("presets.apply.soft-glow-1").len();
+    assert_eq!(keys(&s), 1);
+    s.state.selection = vec![clips[2]];
+    let blurs = |s: &Session| item(s, clips[2]).effects.iter().filter(|e| e.effect == "gaussian_blur").count();
+    let (before, undo) = (blurs(&s), s.history.undo.len());
+    s.execute("presets.apply.soft-glow-1", json!({})).unwrap();
+    assert_eq!((blurs(&s), s.history.undo.len()), (before + 1, undo + 1));
+
+    // a deleted preset takes its command along; its key waits for a preset of that name
+    s.execute("presets.delete", json!({"name": "Soft Glow (1)!"})).unwrap();
+    assert!(preset_commands(&mut s, "Soft Glow").is_empty());
+    assert!(s.execute("presets.apply.soft-glow-1", json!({})).is_err());
+    let (keymap, _, _) = s.shortcuts.editing_copy();
+    s.execute("presets.save", json!({"clip": clips[0].0, "name": "Soft Glow (1)!"})).unwrap();
+    assert_eq!(keys(&s), 1, "the key works again");
+    s.shortcuts.accept(keymap, None);
+    assert_eq!(keys(&s), 1, "OK in a Keyboard Shortcuts dialog opened before the preset was saved keeps its command");
+}
+
+/// #2377 review: names that differ only in case or punctuation come to one key (`fade-in`), so Save and Rename refuse
+/// the second one: a key bound to it would apply the first. That holds for the built-in preset a rename brings back.
+#[test]
+fn save_and_rename_refuse_a_name_whose_command_another_preset_has() {
+    let (mut s, clips) = demo();
+    s.state.selection = vec![clips[0]];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let mut run = |cmd: &str, p: serde_json::Value| s.execute(cmd, p).map_err(|e| e.to_string());
+    for name in ["Fade-In", "fade in", "FADE  IN!"] {
+        let e = run("presets.save", json!({"clip": clips[0].0, "name": name})).unwrap_err();
+        assert!(e.contains("`Fade In`") && e.contains("presets.apply.fade-in"), "{e}");
+    }
+    assert!(run("presets.save", json!({"clip": clips[0].0, "name": "???"})).unwrap_err().contains("letter or a digit"));
+    run("presets.save", json!({"clip": clips[0].0, "name": "Glow 2"})).unwrap();
+    assert!(run("presets.rename", json!({"name": "Glow 2", "to": "Fade-In"})).is_err());
+    assert!(run("presets.rename", json!({"name": "Glow 2", "to": "--"})).is_err());
+    run("presets.rename", json!({"name": "Glow 2", "to": "glow-2"})).expect("another spelling of its own name");
+    // exactly a built-in's name takes its place; renamed to another spelling, the built-in would be back beside it
+    run("presets.save", json!({"clip": clips[0].0, "name": "Fade In"})).unwrap();
+    assert!(run("presets.rename", json!({"name": "Fade In", "to": "fade-in"})).unwrap_err().contains("`Fade In`"));
+    run("presets.rename", json!({"name": "Fade In", "to": "Mine"})).unwrap();
+    let mut names: Vec<String> = s.presets.user.iter().map(|p| p.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["Mine", "glow-2"], "a refused name changes nothing");
+    // a preset saved under such a name before the check can still be saved over
+    let mut old = s.presets.user[0].clone();
+    old.name = "Fade-In".into();
+    s.presets.user.push(old);
+    s.execute("presets.save", json!({"clip": clips[0].0, "name": "Fade-In"})).unwrap();
+}
+
+/// #2377 review: preset files bring the names they have, so one file can hold several that come to one key. Each is
+/// imported with a command of its own, and that command applies it and no other.
+#[test]
+fn presets_from_files_each_get_a_command_of_their_own() {
+    let fs = Arc::new(MemFs::default());
+    let mut s = Session::new(fs.clone());
+    s.execute("presets.export", json!({"path": "/one.json", "names": ["Fade In"]})).unwrap();
+    let mut file: serde_json::Value = serde_json::from_slice(&fs.read_file("/one.json").unwrap()).unwrap();
+    let names = ["Fade-In", "fade in", "???"];
+    let preset = file["presets"][0].clone();
+    file["presets"] = names
+        .iter()
+        .map(|n| {
+            let mut p = preset.clone();
+            p["name"] = json!(n);
+            p
+        })
+        .collect();
+    fs.write_file("/three.json", &serde_json::to_vec(&file).unwrap()).unwrap();
+    let r = s.execute("presets.import", json!({"path": "/three.json"})).unwrap();
+    assert_eq!(r["imported"], json!(names));
+    let table = |s: &Session| -> Vec<(String, String)> {
+        let all = crate::presets::shortcut_commands(&s.presets);
+        all.into_iter().map(|c| (c.label, c.id)).filter(|(name, _)| name == "Fade In" || names.contains(&name.as_str())).collect()
+    };
+    let listed = table(&s);
+    let ids: std::collections::BTreeSet<&String> = listed.iter().map(|(_, id)| id).collect();
+    assert_eq!((listed.len(), ids.len()), (4, 4), "{listed:?}");
+    assert_eq!(listed[0], ("Fade In".to_string(), "presets.apply.fade-in".to_string()), "the built-in preset keeps its id");
+    for (name, id) in &listed {
+        assert_eq!(crate::presets::preset_for_command(&s.presets, id).as_ref(), Some(name));
+        assert!(s.shortcuts.command(id).is_some_and(|c| c.label == *name), "{id}");
+    }
+    // importing the file again leaves the ids, and the keys bound to them, where they were
+    s.execute("presets.import", json!({"path": "/three.json"})).unwrap();
+    assert_eq!(table(&s), listed);
+}
+
+/// Presets in the library folder get their commands at start-up and with the scan that finds them, and a key bound to
+/// one is still bound after a restart, when the saved keys are read before the presets.
+#[test]
+fn library_presets_have_commands_and_keep_their_keys_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = || {
+        let mut s = Session::default();
+        s.start_autosave(crate::autosave::AutosaveConfig::new(dir.path())).unwrap();
+        s
+    };
+    let id = "presets.apply.sample-black-and-white";
+    let mut s = start();
+    assert!(preset_commands(&mut s, "Sample Black").is_empty());
+    let file = s.presets.library_dir().unwrap().join("sample.prfpset");
+    std::fs::write(&file, SAMPLE_PRFPSET_XML).unwrap();
+    s.execute("presets.scan", json!({})).unwrap();
+    assert_eq!(preset_commands(&mut s, "Sample Black"), [id]);
+    s.execute("shortcuts.set", json!({"command": id, "keys": "Cmd+Alt+Shift+G"})).unwrap();
+    drop(s);
+    let mut s = start();
+    assert_eq!(s.shortcuts.for_command(id).len(), 1);
+    std::fs::remove_file(&file).unwrap();
+    s.execute("presets.scan", json!({})).unwrap();
+    assert!(preset_commands(&mut s, "Sample Black").is_empty());
+}

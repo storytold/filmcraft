@@ -907,7 +907,12 @@ impl Session {
             tts_preview: None,
             tts_cache: Default::default(),
             trim_play: Default::default(),
-            shortcuts: shortcuts::Shortcuts::new(),
+            shortcuts: {
+                // one command per built-in effect preset (#1356); the user's join in `start_autosave`
+                let mut keys = shortcuts::Shortcuts::new();
+                keys.set_dynamic(presets::shortcut_commands(&presets::PresetLibrary::default()));
+                keys
+            },
             offline: Default::default(),
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
@@ -976,6 +981,7 @@ impl Session {
         self.media.set_use_proxies(self.prefs.media.enable_proxies);
         self.shortcuts.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
+        self.shortcuts.set_dynamic(presets::shortcut_commands(&self.presets));
         self.caption_style_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
@@ -1133,6 +1139,12 @@ impl Session {
 
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
+        // `presets.apply.<name>`, a preset's own command (#1356), is `presets.apply` with that preset
+        if let Some(preset) = presets::preset_for_command(&self.presets, id) {
+            let mut p = params.as_object().cloned().unwrap_or_default();
+            p.insert("preset".into(), Value::String(preset));
+            return self.execute("presets.apply", Value::Object(p));
+        }
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
@@ -1198,6 +1210,11 @@ impl Session {
         }
         if self.exec_depth == 0 {
             source_monitor::track_history(self);
+        }
+        // The preset commands follow the preset library (#1356), also after an error: a library that
+        // could not be written has changed in memory.
+        if matches!(id, "presets.save" | "presets.delete" | "presets.rename" | "presets.import" | "presets.scan") {
+            self.shortcuts.set_dynamic(presets::shortcut_commands(&self.presets));
         }
         // source graphics: an edited instance updates the shared layers and the other instances;
         // the clip the command names identifies that instance
@@ -1277,6 +1294,7 @@ impl Session {
 
     /// Whether the command can run on the current selection (what the menus show).
     pub fn is_enabled(&self, id: &str) -> bool {
+        let id = if presets::is_apply_command(id) { "presets.apply" } else { id };
         commands::find(id).is_some_and(|c| (c.enabled)(self).is_ok())
     }
 

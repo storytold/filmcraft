@@ -16,7 +16,8 @@
 //!
 //! Commands: `presets.list`, `presets.save`, `presets.apply` (undoable), `presets.applyEffect`
 //! (undoable; applies a preset onto one effect already on a clip), `presets.delete`,
-//! `presets.rename`, `presets.export`, `presets.import`.
+//! `presets.rename`, `presets.export`, `presets.import`. Each preset also has a command of its own,
+//! `presets.apply.<name>`, that a key can be bound to ([`shortcut_commands`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -386,6 +387,10 @@ impl PresetLibrary {
         v.extend(self.user.iter().cloned());
         v
     }
+    /// The names of [`Self::all`], in its order.
+    fn names(&self) -> Vec<String> {
+        names_with(&self.user.iter().map(|p| p.name.as_str()).collect::<Vec<_>>())
+    }
     pub fn find(&self, name: &str) -> Option<EffectPreset> {
         let needle = name.trim();
         // 1. Exact match in user presets or built-in presets
@@ -442,6 +447,13 @@ impl PresetLibrary {
 
         None
     }
+}
+
+/// The names of the built-in presets that `user` presets do not take the place of, then `user`'s.
+fn names_with(user: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = builtin_presets().into_iter().map(|b| b.name).filter(|b| !user.contains(&b.as_str())).collect();
+    v.extend(user.iter().map(|n| n.to_string()));
+    v
 }
 
 /// Ensure a preset name does not collide with existing presets by appending a counter.
@@ -622,6 +634,94 @@ fn preset(name: &str, description: &str, keyframes: KeyframeMode, secs: f64, eff
         effects,
         builtin: true,
     }
+}
+
+/// Prefix of the command that applies one preset (#1356): `presets.apply.<name>`, the name
+/// lower-cased with every run of other characters as one `-` (`Blur In (Short)` →
+/// `presets.apply.blur-in-short`).
+pub const APPLY_PREFIX: &str = "presets.apply.";
+
+/// Presets listed in Keyboard Shortcuts: a keymap holds 4096 commands, and a large preset library must
+/// not push the app's own out of it. A preset past these still runs by its id.
+const MAX_LISTED: usize = 1000;
+
+/// The key of a preset name in its command id.
+pub fn command_key(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Whether `id` applies one preset.
+pub fn is_apply_command(id: &str) -> bool {
+    id.starts_with(APPLY_PREFIX)
+}
+
+/// The command id of every preset with the preset's name, built-in presets first, then the user's in
+/// library order. The ids are unique: names that give the same key (`Fade In` and `Fade-In`, from
+/// preset files) are numbered after the first (`fade-in`, `fade-in.2`), and a name without a letter
+/// or digit counts as `preset`. A key never holds a `.`, so a number cannot meet another name's key.
+/// Listing and running a command both read this table, so a key runs the preset it is listed with.
+fn command_ids(lib: &PresetLibrary) -> Vec<(String, String)> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    lib.names()
+        .into_iter()
+        .map(|name| {
+            let mut key = command_key(&name);
+            if key.is_empty() {
+                key = "preset".into();
+            }
+            let n = seen.entry(key.clone()).or_insert(0);
+            *n += 1;
+            let id = if *n == 1 { format!("{APPLY_PREFIX}{key}") } else { format!("{APPLY_PREFIX}{key}.{n}") };
+            (id, name)
+        })
+        .collect()
+}
+
+/// One bindable command per preset (#1356), listed in Keyboard Shortcuts under "Presets" by the
+/// preset's name, so a key or a hardware controller can apply a preset to the selected clips.
+pub fn shortcut_commands(lib: &PresetLibrary) -> Vec<crate::shortcuts::CommandInfo> {
+    command_ids(lib)
+        .into_iter()
+        .take(MAX_LISTED)
+        .map(|(id, name)| {
+            let mut c = crate::shortcuts::CommandInfo::new(&id, &name, &[], None);
+            c.category = "Presets".into();
+            c
+        })
+        .collect()
+}
+
+/// The preset a `presets.apply.<name>` command applies.
+pub fn preset_for_command(lib: &PresetLibrary, id: &str) -> Option<String> {
+    if !is_apply_command(id) {
+        return None;
+    }
+    command_ids(lib).into_iter().find(|(i, _)| i == id).map(|(_, name)| name)
+}
+
+/// Whether a preset can be named `name` in Save and Rename: it needs a letter or digit, and a command
+/// id no other preset has, or the key bound to one could come to apply the other. `others` are the
+/// names of the other presets, as they will be with `name` in place.
+fn check_command_name(cmd: &str, name: &str, others: &[String]) -> Result<()> {
+    let key = command_key(name);
+    if key.is_empty() {
+        return Err(bad(cmd, "a preset name needs a letter or a digit"));
+    }
+    if let Some(other) = others.iter().find(|o| *o != name && command_key(o) == key) {
+        return Err(bad(
+            cmd,
+            format!("the preset `{other}` already has this shortcut id (`{APPLY_PREFIX}{key}`): choose a name that differs in more than case or punctuation"),
+        ));
+    }
+    Ok(())
 }
 
 /// Presets that ship with FilmCraft (original work: parameter values chosen by us).
@@ -918,6 +1018,10 @@ fn clip_size(s: &Session, it: &TrackItem) -> (u32, u32) {
 /// Engine command handler to save an effect preset from selected clip.
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad("presets.save", "need a `name`"))?.to_string();
+    // saving over a preset keeps the id it has, even one from before the names were checked
+    if !s.presets.user.iter().any(|x| x.name == name) {
+        check_command_name("presets.save", &name, &s.presets.names())?;
+    }
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let clip = clip_p(p, "clip")
         .or_else(|| s.state.selection.iter().copied().find(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind == TrackKind::Video)))
@@ -949,8 +1053,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     if s.presets.is_library_preset(&name) {
         return Err(bad("presets.save", format!("`{name}` is part of the preset library and cannot be overwritten")));
     }
-    s.presets.user.retain(|x| x.name != name);
-    s.presets.user.push(preset);
+    // in place, so saving over a preset keeps the library's order, which numbers the command ids
+    merge_by_key(&mut s.presets.user, vec![preset], |x| x.name.clone());
     s.presets.persist().map_err(EngineError::Other)?;
     Ok(out)
 }
@@ -1221,6 +1325,9 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     if s.presets.user.iter().any(|x| x.name == to) {
         return Err(bad("presets.rename", format!("a preset named `{to}` exists")));
     }
+    // against the names after the rename: a built-in preset whose place the renamed one had comes back
+    let renamed: Vec<&str> = s.presets.user.iter().map(|x| if x.name == name { to.as_str() } else { x.name.as_str() }).collect();
+    check_command_name("presets.rename", &to, &names_with(&renamed))?;
     let pr = s.presets.user.iter_mut().find(|x| x.name == name).ok_or_else(|| bad("presets.rename", "no such user preset"))?;
     pr.name = to;
     s.presets.persist().map_err(EngineError::Other)?;

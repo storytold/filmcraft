@@ -469,6 +469,8 @@ pub struct Shortcuts {
     external: Vec<CommandInfo>,
     /// Overrides the app fixes for keys it owns itself; folded into [`Self::overrides_for_current`].
     fixed: Overrides,
+    /// Commands made from data: one per effect preset ([`Self::set_dynamic`]).
+    dynamic: Vec<CommandInfo>,
     dir: Option<PathBuf>,
     /// Why the `profiles.json` in `dir` could not be read: it is left alone, so nothing is saved over it this session.
     unreadable: Option<String>,
@@ -511,6 +513,7 @@ impl Shortcuts {
             revision: 0,
             external: Vec::new(),
             fixed: Overrides::new(),
+            dynamic: Vec::new(),
             dir: None,
             unreadable: None,
             builtins: Vec::new(),
@@ -650,7 +653,8 @@ impl Shortcuts {
             }
         }
         self.before_preview = None;
-        self.keymap = keymap;
+        // the dialog's copy has the commands of when it opened; presets may have come or gone since
+        self.keymap = self.with_current_commands(&keymap);
         if let Some(profiles) = profiles {
             self.profiles = profiles;
         }
@@ -863,7 +867,29 @@ impl Shortcuts {
                 v.push(e.clone());
             }
         }
+        // their ids have a prefix of their own and are unique, so none is looked up here
+        v.extend(self.dynamic.iter().cloned());
         v
+    }
+
+    /// Replace the commands made from data (one per effect preset). They have no default keys, so the
+    /// built-in sets stay as they are. A key bound to a command that is gone stays in its set and
+    /// works again when the command comes back.
+    pub fn set_dynamic(&mut self, cmds: Vec<CommandInfo>) {
+        let same = |a: &CommandInfo, b: &CommandInfo| a.id == b.id && a.label == b.label;
+        if self.dynamic.len() == cmds.len() && self.dynamic.iter().zip(&cmds).all(|(a, b)| same(a, b)) {
+            return;
+        }
+        self.dynamic = cmds;
+        self.keymap = self.with_current_commands(&self.keymap);
+        self.before_preview = self.before_preview.as_ref().map(|k| self.with_current_commands(k));
+        self.refresh();
+    }
+
+    /// `keymap`'s bindings over the commands as they are now.
+    fn with_current_commands(&self, keymap: &Keymap) -> Keymap {
+        let platform = keymap.platform();
+        Keymap::new(self.catalog_for(platform), scopes(), platform).with_overrides(keymap.overrides().clone())
     }
 
     pub fn command(&self, id: &str) -> Option<CommandInfo> {

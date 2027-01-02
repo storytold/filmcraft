@@ -835,3 +835,24 @@ fn select_find_box_focuses_the_effects_search() {
     let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(focus.as_array().is_some_and(|ids| ids.iter().any(|id| id == "effects.search")), "the search field has the keyboard: {focus}");
 }
+
+/// #1356: a key bound to a preset saved while the app runs applies that preset to the selected clips.
+#[test]
+fn a_preset_shortcut_applies_the_preset() {
+    let mut d = Driver::new();
+    let clips = d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.id).collect::<Vec<_>>();
+    let (first, target) = (clips[0], clips[2]);
+    d.exec("timeline.select", json!({"clips": [first.0]}));
+    d.exec("effects.apply", json!({"effect": "gaussian_blur"}));
+    d.exec("presets.save", json!({"clip": first.0, "name": "Dream"}));
+    d.exec("shortcuts.set", json!({"command": "presets.apply.dream", "keys": "Alt+Shift+F9"}));
+    d.exec("timeline.select", json!({"clips": [target.0]}));
+    d.focus("Timeline");
+    let blurs = |d: &mut Driver| {
+        let q = d.app().session.active_sequence().unwrap();
+        q.find_item(target).unwrap().1.effects.iter().filter(|e| e.effect == "gaussian_blur").count()
+    };
+    let before = blurs(&mut d);
+    d.key("Alt+Shift+F9");
+    assert_eq!(blurs(&mut d), before + 1, "{}", d.app().ui.status);
+}

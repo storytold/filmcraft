@@ -113,6 +113,8 @@ impl FilmcraftApp {
             FirePhase::Repeat if is_transport(id) => return true,
             // A held Ctrl+V pastes once: a repeat would paste the same clips again.
             FirePhase::Repeat if id.starts_with("edit.paste") => return true,
+            // A held preset key applies its preset once: a repeat would add the preset's effects again.
+            FirePhase::Repeat if filmcraft_engine::presets::is_apply_command(id) => return true,
             _ => {}
         }
         // Backspace in the History panel is its Delete Redoable Actions (it asks first), not the timeline's Clear.
@@ -263,6 +265,23 @@ mod tests {
         assert!(first > start, "the press steps");
         press(&mut app, &ctx, "playhead.stepForward", FirePhase::Repeat);
         assert!(app.session.playhead() > first, "a repeat steps again");
+    }
+
+    /// A held key bound to an effect preset applies it once: each repeat would stack the preset's effects again.
+    #[test]
+    fn a_held_preset_key_applies_the_preset_once() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        let clip = app.session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        app.session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let undo = |app: &FilmcraftApp| app.session.history.undo.len();
+        let before = undo(&app);
+        press(&mut app, &ctx, "presets.apply.blur-in", FirePhase::Press);
+        assert_eq!(undo(&app), before + 1, "the press applies the preset: {}", app.ui.status);
+        for _ in 0..3 {
+            press(&mut app, &ctx, "presets.apply.blur-in", FirePhase::Repeat);
+        }
+        assert_eq!(undo(&app), before + 1, "the repeats apply nothing");
     }
 
     /// With the preference on and nothing selected, Ripple Delete removes the targeted clip under the playhead once per
