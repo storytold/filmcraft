@@ -68,6 +68,76 @@ fn create_attach_toggle_renders_the_same_picture() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn background_proxies_are_attached_without_a_ui_frame_loop() {
+    // headless sessions (CLI, MCP) never call `poll_persistence`: commands alone must attach them (#4145)
+    let root = tmp_dir("proxy-headless");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::OceanSunset, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let r = s.execute("media.createProxies", json!({"items": [items[0].0], "preset": "prores_proxy_half"})).unwrap();
+    let out = r["outputs"][0]["path"].as_str().unwrap().to_string();
+    let job = json!(r["job"]["job"].as_u64().or_else(|| r["job"].as_u64()).unwrap_or_else(|| panic!("{r}")));
+    let t0 = std::time::Instant::now();
+    while !s.execute("jobs.list", json!({})).unwrap().as_array().unwrap().iter().any(|j| j["id"] == job && j["finished"] == true) {
+        assert!(t0.elapsed().as_secs() < 120, "job never finished");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.execute("sequence.inspect", json!({})).unwrap();
+    assert!(s.media_jobs.is_empty());
+    let m = s.project.item(items[0]).unwrap().as_media().unwrap().clone();
+    assert_eq!(m.proxy, Some(filmcraft_project::MediaRef::File { path: out }), "attached by the next command");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A proxy job of the old document must not attach to the reopened one, whose items keep their ids,
+/// when a later command finally sees it end (#4145).
+#[test]
+fn reopening_the_project_drops_a_pending_proxy_job() {
+    use std::sync::atomic::Ordering;
+    let root = tmp_dir("proxy-reopen");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::OceanSunset, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let project = root.join("reopen.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": project})).unwrap();
+    let proxy_file = root.join("proxy.mov");
+    make_movie(&proxy_file, DemoScene::OceanSunset, W, H, 12);
+    // a proxy job on the item, still running until the test stores `finished` in its progress
+    let pending = |s: &mut Session, id: u64| {
+        let job = crate::Job::new(id, "Create Proxies".into(), crate::JobKind::Other);
+        let progress = job.progress.clone();
+        s.jobs.push(job);
+        let output = job_output(s, items[0], &proxy_file);
+        let outputs = std::sync::Arc::new(std::sync::Mutex::new(vec![output]));
+        s.media_jobs.push(crate::proxies::PendingJob {
+            job: id,
+            on_done: crate::proxies::OnDone::AttachProxies,
+            outputs,
+            started_from: Vec::new(),
+            epoch: s.document_epoch,
+        });
+        progress
+    };
+    let proxy = |s: &Session| s.project.item(items[0]).unwrap().as_media().unwrap().proxy.clone();
+    // control: left alone, the job's proxy is attached by the first command after it ends
+    let progress = pending(&mut s, 9001);
+    s.execute("sequence.inspect", json!({})).unwrap();
+    assert_eq!(proxy(&s), None, "still running");
+    progress.finished.store(true, Ordering::Relaxed);
+    s.execute("sequence.inspect", json!({})).unwrap();
+    assert!(proxy(&s).is_some(), "attached once it ended");
+    // the saved project (no proxy) is reopened while another such job runs
+    let progress = pending(&mut s, 9002);
+    s.execute("file.open", json!({"path": project})).unwrap();
+    assert_eq!(proxy(&s), None);
+    progress.finished.store(true, Ordering::Relaxed);
+    s.execute("sequence.inspect", json!({})).unwrap();
+    assert!(s.media_jobs.is_empty());
+    assert_eq!(proxy(&s), None, "the reopened project got the old job's proxy");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// #1831: proxies asked for while another job runs wait their turn, one at a time in the order they
 /// were asked for, instead of all encoding at once.
 #[test]
