@@ -127,7 +127,10 @@ fn a_bound_clip_transform_shortcut_shows_handles_for_the_selected_picture() {
     d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
     d.exec("shortcuts.set", json!({"command": "view.showClipTransform", "keys": "Shift+F9"}));
     d.ok("ui.set", json!({"tool": "razor", "focused": "Timeline"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
     d.frames(2);
+    assert_eq!(d.app().ui.keys.maximized, Some(filmcraft_ui_egui::dock::PanelKind::Timeline));
+    assert!(d.find("program.picture").is_none());
     assert!(d.find("program.transform").is_none());
     let undo = d.undo_len();
     d.ok("ui.key", json!({"key": "Shift+F9"}));
@@ -135,6 +138,7 @@ fn a_bound_clip_transform_shortcut_shows_handles_for_the_selected_picture() {
     assert_eq!(d.selected_effect(), json!({"clip": clip, "effect": "motion", "instance": 0}));
     assert_eq!(d.harness.state().ui.tool, Tool::Selection);
     assert_eq!(d.harness.state().ui.focused, filmcraft_ui_egui::dock::PanelKind::Program);
+    assert_eq!(d.app().ui.keys.maximized, None, "the Timeline must not obscure the Program handles");
     d.rect("program.transform.handle.2");
     assert_eq!(d.undo_len(), undo, "showing handles does not edit the clip");
 
@@ -144,6 +148,34 @@ fn a_bound_clip_transform_shortcut_shows_handles_for_the_selected_picture() {
     assert_ne!(response["ok"], json!(true), "a command with no selected picture must fail");
     d.frames(2);
     assert!(d.find("program.transform").is_none());
+}
+
+#[test]
+fn showing_clip_transform_requires_a_picture_in_multicam_view() {
+    let mut d = Driver::demo();
+    let (clip, _) = d.first_clip();
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    d.ok("ui.menu.invoke", json!({"id": "multicam.toggleView", "params": {"enabled": true}}));
+    d.exec("multicam.showPreviewMonitor", json!({"enabled": false}));
+    d.ok("ui.set", json!({"tool": "razor", "focused": "Timeline"}));
+    d.frames(2);
+    assert!(d.app().ui.program.multicam);
+    assert!(d.find("program.picture").is_none());
+    assert_eq!(d.selected_effect(), Value::Null);
+    let undo = d.undo_len();
+    let response = d.call("ui.menu.invoke", json!({"id": "view.showClipTransform"}));
+    assert_eq!(response["ok"], json!(false), "{response}");
+    assert_eq!(d.selected_effect(), Value::Null);
+    assert_eq!(d.app().ui.tool, Tool::Razor);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline);
+    assert!(d.find("program.transform").is_none());
+    assert_eq!(d.undo_len(), undo);
+
+    d.exec("multicam.showPreviewMonitor", json!({"enabled": true}));
+    let result = d.ok("ui.menu.invoke", json!({"id": "view.showClipTransform"}));
+    assert_eq!(result, json!({"clip": clip, "effect": "motion"}));
+    d.frames(3);
+    d.rect("program.transform.handle.2");
 }
 
 #[test]

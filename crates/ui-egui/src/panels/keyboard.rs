@@ -823,6 +823,9 @@ fn show_clip_transform(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Va
     if app.mask_pen.is_some() || crate::panels::eyedropper::is_armed(app) || app.ui.gfx_edit.is_some() {
         return Err("Finish the current canvas edit before showing clip transform handles".into());
     }
+    if app.ui.program.multicam && !app.session.state.multicam_view.show_preview {
+        return Err("Show the multi-camera preview monitor before showing clip transform handles".into());
+    }
     let seq = app.session.active_sequence().ok_or("no sequence open")?;
     let mut pictures = seq
         .video_tracks
@@ -840,6 +843,10 @@ fn show_clip_transform(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Va
     let id = clip.id.0;
     app.session.execute("effects.select", json!({"clip": id, "effect": "motion"})).map_err(|e| e.to_string())?;
     crate::panels::graphics::select_tool(app, ctx, crate::state::Tool::Selection);
+    // Another maximized panel would hide the Program picture and its handles.
+    if app.ui.keys.maximized.is_some_and(|p| p != PanelKind::Program) {
+        app.ui.keys.maximized = None;
+    }
     app.show_panel(PanelKind::Program);
     Ok(json!({"clip": id, "effect": "motion"}))
 }

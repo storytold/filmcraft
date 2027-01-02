@@ -85,7 +85,9 @@ Frame has no default key; the Premiere preset moves Shift+E to Export Frame and 
 In Edit ▸ Keyboard Shortcuts…, bind **Show Clip Transform Handles** (`view.showClipTransform`)
 to a key of your choice. With one visible, unlocked video clip selected at the playhead, press it
 to activate the clip's Motion handles in the Program monitor, the same controls reached by
-double-clicking the picture. This switches to the Selection tool and brings Program forward.
+double-clicking the picture. This switches to the Selection tool and brings Program forward,
+restoring the layout if another panel is maximized. In Multi-Camera View, enable the preview
+monitor first so the handles have a picture to appear on.
 An accompanying linked audio clip is fine; multiple selected pictures at the playhead must be
 narrowed to one. No default binding is assigned. This opens the position, scale, rotation and
 anchor handles; it does not apply a crop effect or modify the clip.
