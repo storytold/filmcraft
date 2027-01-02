@@ -38,6 +38,12 @@ log = { workspace = true }
 web-time = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp"] }
 
+# The H.264 encoder builds a rayon thread pool when `threads` is on, and
+# `ThreadPoolBuilder::build` cannot spawn on wasm32: the feature is enabled here rather than
+# in the workspace entry so the browser build takes craft-video's single-threaded path.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-video = { workspace = true, features = ["threads"] }
+
 [dev-dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 filmcraft-testkit = { workspace = true }
