@@ -200,6 +200,15 @@ pub(crate) const FEATURES: &[ForkFeature] = &[
         panels: ALL_PANELS,
     },
     ForkFeature {
+        id: "script-media-links",
+        category: ForkCategory::Script,
+        title: "Script B-roll media links and shooting plan",
+        description: "Link project media to script lines by selection or drag and drop, review the cumulative shooting plan with missing-media status, and insert the linked B-roll on a dedicated track in one undo step.",
+        commands: &["script.linkMedia", "script.unlinkMedia", "script.shootingPlan", "script.insertMedia"],
+        workspaces: &[],
+        panels: ALL_PANELS,
+    },
+    ForkFeature {
         id: "teleprompter",
         category: ForkCategory::Script,
         title: "Teleprompter",

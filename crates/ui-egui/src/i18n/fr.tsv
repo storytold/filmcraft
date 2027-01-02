@@ -4191,3 +4191,23 @@
 	Create or update one timeline marker per non-empty script line at its target timing; manual markers stay	Créer ou mettre à jour un marqueur de timeline par ligne non vide du script à son timing cible ; les marqueurs manuels restent
 	Choose Active sequence or one sequence to create outputs	Choisir la séquence active ou une séquence pour créer des sorties
 	Preview and update markers, captions and text clips generated from this script; edited outputs need a choice	Aperçu puis mise à jour des marqueurs, sous-titres et clips texte générés depuis ce script ; les sorties retouchées demandent un choix
+	Linked media to script line	Média lié à la ligne du script
+	Inserted {inserted} linked clip(s); {missing} missing, {skipped} skipped, {shorter} shorter than target	Clips liés insérés : {inserted} ; {missing} manquant(s), {skipped} ignoré(s), {shorter} plus court(s) que la cible
+	No linked media	Aucun média lié
+	Linked media: {name}	Média lié : {name}
+	Missing media: {name}	Média manquant : {name}
+	{lines} lines · {broll} B-roll · {linked} linked · {missing} missing	{lines} lignes · {broll} B-roll · {linked} liés · {missing} manquants
+	Media: {name}	Média : {name}
+	Link media	Lier un média
+	Link the selected Project clip to the selected script line	Lier le clip sélectionné dans le projet à la ligne du script sélectionnée
+	Unlink media	Délier le média
+	Clear the media linked to the selected script line	Effacer le média lié à la ligne du script sélectionnée
+	Shooting plan	Plan de tournage
+	Review the script timing and linked media as a shooting plan	Consulter le minutage du script et les médias liés sous forme de plan de tournage
+	Insert linked media	Insérer les médias liés
+	Insert the linked media of each script line on the B-roll track at its target timing; creates the B-roll track if needed	Insérer le média lié de chaque ligne du script sur la piste B-roll à son timing cible ; crée la piste B-roll si nécessaire
+	Link media to this script line	Lier le média à cette ligne du script
+	Script B-roll media links and shooting plan	Liens de médias B-roll et plan de tournage
+	Link project media to script lines by selection or drag and drop, review the cumulative shooting plan with missing-media status, and insert the linked B-roll on a dedicated track in one undo step.	Lier des médias du projet aux lignes du script par sélection ou glisser-déposer, consulter le plan de tournage cumulé avec l'état des médias manquants et insérer les B-roll liés sur une piste dédiée en une seule étape d'annulation.
+	{start} s – {end} s	{start} s – {end} s
+	{time} · {heading} — {status}	{time} · {heading} — {status}

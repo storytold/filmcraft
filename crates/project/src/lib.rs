@@ -54,8 +54,8 @@ pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
 pub use multicam::{Camera, MergedClip, MulticamAudio, MulticamSel, MulticamSource};
 pub use narration::{Narration, VocalPitch};
 pub use script::{
-    ScriptClipLink, ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptMode,
-    ScriptOutputStamp, ScriptSlate, ScriptSlateId, ScriptTake, ScriptTakeId,
+    ScriptClipLink, ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptMediaLink,
+    ScriptMode, ScriptOutputStamp, ScriptSlate, ScriptSlateId, ScriptTake, ScriptTakeId,
 };
 pub use transcript::{Speaker, Transcript, Word};
 

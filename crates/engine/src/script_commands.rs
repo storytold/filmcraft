@@ -6,14 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use filmcraft_project::{
     BinId, Caption, CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaIdentity, MediaRef, ParamValue, Project,
-    ScriptClipLink, ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptMode,
-    ScriptOutputStamp, ScriptSlate, ScriptSlateId, ScriptTake, ScriptTakeId, Sequence, TrackId,
+    ScriptClipLink, ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptMediaLink,
+    ScriptMode, ScriptOutputStamp, ScriptSlate, ScriptSlateId, ScriptTake, ScriptTakeId, Sequence, Track, TrackId, TrackKind,
 };
-use filmcraft_time::{FrameRate, Tick};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, NamedKeys, always, bad};
+use crate::commands::{CommandSpec, ItemPlacement, NamedKeys, always, bad, place_item};
 use crate::{Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -42,7 +42,7 @@ fn source_identity(project: &Project, source: ItemId) -> Option<MediaIdentity> {
     project.resolve_media(source).and_then(|(_, clip, _)| clip.identity)
 }
 
-fn allowed_source(project: &Project, source: ItemId, cmd: &str) -> Result<(String, Option<MediaIdentity>)> {
+pub(crate) fn allowed_source(project: &Project, source: ItemId, cmd: &str) -> Result<(String, Option<MediaIdentity>)> {
     let Some(it) = project.item(source) else { return Err(bad(cmd, "source item does not exist")) };
     match &it.kind {
         ItemKind::Media(_) => {}
@@ -76,7 +76,7 @@ fn create(s: &mut Session, p: &Value, import: bool) -> Result<Value> {
         let mut doc = ScriptDocument::new();
         for _ in 0..=ScriptDocument::LEADING_SETUP_ROWS {
             let id = ScriptLineId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
-            doc.lines.push(ScriptLine { id, text: String::new(), element: None, scene: None, page: None, role: None, target_seconds: None });
+            doc.lines.push(ScriptLine { id, text: String::new(), element: None, scene: None, page: None, role: None, target_seconds: None, media: None });
         }
         doc
     };
@@ -181,6 +181,11 @@ fn paste_section(s: &mut Session, p: &Value) -> Result<Value> {
             let old = line.id;
             line.id = ScriptLineId(draft.alloc_id().map_err(|error| bad(cmd, error))?);
             line_ids.insert(old, line.id);
+            if let Some(link) = &mut line.media
+                && link.source.is_some_and(|source| allowed_source(project, source, cmd).is_err())
+            {
+                link.source = None;
+            }
         }
         let first = fragment.lines.first().map(|line| line.id.0).unwrap_or_default();
         let last = fragment.lines.last().map(|line| line.id.0).unwrap_or_default();
@@ -281,6 +286,7 @@ fn paste_text(s: &mut Session, p: &Value) -> Result<Value> {
             page: old.and_then(|line| line.page.clone()),
             role: old.and_then(|line| line.role.clone()),
             target_seconds: old.and_then(|line| line.target_seconds),
+            media: old.and_then(|line| line.media.clone()),
         });
         element = element.map(ScriptElement::following);
     }
@@ -354,7 +360,10 @@ fn split_line(s: &mut Session, p: &Value) -> Result<Value> {
         let role = doc.lines[index].element;
         let element = if after.is_empty() { role.map(ScriptElement::following) } else { role };
         doc.lines[index].text = before.to_owned();
-        doc.lines.insert(index + 1, ScriptLine { id: created, text: after.to_owned(), element, scene: None, page: None, role: None, target_seconds: None });
+        doc.lines.insert(
+            index + 1,
+            ScriptLine { id: created, text: after.to_owned(), element, scene: None, page: None, role: None, target_seconds: None, media: None },
+        );
         for take in doc.slates.iter_mut().flat_map(|slate| &mut slate.takes) {
             if take.end_line == line {
                 take.end_line = created;
@@ -565,7 +574,7 @@ fn insert_line(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let created = ScriptLineId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
         let element = index.checked_sub(1).and_then(|i| doc.lines[i].element).map(ScriptElement::following);
-        doc.lines.insert(index, ScriptLine { id: created, text: value, element, scene: None, page: None, role: None, target_seconds: None });
+        doc.lines.insert(index, ScriptLine { id: created, text: value, element, scene: None, page: None, role: None, target_seconds: None, media: None });
         Ok(created)
     })?;
     Ok(json!({"line":created.0}))
@@ -752,6 +761,425 @@ fn set_pacing(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(json!({"defaultSeconds": doc.default_duration_seconds, "roleSeconds": doc.role_durations, "totalSeconds": doc.total_seconds()}))
     })?;
     Ok(summary)
+}
+
+fn optional_ticks(p: &Value, key: &str, cmd: &str) -> Result<Option<Tick>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => {
+            let ticks = value.as_i64().ok_or_else(|| bad(cmd, format!("`{key}` must be an integer tick count or null")))?;
+            if ticks < 0 {
+                return Err(bad(cmd, format!("`{key}` must not be negative")));
+            }
+            Ok(Some(Tick(ticks)))
+        }
+    }
+}
+
+fn link_media(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.linkMedia";
+    let item = item(p, cmd)?;
+    let line_id = ScriptLineId(id(p, "line", cmd)?);
+    let source = ItemId(id(p, "source", cmd)?);
+    let source_in = optional_ticks(p, "sourceIn", cmd)?;
+    let duration = optional_ticks(p, "duration", cmd)?;
+    if duration.is_some_and(|duration| duration <= Tick::ZERO) {
+        return Err(bad(cmd, "`duration` must be a positive tick count"));
+    }
+    let (source_name, identity) = allowed_source(&s.project, source, cmd)?;
+    let view = crate::clip_ops::source_view(s, source).ok_or_else(|| bad(cmd, "source cannot be viewed as media"))?;
+    if source_in.is_some_and(|time| !view.contains(time)) {
+        return Err(bad(cmd, "`sourceIn` is outside the linked media"));
+    }
+    s.edit("Link Script Media", |project, _| {
+        let doc = script_mut(project, item, cmd)?;
+        let row = doc.lines.iter_mut().find(|row| row.id == line_id).ok_or_else(|| bad(cmd, "line does not exist"))?;
+        row.media = Some(ScriptMediaLink { source: Some(source), source_name: source_name.clone(), source_in, duration, source_identity: identity });
+        Ok(())
+    })?;
+    Ok(json!({"line": line_id.0, "source": source.0, "name": source_name}))
+}
+
+fn unlink_media(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.unlinkMedia";
+    let item = item(p, cmd)?;
+    let line_id = ScriptLineId(id(p, "line", cmd)?);
+    s.edit("Unlink Script Media", |project, _| {
+        let row = script_mut(project, item, cmd)?.lines.iter_mut().find(|row| row.id == line_id).ok_or_else(|| bad(cmd, "line does not exist"))?;
+        if row.media.take().is_none() {
+            return Err(bad(cmd, "line has no linked media"));
+        }
+        Ok(())
+    })?;
+    Ok(json!({"line": line_id.0}))
+}
+
+fn link_plan_status(project: &Project, link: &ScriptMediaLink, cmd: &str) -> &'static str {
+    if link.source.is_some_and(|source| allowed_source(project, source, cmd).is_ok()) { "linked" } else { "missing" }
+}
+
+fn shooting_plan(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.shootingPlan";
+    let item_id = item(p, cmd)?;
+    let it = s.project.item(item_id).ok_or_else(|| bad(cmd, "item does not exist"))?;
+    let doc = it.as_script().ok_or_else(|| bad(cmd, "item is not a Script"))?;
+    let name = it.name.clone();
+    let mut lines = Vec::new();
+    let (mut cursor, mut broll, mut broll_linked, mut linked, mut missing, mut unlinked) = (0.0_f64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+    for line in doc.lines.iter().filter(|line| !line.text.trim().is_empty()) {
+        let seconds = doc.line_seconds(line);
+        let start = cursor;
+        cursor += seconds;
+        let is_broll = line.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("B-roll"));
+        let status = match &line.media {
+            None => {
+                unlinked += 1;
+                "unlinked"
+            }
+            Some(link) => {
+                let status = link_plan_status(&s.project, link, cmd);
+                if status == "linked" {
+                    linked += 1;
+                } else {
+                    missing += 1;
+                }
+                status
+            }
+        };
+        if is_broll {
+            broll += 1;
+            if status == "linked" {
+                broll_linked += 1;
+            }
+        }
+        let mut entry = json!({
+            "line": line.id.0,
+            "role": line.role.as_deref(),
+            "text": line.text.trim(),
+            "startSeconds": start,
+            "endSeconds": cursor,
+            "seconds": seconds,
+            "isBroll": is_broll,
+            "status": status,
+        });
+        if let Some(link) = &line.media {
+            entry["sourceName"] = json!(link.source_name);
+            if let Some(source) = link.source {
+                entry["source"] = json!(source.0);
+            }
+            if let Some(source_in) = link.source_in {
+                entry["sourceIn"] = json!(source_in.0);
+            }
+            if let Some(duration) = link.duration {
+                entry["duration"] = json!(duration.0);
+            }
+        }
+        lines.push(entry);
+    }
+    Ok(json!({
+        "item": item_id.0,
+        "name": name,
+        "mode": doc.mode.name(),
+        "totalSeconds": cursor,
+        "counts": {"lines": lines.len(), "broll": broll, "linked": linked, "brollLinked": broll_linked, "missing": missing, "unlinked": unlinked},
+        "lines": lines,
+    }))
+}
+
+enum TrackPlan {
+    Use(TrackId),
+    Create(&'static str),
+}
+
+fn media_track_plan(project: &Project, sequence: ItemId, value: Option<&Value>, video: bool, default_name: &'static str, cmd: &str) -> Result<TrackPlan> {
+    let seq = project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
+    let (tracks, kind, key) = if video { (&seq.video_tracks, "video", "track") } else { (&seq.audio_tracks, "audio", "audioTrack") };
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(match tracks.iter().find(|track| track.name == default_name) {
+            Some(track) => TrackPlan::Use(track.id),
+            None => TrackPlan::Create(default_name),
+        });
+    };
+    if let Some(name) = value.as_str() {
+        if name.eq_ignore_ascii_case("new") {
+            return Ok(TrackPlan::Create(default_name));
+        }
+        let trimmed = name.trim();
+        if let Some(track) = tracks.iter().find(|track| track.name == trimmed) {
+            return Ok(TrackPlan::Use(track.id));
+        }
+        let letter = if video { 'V' } else { 'A' };
+        if let Some(rest) = trimmed.to_ascii_uppercase().strip_prefix(letter).map(str::to_owned)
+            && let Ok(index) = rest.parse::<usize>()
+            && let Some(track) = index.checked_sub(1).and_then(|index| tracks.get(index))
+        {
+            return Ok(TrackPlan::Use(track.id));
+        }
+        return Err(bad(cmd, format!("no {kind} track `{name}` in this sequence")));
+    }
+    if let Some(id) = value.as_u64().map(TrackId).filter(|id| tracks.iter().any(|track| track.id == *id)) {
+        return Ok(TrackPlan::Use(id));
+    }
+    Err(bad(cmd, format!("`{key}` must name a {kind} track id, Vn/An, a track name or \"new\"")))
+}
+
+fn unique_track_name(tracks: &[Track], base: &str) -> String {
+    if !tracks.iter().any(|track| track.name == base) {
+        return base.to_owned();
+    }
+    (2..).map(|n| format!("{base} {n}")).find(|name| !tracks.iter().any(|track| track.name == *name)).unwrap_or_else(|| base.to_owned())
+}
+
+fn ensure_media_track(s: &mut Session, sequence: ItemId, plan: &TrackPlan, video: bool, cmd: &str) -> Result<TrackId> {
+    let base = match plan {
+        TrackPlan::Use(id) => return Ok(*id),
+        TrackPlan::Create(base) => *base,
+    };
+    let kind = if video { TrackKind::Video } else { TrackKind::Audio };
+    s.edit("Create B-roll Track", |project, _| {
+        let id = TrackId(project.alloc_id());
+        let seq = project.sequence_mut(sequence).ok_or(crate::EngineError::NoSequence)?;
+        let tracks = if video { &mut seq.video_tracks } else { &mut seq.audio_tracks };
+        if tracks.len() >= crate::sequence_tools::MAX_TRACKS {
+            return Err(bad(cmd, "the sequence has the maximum number of tracks"));
+        }
+        let name = unique_track_name(tracks, base);
+        tracks.push(Track::new(id, kind, name));
+        Ok(id)
+    })
+}
+
+fn lines_param(p: &Value, cmd: &str) -> Result<Option<BTreeSet<ScriptLineId>>> {
+    let Some(value) = p.get("lines").filter(|value| !value.is_null()) else { return Ok(None) };
+    let list = value.as_array().ok_or_else(|| bad(cmd, "`lines` must be a list of script line ids"))?;
+    if list.is_empty() {
+        return Err(bad(cmd, "`lines` must list at least one script line"));
+    }
+    let mut lines = BTreeSet::new();
+    for value in list {
+        let id = value.as_u64().filter(|id| *id > 0).ok_or_else(|| bad(cmd, "`lines` must be a list of positive script line ids"))?;
+        lines.insert(ScriptLineId(id));
+    }
+    Ok(Some(lines))
+}
+
+struct BrollOptions {
+    video: bool,
+    audio: bool,
+}
+
+struct BrollInsert {
+    line: ScriptLineId,
+    source: ItemId,
+    source_in: Tick,
+    at: Tick,
+    duration: Tick,
+    want_video: bool,
+    want_audio: bool,
+    short: bool,
+}
+
+enum BrollOutcome {
+    Insert(BrollInsert),
+    Missing,
+    Skipped,
+}
+
+fn plan_broll_line(s: &Session, link: &ScriptMediaLink, row: &TimedPlan, options: &BrollOptions, rate: FrameRate, cmd: &str) -> BrollOutcome {
+    let Some(source) = link.source else { return BrollOutcome::Missing };
+    if allowed_source(&s.project, source, cmd).is_err() {
+        return BrollOutcome::Missing;
+    }
+    let (has_video, has_audio) = s.project.source_streams(source);
+    let want_video = options.video && has_video;
+    let want_audio = has_audio && (options.audio || !has_video);
+    if !want_video && !want_audio {
+        return BrollOutcome::Skipped;
+    }
+    let Some(view) = crate::clip_ops::source_view(s, source) else { return BrollOutcome::Missing };
+    let selected = view.selected_range();
+    let source_in = link.source_in.unwrap_or(selected.start);
+    if !view.contains(source_in) {
+        return BrollOutcome::Skipped;
+    }
+    let limit = crate::media_duration(&s.project, &s.media, source);
+    if limit.is_some_and(|end| source_in >= end) {
+        return BrollOutcome::Skipped;
+    }
+    let marked = view.mark_in.is_some() || view.mark_out.is_some() || view.subclip.is_some();
+    let requested = match link.duration {
+        Some(duration) => duration,
+        None if link.source_in.is_none() && marked => selected.duration.max(Tick::ZERO),
+        None => row.duration,
+    };
+    let span = match limit {
+        Some(end) => requested.min((end - source_in).max(Tick::ZERO)),
+        None => requested,
+    };
+    let wanted = row.duration.min(span);
+    if wanted <= Tick::ZERO {
+        return BrollOutcome::Skipped;
+    }
+    let end = rate.snap_nearest(row.start + wanted);
+    let duration = (end - row.start).max(rate.frame_duration());
+    BrollOutcome::Insert(BrollInsert { line: row.line, source, source_in, at: row.start, duration, want_video, want_audio, short: duration < row.duration })
+}
+
+#[derive(Default)]
+struct InsertCounts {
+    requested: usize,
+    missing: usize,
+    skipped: usize,
+}
+
+fn analyze_inserts(
+    s: &Session,
+    doc: &ScriptDocument,
+    rows: &[TimedPlan],
+    options: &BrollOptions,
+    filter: Option<&BTreeSet<ScriptLineId>>,
+    rate: FrameRate,
+    cmd: &str,
+) -> (Vec<BrollInsert>, InsertCounts) {
+    let mut plans = Vec::new();
+    let mut counts = InsertCounts { requested: filter.map_or(0, BTreeSet::len), ..InsertCounts::default() };
+    let mut handled = BTreeSet::new();
+    for row in rows {
+        handled.insert(row.line);
+        if filter.is_some_and(|set| !set.contains(&row.line)) {
+            continue;
+        }
+        let Some(line) = doc.lines.iter().find(|line| line.id == row.line) else { continue };
+        let Some(link) = &line.media else {
+            if filter.is_some() {
+                counts.skipped += 1;
+            }
+            continue;
+        };
+        if filter.is_none() {
+            counts.requested += 1;
+        }
+        match plan_broll_line(s, link, row, options, rate, cmd) {
+            BrollOutcome::Insert(plan) => plans.push(plan),
+            BrollOutcome::Missing => counts.missing += 1,
+            BrollOutcome::Skipped => counts.skipped += 1,
+        }
+    }
+    if let Some(filter) = filter {
+        counts.skipped += filter.iter().filter(|line| !handled.contains(*line)).count();
+    }
+    (plans, counts)
+}
+
+fn bool_param(p: &Value, key: &str, default: bool, cmd: &str) -> Result<bool> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(bad(cmd, format!("`{key}` must be a boolean"))),
+    }
+}
+
+fn insert_media(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.insertMedia";
+    let item_id = item(p, cmd)?;
+    let doc = script(&s.project, item_id, cmd)?.clone();
+    let sequence = sequence_param(s, p, cmd)?;
+    let video = bool_param(p, "video", true, cmd)?;
+    let audio = bool_param(p, "audio", false, cmd)?;
+    if !video && !audio {
+        return Err(bad(cmd, "enable `video`, `audio`, or both"));
+    }
+    let filter = lines_param(p, cmd)?;
+    if let Some(lines) = &filter
+        && let Some(missing) = lines.iter().find(|line| doc.line_index(**line).is_none())
+    {
+        return Err(bad(cmd, format!("line {} does not exist", missing.0)));
+    }
+    let rate = s.project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?.settings.frame_rate;
+    let rows = timed_plans(&doc, rate, None);
+    if rows.is_empty() {
+        return Err(bad(cmd, "the script has no non-empty lines"));
+    }
+    let options = BrollOptions { video, audio };
+    let (plans, counts) = analyze_inserts(s, &doc, &rows, &options, filter.as_ref(), rate, cmd);
+    if counts.requested == 0 {
+        return Err(bad(cmd, "the script has no linked media to insert"));
+    }
+    let video_plan = media_track_plan(&s.project, sequence, p.get("track"), true, "B-roll", cmd)?;
+    let audio_plan = media_track_plan(&s.project, sequence, p.get("audioTrack"), false, "B-roll Audio", cmd)?;
+    let shorter = plans.iter().filter(|plan| plan.short).count();
+    if plans.is_empty() {
+        return Ok(json!({
+            "item": item_id.0,
+            "sequence": sequence.0,
+            "inserted": 0,
+            "missing": counts.missing,
+            "skipped": counts.skipped,
+            "shorter": 0,
+            "clips": [],
+            "items": [],
+        }));
+    }
+    let need_video = plans.iter().any(|plan| plan.want_video);
+    let need_audio = plans.iter().any(|plan| plan.want_audio);
+    let mut items = Vec::with_capacity(plans.len());
+    let mut all_ids: Vec<ClipId> = Vec::new();
+    let (mut used_video, mut used_audio) = (None, None);
+    let previous = s.state.active_sequence;
+    let result = s.edit_group("Insert Script Media", |s| {
+        s.state.active_sequence = Some(sequence);
+        let video_track = if need_video { Some(ensure_media_track(s, sequence, &video_plan, true, cmd)?) } else { None };
+        let audio_track = if need_audio { Some(ensure_media_track(s, sequence, &audio_plan, false, cmd)?) } else { None };
+        used_video = video_track;
+        used_audio = audio_track;
+        for plan in &plans {
+            let ids = place_item(
+                s,
+                ItemPlacement {
+                    item: plan.source,
+                    range: TimeRange::new(plan.source_in, plan.duration),
+                    at: plan.at,
+                    vdest: if plan.want_video { video_track } else { None },
+                    adest: if plan.want_audio { audio_track } else { None },
+                    insert: false,
+                    label: "Insert Script Media",
+                    audio_split: None,
+                },
+            )?;
+            let clip_ids: Vec<u64> = ids.iter().map(|clip| clip.0).collect();
+            all_ids.extend(ids);
+            items.push(json!({
+                "line": plan.line.0,
+                "source": plan.source.0,
+                "clip": clip_ids.first().copied(),
+                "clips": clip_ids,
+                "start": plan.at.0,
+                "duration": plan.duration.0,
+                "short": plan.short,
+            }));
+        }
+        Ok(())
+    });
+    s.state.active_sequence = previous;
+    result?;
+    s.state.selection = all_ids.clone();
+    let mut root = json!({
+        "item": item_id.0,
+        "sequence": sequence.0,
+        "inserted": items.len(),
+        "missing": counts.missing,
+        "skipped": counts.skipped,
+        "shorter": shorter,
+        "clips": all_ids.iter().map(|clip| clip.0).collect::<Vec<_>>(),
+        "items": items,
+    });
+    if let Some(track) = used_video {
+        root["track"] = json!(track.0);
+    }
+    if let Some(track) = used_audio {
+        root["audioTrack"] = json!(track.0);
+    }
+    Ok(root)
 }
 
 fn marker_snippet(text: &str) -> String {
@@ -2445,6 +2873,16 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("script.setRole", "Set Script Line Role", r#"{"item":id,"line":id,"endLine":id?,"role":str|null}"#, set_role, true),
         spec("script.setLineDuration", "Set Script Line Target Duration", r#"{"item":id,"line":id,"endLine":id?,"seconds":f|null}"#, set_line_duration, true),
         spec("script.setPacing", "Set Script Pacing", r#"{"item":id,"defaultSeconds":f|null?,"roleSeconds":{role:f|null}|null?}"#, set_pacing, true),
+        spec("script.linkMedia", "Link Script Media", r#"{"item":id,"line":id,"source":id,"sourceIn":ticks|null?,"duration":ticks|null?}"#, link_media, true),
+        spec("script.unlinkMedia", "Unlink Script Media", r#"{"item":id,"line":id}"#, unlink_media, true),
+        spec("script.shootingPlan", "Inspect Script Shooting Plan", r#"{"item":id}"#, shooting_plan, false),
+        spec(
+            "script.insertMedia",
+            "Insert Linked Script Media",
+            r#"{"item":id,"sequence":id?,"lines":[id]?,"track":id|"V1"|str|"new"?,"audioTrack":id|"A1"|str|"new"?,"video":bool=true,"audio":bool=false}"#,
+            insert_media,
+            true,
+        ),
         spec(
             "script.createMarkers",
             "Create Markers From Script",
@@ -3820,6 +4258,179 @@ mod tests {
             (Some(1), Some(1), Some(1)),
             "{synced}"
         );
+    }
+
+    #[test]
+    fn script_media_links_plan_and_persist_through_edits() {
+        let mut s = Session::default();
+        let clip = source(&mut s, "B-roll clip", 10);
+        let script =
+            s.execute("script.importText", json!({"name":"Short","text":"[Hook] Intro\n- Show B-roll\n[CTA] End","format":"markdown"})).unwrap()["item"]
+                .as_u64()
+                .unwrap();
+        let lines: Vec<u64> = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        assert_eq!(lines.len(), 3);
+        let linked = s.execute("script.linkMedia", json!({"item":script,"line":lines[1],"source":clip.0,"sourceIn":24,"duration":48})).unwrap();
+        assert_eq!((linked["line"].as_u64(), linked["source"].as_u64(), linked["name"].as_str()), (Some(lines[1]), Some(clip.0), Some("B-roll clip")));
+        let doc = s.project.item(ItemId(script)).unwrap().as_script().unwrap();
+        doc.validate().unwrap();
+        let link = doc.line_media(ScriptLineId(lines[1])).expect("line media link");
+        assert_eq!(link.source, Some(clip));
+        assert_eq!(link.source_name, "B-roll clip");
+        assert_eq!((link.source_in, link.duration), (Some(Tick(24)), Some(Tick(48))));
+        assert!(link.source_identity.is_some(), "the link keeps the source identity for relink checks");
+
+        // The link survives save/reopen in camelCase JSON with optional fields omitted when unset.
+        let reopened = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap();
+        assert_eq!(reopened.project.item(ItemId(script)).unwrap().as_script().unwrap().lines[1].media, Some(link.clone()));
+        let bare = serde_json::to_value(&ScriptMediaLink {
+            source: Some(clip),
+            source_name: "B-roll clip".into(),
+            source_in: None,
+            duration: None,
+            source_identity: None,
+        })
+        .unwrap();
+        assert_eq!(bare["sourceName"], "B-roll clip");
+        assert!(bare.get("sourceIn").is_none() && bare.get("duration").is_none() && bare.get("sourceIdentity").is_none(), "{bare}");
+        let old_row = serde_json::from_value::<ScriptLine>(json!({"id":1,"text":"Old"})).unwrap();
+        assert!(old_row.media.is_none(), "scripts saved before media links read with no media");
+
+        let plan = s.execute("script.shootingPlan", json!({"item":script})).unwrap();
+        assert_eq!(plan["totalSeconds"].as_f64(), Some(15.0));
+        assert_eq!(
+            (
+                &plan["counts"]["lines"],
+                &plan["counts"]["broll"],
+                &plan["counts"]["linked"],
+                &plan["counts"]["brollLinked"],
+                &plan["counts"]["missing"],
+                &plan["counts"]["unlinked"]
+            ),
+            (&json!(3), &json!(1), &json!(1), &json!(1), &json!(0), &json!(2)),
+            "{plan}"
+        );
+        let middle = &plan["lines"][1];
+        assert_eq!(middle["line"], json!(lines[1]));
+        assert_eq!(middle["role"], json!("B-roll"));
+        assert_eq!(middle["isBroll"], json!(true));
+        assert_eq!(middle["status"], json!("linked"));
+        assert_eq!(middle["sourceName"], json!("B-roll clip"));
+        assert_eq!(middle["sourceIn"], json!(24));
+        assert_eq!(middle["duration"], json!(48));
+        assert_eq!((middle["startSeconds"].as_f64(), middle["endSeconds"].as_f64()), (Some(5.0), Some(10.0)));
+
+        // Hostile or unknown values are refused without changing the script.
+        let before = s.project.clone();
+        for params in [
+            json!({"item":script,"line":lines[1],"source":script}),
+            json!({"item":script,"line":999999,"source":clip.0}),
+            json!({"item":script,"line":lines[1],"source":clip.0,"sourceIn":5 * TICKS_PER_SECOND}),
+            json!({"item":script,"line":lines[1],"source":clip.0,"sourceIn":-1}),
+            json!({"item":script,"line":lines[1],"source":clip.0,"duration":0}),
+            json!({"item":script,"line":lines[1],"source":clip.0,"duration":-4}),
+        ] {
+            assert!(s.execute("script.linkMedia", params.clone()).is_err(), "{params}");
+            assert_eq!(s.project.as_ref(), before.as_ref());
+        }
+
+        // Deleting the linked item keeps the name and detaches the source so the row reads as missing.
+        s.execute("project.delete", json!({"items":[clip.0]})).unwrap();
+        let doc = s.project.item(ItemId(script)).unwrap().as_script().unwrap();
+        let detached = doc.line_media(ScriptLineId(lines[1])).expect("missing link stays for relinking");
+        assert_eq!((detached.source, detached.source_name.as_str()), (None, "B-roll clip"));
+        let plan = s.execute("script.shootingPlan", json!({"item":script})).unwrap();
+        assert_eq!((&plan["counts"]["linked"], &plan["counts"]["missing"], &plan["counts"]["brollLinked"]), (&json!(0), &json!(1), &json!(0)));
+        assert_eq!(plan["lines"][1]["status"], json!("missing"));
+        assert!(s.execute("script.unlinkMedia", json!({"item":script,"line":lines[1]})).is_ok());
+        assert!(s.project.item(ItemId(script)).unwrap().as_script().unwrap().line_media(ScriptLineId(lines[1])).is_none());
+        assert!(s.execute("script.unlinkMedia", json!({"item":script,"line":lines[1]})).is_err());
+    }
+
+    #[test]
+    fn script_insert_media_places_linked_clips_in_one_undo_and_clamps_short_media() {
+        let mut s = Session::default();
+        let clip = source(&mut s, "B-roll clip", 10);
+        // A finite movie length makes the inserted span clamp to the remaining media.
+        Arc::make_mut(&mut s.project).item_mut(clip).and_then(filmcraft_project::ProjectItem::as_media_mut).unwrap().info.kind =
+            filmcraft_media::MediaKind::Movie;
+        let script = s.execute("script.importText", json!({"name":"B-roll","text":"[Hook] One\n- Two\n[CTA] Three","format":"markdown"})).unwrap()["item"]
+            .as_u64()
+            .unwrap();
+        let lines: Vec<u64> = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+        let active = s.execute("file.newSequence", json!({"name":"Active Cut","width":64,"height":36,"fps":24})).unwrap()["sequence"].as_u64().unwrap();
+        let named = s.execute("file.newSequence", json!({"name":"B-roll Cut","width":64,"height":36,"fps":24})).unwrap()["sequence"].as_u64().unwrap();
+        s.execute("sequence.open", json!({"item":active})).unwrap();
+        s.execute("script.linkMedia", json!({"item":script,"line":lines[0],"source":clip.0})).unwrap();
+        s.execute("script.linkMedia", json!({"item":script,"line":lines[1],"source":clip.0,"sourceIn":4 * TICKS_PER_SECOND})).unwrap();
+        let before_active = s.state.active_sequence;
+        let steps = s.history.undo.len();
+        let inserted = s.execute("script.insertMedia", json!({"item":script,"sequence":named})).unwrap();
+        assert_eq!(s.state.active_sequence, before_active, "inserting into a named sequence keeps the open sequence active");
+        assert_eq!(
+            (inserted["inserted"].as_u64(), inserted["missing"].as_u64(), inserted["skipped"].as_u64(), inserted["shorter"].as_u64()),
+            (Some(2), Some(0), Some(0), Some(1)),
+            "{inserted}"
+        );
+        assert_eq!(inserted["items"].as_array().unwrap().len(), 2);
+        assert_eq!(s.history.undo.len(), steps + 1, "all clips and the new track are one undo step");
+        assert_eq!(s.history.undo.last().map(|step| step.0.as_str()), Some("Insert Script Media"));
+        let sequence = s.project.sequence(ItemId(named)).unwrap();
+        assert!(s.project.sequence(ItemId(active)).unwrap().video_tracks.iter().all(|track| track.items.is_empty()), "the open sequence is untouched");
+        let track = sequence.video_tracks.iter().find(|track| track.name == "B-roll").expect("B-roll track");
+        assert_eq!(track.items.len(), 2);
+        let (first, second) = (&track.items[0], &track.items[1]);
+        assert_eq!(first.item, clip);
+        assert_eq!(second.item, clip);
+        assert_eq!((first.start.0, first.duration.0), (0, 5 * TICKS_PER_SECOND));
+        assert_eq!((second.start.0, second.duration.0), (5 * TICKS_PER_SECOND, TICKS_PER_SECOND), "the short source ends at its media limit");
+        assert_eq!(inserted["items"][1]["short"], json!(true));
+        assert!(sequence.audio_tracks.iter().all(|track| track.name != "B-roll Audio"), "audio is not placed unless asked");
+        // A named line filter inserts on that line's timing; a filter naming an unlinked line inserts nothing and says so.
+        let only_cta = s.execute("script.insertMedia", json!({"item":script,"sequence":named,"lines":[lines[2]],"video":true,"audio":true})).unwrap();
+        assert_eq!((only_cta["inserted"].as_u64(), only_cta["skipped"].as_u64()), (Some(0), Some(1)), "{only_cta}");
+        let sequence = s.project.sequence(ItemId(named)).unwrap();
+        assert_eq!(sequence.video_tracks.iter().find(|track| track.name == "B-roll").unwrap().items.len(), 2);
+        assert!(sequence.audio_tracks.iter().all(|track| track.items.is_empty()), "no clips are placed for an unlinked filter");
+        s.execute("edit.undo", json!({})).unwrap();
+        let sequence = s.project.sequence(ItemId(named)).unwrap();
+        assert!(sequence.video_tracks.iter().all(|track| track.name != "B-roll"), "undo removes the created track and its clips");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project.sequence(ItemId(named)).unwrap().video_tracks.iter().find(|track| track.name == "B-roll").unwrap().items.len(), 2);
+        for params in [
+            json!({"item":script,"sequence":named,"video":false,"audio":false}),
+            json!({"item":script,"sequence":named,"lines":[]}),
+            json!({"item":script,"sequence":named,"lines":[999999]}),
+            json!({"item":script,"sequence":named,"track":"V99"}),
+            json!({"item":script,"sequence":named,"video":"yes"}),
+            json!({"item":script,"sequence":999999}),
+        ] {
+            let before = s.project.clone();
+            assert!(s.execute("script.insertMedia", params.clone()).is_err(), "{params}");
+            assert_eq!(s.project.as_ref(), before.as_ref());
+        }
+    }
+
+    #[test]
+    fn script_insert_media_places_audio_only_and_rejects_unlinked_scripts() {
+        let mut s = Session::default();
+        let clip = source(&mut s, "Tone", 11);
+        let script = s.execute("script.importText", json!({"name":"Audio","text":"[Hook] Voice","format":"markdown"})).unwrap()["item"].as_u64().unwrap();
+        let line = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+        let sequence = s.execute("file.newSequence", json!({"name":"Cut","width":64,"height":36,"fps":24})).unwrap()["sequence"].as_u64().unwrap();
+        let before = s.project.clone();
+        let err = s.execute("script.insertMedia", json!({"item":script})).unwrap_err();
+        assert!(err.to_string().contains("no linked media"), "{err}");
+        assert_eq!(s.project.as_ref(), before.as_ref());
+        s.execute("script.linkMedia", json!({"item":script,"line":line,"source":clip.0})).unwrap();
+        let inserted = s.execute("script.insertMedia", json!({"item":script,"video":false,"audio":true})).unwrap();
+        assert_eq!((inserted["inserted"].as_u64(), inserted["shorter"].as_u64()), (Some(1), Some(0)), "{inserted}");
+        let q = s.project.sequence(ItemId(sequence)).unwrap();
+        assert!(q.video_tracks.iter().all(|track| track.items.is_empty()), "video was not requested");
+        let track = q.audio_tracks.iter().find(|track| track.name == "B-roll Audio").expect("B-roll audio track");
+        assert_eq!(track.items.len(), 1);
+        assert_eq!((track.items[0].start.0, track.items[0].duration.0), (0, 5 * TICKS_PER_SECOND));
+        assert!(q.audio_tracks.iter().all(|track| track.items.is_empty() || track.name == "B-roll Audio"));
     }
 
     #[test]

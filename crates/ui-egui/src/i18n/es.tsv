@@ -4190,3 +4190,23 @@
 	Create or update one timeline marker per non-empty script line at its target timing; manual markers stay	Crear o actualizar un marcador de línea de tiempo por cada línea no vacía del guion en su tiempo objetivo; los marcadores manuales se conservan
 	Choose Active sequence or one sequence to create outputs	Elegir la secuencia activa o una secuencia para crear salidas
 	Preview and update markers, captions and text clips generated from this script; edited outputs need a choice	Vista previa y actualización de marcadores, subtítulos y clips de texto generados por este guion; las salidas editadas requieren una elección
+	Linked media to script line	Medio vinculado a la línea del guion
+	Inserted {inserted} linked clip(s); {missing} missing, {skipped} skipped, {shorter} shorter than target	Clips vinculados insertados: {inserted}; {missing} faltantes, {skipped} omitidos, {shorter} más cortos que el objetivo
+	No linked media	Sin medio vinculado
+	Linked media: {name}	Medio vinculado: {name}
+	Missing media: {name}	Medio faltante: {name}
+	{lines} lines · {broll} B-roll · {linked} linked · {missing} missing	{lines} líneas · {broll} B-roll · {linked} vinculados · {missing} faltantes
+	Media: {name}	Medio: {name}
+	Link media	Vincular medio
+	Link the selected Project clip to the selected script line	Vincular el clip seleccionado del proyecto a la línea seleccionada del guion
+	Unlink media	Desvincular medio
+	Clear the media linked to the selected script line	Quitar el medio vinculado a la línea seleccionada del guion
+	Shooting plan	Plan de rodaje
+	Review the script timing and linked media as a shooting plan	Revisar el minutaje del guion y los medios vinculados como plan de rodaje
+	Insert linked media	Insertar medios vinculados
+	Insert the linked media of each script line on the B-roll track at its target timing; creates the B-roll track if needed	Insertar el medio vinculado de cada línea del guion en la pista B-roll en su tiempo objetivo; crea la pista B-roll si es necesario
+	Link media to this script line	Vincular medio a esta línea del guion
+	Script B-roll media links and shooting plan	Vínculos de medios B-roll y plan de rodaje
+	Link project media to script lines by selection or drag and drop, review the cumulative shooting plan with missing-media status, and insert the linked B-roll on a dedicated track in one undo step.	Vincular medios del proyecto a las líneas del guion mediante selección o arrastrar y soltar, revisar el plan de rodaje acumulado con el estado de medios faltantes e insertar los B-roll vinculados en una pista dedicada en un solo paso de deshacer.
+	{start} s – {end} s	{start} s – {end} s
+	{time} · {heading} — {status}	{time} · {heading} — {status}

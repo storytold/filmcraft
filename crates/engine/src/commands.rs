@@ -4455,16 +4455,12 @@ fn build() -> Vec<CommandSpec> {
                     .items
                     .values()
                     .filter_map(filmcraft_project::ProjectItem::as_script)
-                    .flat_map(|doc| doc.slates.iter().flat_map(|slate| &slate.takes))
-                    .filter_map(|take| take.source)
-                    .filter(|source| {
-                        !pr.item(*source).is_some_and(|item| match &item.kind {
-                            ItemKind::Media(_) => true,
-                            ItemKind::Subclip { .. } => pr.resolve_media(*source).is_some(),
-                            ItemKind::Sequence(sequence) => sequence.multicam.is_some(),
-                            _ => false,
-                        })
+                    .flat_map(|doc| {
+                        let takes = doc.slates.iter().flat_map(|slate| &slate.takes).filter_map(|take| take.source);
+                        let media = doc.lines.iter().filter_map(|line| line.media.as_ref()).filter_map(|link| link.source);
+                        takes.chain(media).collect::<Vec<_>>()
                     })
+                    .filter(|source| crate::script_commands::allowed_source(pr, *source, "project.delete").is_err())
                     .collect();
                 for it in pr.items.values_mut() {
                     if let Some(doc) = it.as_script_mut() {

@@ -152,6 +152,9 @@ pub struct ScriptUi {
     /// The settings popover is open.
     #[serde(skip)]
     settings_open: bool,
+    /// The shooting-plan popover is open.
+    #[serde(skip)]
+    shooting_plan_open: bool,
     /// The document last shown; a different one is a new content version.
     #[serde(skip)]
     shown_doc: Option<Arc<ScriptDocument>>,
@@ -211,6 +214,11 @@ enum Action {
     CueThumbnail {
         source: ItemId,
         time: Option<Tick>,
+    },
+    /// Links the selected Project clip to a script line and selects that line.
+    LinkMedia {
+        line: u64,
+        source: u64,
     },
     /// Saves the row editor's `text` to `line` as it closes; a refused save keeps the editor open on its draft.
     CommitLine {
@@ -585,6 +593,18 @@ fn sync_status(value: &Value) -> String {
     )
 }
 
+/// The status line count summary for an inserted linked-media result.
+fn insert_media_status(value: &Value) -> String {
+    let count = |key: &str| value[key].as_u64().unwrap_or(0);
+    tlf!(
+        "Inserted {inserted} linked clip(s); {missing} missing, {skipped} skipped, {shorter} shorter than target",
+        inserted = count("inserted"),
+        missing = count("missing"),
+        skipped = count("skipped"),
+        shorter = count("shorter"),
+    )
+}
+
 fn sync_preview_status(preview: &Value, conflicts: usize) -> String {
     let count = |section: &str, key: &str| preview[section][key].as_u64().unwrap_or(0);
     let updated = count("markers", "updated") + count("captions", "updated") + count("clips", "updated");
@@ -625,6 +645,22 @@ fn sync_conflict_prompt(preview: &Value, conflicts: usize) -> StandardPrompt {
         .instance("script.syncConflict")
 }
 
+fn run_command_action(app: &mut FilmcraftApp, id: &str, params: Value) {
+    if let Some(value) = command(app, id, params)
+        && id == "script.insertMedia"
+    {
+        app.ui.status = insert_media_status(&value);
+    }
+}
+
+fn run_link_media(app: &mut FilmcraftApp, line: u64, source: u64) {
+    if command(app, "script.linkMedia", json!({"item": app.ui.script.item, "line": line, "source": source})).is_some() {
+        app.ui.script.selected_lines = Some((line, line));
+        app.ui.script.scroll_to_line = Some(line);
+        app.ui.status = tl!("Linked media to script line").to_string();
+    }
+}
+
 /// Applies the sync preview's answer: overwrite or keep manual edits runs the sync; cancel keeps
 /// the preview status and changes nothing.
 fn sync_answer(app: &mut FilmcraftApp, ctx: &egui::Context) {
@@ -655,9 +691,8 @@ fn sync_answer(app: &mut FilmcraftApp, ctx: &egui::Context) {
 fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>) {
     for action in actions {
         match action {
-            Action::Command(id, params) => {
-                command(app, id, params);
-            }
+            Action::Command(id, params) => run_command_action(app, id, params),
+            Action::LinkMedia { line, source } => run_link_media(app, line, source),
             Action::PreviewSync(mut params) => {
                 params["dryRun"] = json!(true);
                 params["onConflict"] = json!("overwrite");

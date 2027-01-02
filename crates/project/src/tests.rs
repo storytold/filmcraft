@@ -674,3 +674,46 @@ fn script_generated_stamps_and_marker_links_stay_backward_compatible() {
     let saved = serde_json::to_value(&plain).unwrap();
     assert!(saved.get("script").is_none(), "a manual marker omits the optional script link: {saved}");
 }
+
+#[test]
+fn script_media_links_are_optional_validated_and_follow_source_edits() {
+    let old_row: ScriptLine = serde_json::from_value(serde_json::json!({"id": 1, "text": "Old"})).unwrap();
+    assert!(old_row.media.is_none(), "scripts saved before media links read with no link");
+    let mut doc = ScriptDocument::from_markdown("[Hook] One\n- Two").unwrap();
+    let identity = MediaIdentity { size: 10, fingerprint: 20 };
+    doc.lines[1].media = Some(ScriptMediaLink {
+        source: Some(ItemId(5)),
+        source_name: "B-roll.mp4".into(),
+        source_in: Some(Tick(100)),
+        duration: Some(Tick(50)),
+        source_identity: None,
+    });
+    doc.validate().unwrap();
+    let row = serde_json::to_value(&doc.lines[1]).unwrap();
+    assert_eq!(row["media"]["source"], 5);
+    assert_eq!(row["media"]["sourceName"], "B-roll.mp4");
+    assert_eq!(row["media"]["sourceIn"], 100);
+    assert_eq!(row["media"]["duration"], 50);
+    assert!(row["media"].get("sourceIdentity").is_none(), "unset optional fields are omitted: {row}");
+    let round: ScriptLine = serde_json::from_value(row).unwrap();
+    assert_eq!(round.media.as_ref().unwrap().source_name, "B-roll.mp4");
+
+    doc.shift_source_time(&[ItemId(5)], Tick(40));
+    assert_eq!(doc.line_media(doc.lines[1].id).unwrap().source_in, Some(Tick(60)), "time shifts move the link's source In");
+    doc.relink_sources(&[ItemId(5)], Some(identity));
+    assert_eq!(doc.line_media(doc.lines[1].id).unwrap().source_identity, Some(identity));
+    doc.unbind_source(ItemId(5));
+    let detached = doc.line_media(doc.lines[1].id).unwrap();
+    assert_eq!((detached.source, detached.source_name.as_str()), (None, "B-roll.mp4"), "deleting the source keeps the name for relinking");
+    doc.validate().unwrap();
+
+    for broken in [
+        ScriptMediaLink { source: Some(ItemId(0)), source_name: "x".into(), source_in: None, duration: None, source_identity: None },
+        ScriptMediaLink { source: Some(ItemId(5)), source_name: "x".into(), source_in: None, duration: Some(Tick(0)), source_identity: None },
+        ScriptMediaLink { source: Some(ItemId(5)), source_name: "x".repeat(4097), source_in: None, duration: None, source_identity: None },
+    ] {
+        let mut bad = doc.clone();
+        bad.lines[1].media = Some(broken);
+        assert!(bad.validate().is_err());
+    }
+}

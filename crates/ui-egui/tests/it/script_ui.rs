@@ -2458,6 +2458,90 @@ fn social_media_script_roles_and_markers_work_from_the_toolbar() {
     let _ = driver.rect("script.scene.combo");
 }
 
+/// Linked B-roll media: link from the selected Project clip or by dropping on a row, read the
+/// linked-media status and shooting plan, unlink, and insert linked media on the B-roll track.
+#[test]
+fn social_media_script_links_b_roll_media_plan_and_inserts_on_the_toolbar() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let source = driver.harness.state().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).expect("demo media").id.0;
+    let source_name = driver.harness.state().session.project.item(filmcraft_project::ItemId(source)).unwrap().name.clone();
+    let script = driver.exec("script.importText", json!({"name":"B-roll Script","text":"[Hook] Intro\n- Show B-roll\n[CTA] End","format":"markdown"}))["item"]
+        .as_u64()
+        .unwrap();
+    let lines: Vec<_> = driver.exec("script.inspect", json!({"item":script}))["document"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["id"].as_u64().unwrap())
+        .collect();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
+    }
+    driver.exec("project.view.set", json!({"view":"icon"}));
+    driver.frames(4);
+    for id in ["script.linkMedia", "script.unlinkMedia", "script.mediaStatus", "script.shootingPlan.open", "script.insertMedia"] {
+        let _ = driver.rect(id);
+    }
+    assert_eq!(driver.element("script.insertMedia")["enabled"], false, "inserting needs a linked line");
+
+    // Link the selected B-roll row to the selected Project clip from the toolbar.
+    driver.ok("ui.click", json!({"id":format!("script.line.{}", lines[1]),"fx":0.3}));
+    driver.exec("project.select", json!({"items":[source]}));
+    driver.frames(3);
+    let unlinked_status = driver.element("script.mediaStatus")["label"].as_str().unwrap_or("").to_owned();
+    assert!(!unlinked_status.is_empty(), "the toolbar states that the line has no linked media");
+    assert_eq!(driver.element("script.linkMedia")["enabled"], true, "selecting a media item enables linking");
+    driver.ok("ui.click", json!({"id":"script.linkMedia"}));
+    driver.frames(4);
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    assert_eq!(doc["document"]["lines"][1]["media"]["source"], json!(source));
+    assert_eq!(doc["document"]["lines"][1]["media"]["sourceName"], json!(source_name));
+    let status = driver.element("script.mediaStatus")["label"].as_str().unwrap_or("").to_owned();
+    assert!(status.contains(&source_name) && status != unlinked_status, "the selected line shows its linked media: {status}");
+    assert_eq!(driver.element("script.unlinkMedia")["enabled"], true);
+
+    // The shooting plan popover shows cumulative timing and the linked media of each row.
+    driver.ok("ui.click", json!({"id":"script.shootingPlan.open"}));
+    driver.frames(4);
+    let summary = driver.element("script.shootingPlan.summary")["label"].as_str().unwrap_or("").to_owned();
+    assert!(summary.contains("3") && summary.contains("B-roll") && summary.contains("1"), "{summary}");
+    let linked_row = driver.element(&format!("script.shootingPlan.line.{}", lines[1]));
+    let linked_label = linked_row["label"].as_str().unwrap_or("").to_owned();
+    assert!(linked_label.contains("B-roll: Show B-roll") && linked_label.contains(&source_name), "{linked_label}");
+    let unlinked_label = driver.element(&format!("script.shootingPlan.line.{}", lines[0]))["label"].as_str().unwrap_or("").to_owned();
+    assert!(unlinked_label.contains("Hook: Intro") && !unlinked_label.contains(&source_name), "{unlinked_label}");
+    driver.ok("ui.click", json!({"id":"script.shootingPlan.open"}));
+    driver.frames(2);
+
+    // Insert the linked B-roll on a B-roll track on the active sequence in one undo step.
+    assert_eq!(driver.element("script.insertMedia")["enabled"], true);
+    driver.ok("ui.click", json!({"id":"script.insertMedia"}));
+    driver.frames(5);
+    let sequence = driver.harness.state().session.active_sequence().cloned().expect("active sequence");
+    let track = sequence.video_tracks.iter().find(|track| track.name == "B-roll").expect("B-roll track");
+    assert_eq!(track.items.len(), 1);
+    assert_eq!(track.items[0].item.0, source);
+    assert!(driver.harness.state().ui.status.contains('1'), "the insert status reports the clip count: {}", driver.harness.state().ui.status);
+
+    // Unlink clears the row's media and disables insertion again.
+    driver.ok("ui.click", json!({"id":"script.unlinkMedia"}));
+    driver.frames(4);
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    assert!(doc["document"]["lines"][1]["media"].is_null());
+    assert_eq!(driver.element("script.mediaStatus")["label"], unlinked_status);
+    assert_eq!(driver.element("script.insertMedia")["enabled"], false);
+
+    // In Social Media mode, dropping a Project clip on a row links that row instead of adding a take.
+    driver.ok("ui.drag", json!({"from":{"id":format!("project.item.{source}")},"to":{"id":format!("script.line.{}", lines[0]),"fx":0.6,"fy":0.5},"steps":16}));
+    driver.frames(4);
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    assert_eq!(doc["document"]["lines"][0]["media"]["source"], json!(source), "dropping links the row under the pointer");
+    assert!(doc["document"]["slates"].as_array().unwrap().is_empty(), "Social Media drops link media, not script takes");
+    assert_eq!(driver.harness.state().ui.script.selected_lines, Some((lines[0], lines[0])));
+}
+
 #[test]
 fn social_media_script_sync_previews_conflicts_and_targets_sequences() {
     let mut driver = Driver::new();

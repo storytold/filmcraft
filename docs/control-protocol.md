@@ -344,7 +344,23 @@ removed, skipped?, ids?}, conflicts: [{kind, id, line, reason}], totalSeconds, s
 refuses when nothing was generated for the script on the target, a generated track is locked or
 retimed outputs would overlap. `script.generatedStatus {item, sequence?, targets?}` reports the
 same outputs' state (`upToDate`, `stale`, `conflict`, `missing`), counts per kind, conflicts,
-locked tracks and lines without output without changing anything.
+locked tracks and lines without output without changing anything. Linked B-roll media:
+`script.linkMedia {item, line, source, sourceIn?, duration?}` attaches a Project media clip,
+subclip or multicamera source sequence to a line (`ScriptMediaLink {source?, sourceName,
+sourceIn?, duration?, sourceIdentity?}` in `line.media`, camelCase JSON; optional fields omitted
+when unset, older scripts read with no link); `sourceIn` must fall inside the source and
+`duration` must be positive. `script.unlinkMedia {item, line}` clears it. `script.shootingPlan
+{item}` returns non-empty lines in order with cumulative `startSeconds`/`endSeconds`/`seconds`,
+`role`, `text`, `isBroll`, `status` (`linked`|`missing`|`unlinked`), linked-media fields,
+`totalSeconds` and `counts` (`lines`, `broll`, `linked`, `brollLinked`, `missing`, `unlinked`).
+`script.insertMedia {item, sequence?, lines?, track?, audioTrack?, video?, audio?}` inserts the
+linked clip of each non-empty linked line at its cumulative target timing on the **B-roll**
+track (created if absent; named/id/`V1` or `"new"`; optional **B-roll Audio** with `audio:
+true`; audio-only sources place sound when either channel is enabled), as one overwrite undo
+step on the active or named sequence; the span uses `sourceIn`,
+marks/subclip/start, `duration` or the line target and is clamped to finite media and frame
+snapped. It returns `{item, sequence, inserted, missing, skipped, shorter, clips, items,
+track?, audioTrack?}` (`items[].short` marks trimmed clips); validation refusals change nothing.
 `script.teleprompter {open?, play?, reset?, next?,
 prev?, follow?, fullscreen?, secondDisplay?}` opens/closes the Script panel's teleprompter,
 starts or pauses its target timer, resets it, steps lines manually, resumes target following,

@@ -20,6 +20,7 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
+use filmcraft_project::ItemKind;
 
 use super::{
     Action, Arc, CANDLE_DISTANCE, FilmcraftApp, ItemId, MAX_CANDLE_W, MAX_ROW_SPACING, MAX_THUMB_W, MIN_CANDLE_W, MIN_THUMB_W, ScriptColor, ScriptDocument,
@@ -172,8 +173,64 @@ fn role_label(role: &str) -> String {
     }
 }
 
-/// Social-media script controls: the selected lines' role selector and creating timeline markers from
-/// the script's non-empty lines.
+/// Whether `source` can be linked to a script line: media, a resolvable subclip or a multicamera sequence.
+fn media_source_usable(app: &FilmcraftApp, source: ItemId) -> bool {
+    app.session.project.item(source).is_some_and(|item| match &item.kind {
+        ItemKind::Media(_) => true,
+        ItemKind::Subclip { .. } => app.session.project.resolve_media(source).is_some(),
+        ItemKind::Sequence(sequence) => sequence.multicam.is_some(),
+        _ => false,
+    })
+}
+
+/// The first selected Project item that can be linked to a script line.
+fn selected_link_source(app: &FilmcraftApp) -> Option<ItemId> {
+    app.session.state.project_selection.iter().copied().find(|source| media_source_usable(app, *source))
+}
+
+/// The linked-media label of the selected script line.
+fn media_status_text(app: &FilmcraftApp, line: Option<&ScriptLine>) -> String {
+    match line.and_then(|line| line.media.as_ref()) {
+        None => tl!("No linked media").to_string(),
+        Some(link) if link.source.is_some_and(|source| media_source_usable(app, source)) => {
+            tlf!("Linked media: {name}", name = link.source_name)
+        }
+        Some(link) => tlf!("Missing media: {name}", name = link.source_name),
+    }
+}
+
+/// The shooting-plan summary line.
+fn plan_summary(plan: &Value) -> String {
+    let count = |key: &str| plan["counts"][key].as_u64().unwrap_or(0);
+    tlf!(
+        "{lines} lines · {broll} B-roll · {linked} linked · {missing} missing",
+        lines = count("lines"),
+        broll = count("broll"),
+        linked = count("linked"),
+        missing = count("missing"),
+    )
+}
+
+/// One shooting-plan entry: its time span, role and text, then its linked media or missing state.
+fn plan_line_label(entry: &Value) -> String {
+    let role = entry["role"].as_str().unwrap_or("");
+    let text = entry["text"].as_str().unwrap_or("");
+    let heading = if role.is_empty() { text.to_owned() } else { format!("{role}: {text}") };
+    let time = tlf!(
+        "{start} s – {end} s",
+        start = format!("{:.1}", entry["startSeconds"].as_f64().unwrap_or(0.0)),
+        end = format!("{:.1}", entry["endSeconds"].as_f64().unwrap_or(0.0)),
+    );
+    let status = match entry["status"].as_str().unwrap_or("unlinked") {
+        "linked" => tlf!("Media: {name}", name = entry["sourceName"].as_str().unwrap_or("")),
+        "missing" => tlf!("Missing media: {name}", name = entry["sourceName"].as_str().unwrap_or("")),
+        _ => tl!("No linked media").to_string(),
+    };
+    tlf!("{time} · {heading} — {status}", time = time, heading = heading, status = status)
+}
+
+/// Social-media script controls: the selected lines' role selector, linked media, shooting plan,
+/// creating timeline markers and generating/inserting outputs from the script's non-empty lines.
 fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument, actions: &mut Vec<Action>) {
     let selected = selected_range(doc, app.ui.script.selected_lines).map(|(first, last)| (doc.lines[first].id, doc.lines[last].id));
     let current = current_line(doc, &app.ui.script);
@@ -197,6 +254,54 @@ fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocume
         let role = picked.checked_sub(1).and_then(|index| ROLE_PRESETS.get(usize::try_from(index).ok()?)).copied();
         actions.push(Action::Command("script.setRole", json!({"item": app.ui.script.item, "line": first.0, "endLine": last.0, "role": role})));
     }
+
+    // Link the selected Project clip to the selected line, drop project clips onto rows in the script,
+    // and show the line's linked media or missing state.
+    let selected_source = selected_link_source(app);
+    let link = Button::new(tl!("Link media"))
+        .tooltip(tl!("Link the selected Project clip to the selected script line"))
+        .enabled(current.is_some() && selected_source.is_some())
+        .automation_key("script.linkMedia")
+        .show(ui);
+    if link.clicked()
+        && let (Some(line), Some(source)) = (current, selected_source)
+    {
+        actions.push(Action::LinkMedia { line: line.id.0, source: source.0 });
+    }
+    let unlink = Button::new(tl!("Unlink media"))
+        .tooltip(tl!("Clear the media linked to the selected script line"))
+        .enabled(current.is_some_and(|line| line.media.is_some()))
+        .automation_key("script.unlinkMedia")
+        .show(ui);
+    if unlink.clicked()
+        && let Some(line) = current
+    {
+        actions.push(Action::Command("script.unlinkMedia", json!({"item": app.ui.script.item, "line": line.id.0})));
+    }
+    Text::new(media_status_text(app, current)).automation_key("script.mediaStatus").show(ui);
+
+    // The shooting plan: line order, roles, cumulative timing and linked media state.
+    let plan_button = Button::new(tl!("Shooting plan"))
+        .tooltip(tl!("Review the script timing and linked media as a shooting plan"))
+        .automation_key("script.shootingPlan.open")
+        .show(ui);
+    if plan_button.clicked() {
+        app.ui.script.shooting_plan_open = !app.ui.script.shooting_plan_open;
+    }
+    let plan_value = app.ui.script.item.and_then(|item| app.session.execute("script.shootingPlan", json!({"item": item})).ok());
+    let mut plan_open = app.ui.script.shooting_plan_open;
+    let _ = Popover::new(tl!("Shooting plan"), Bind::bound(&mut plan_open)).opened_by(&plan_button.response).show(ui, |ui, _| {
+        if let Some(plan) = &plan_value {
+            Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                Text::new(plan_summary(plan)).automation_key("script.shootingPlan.summary").show(ui);
+                for entry in plan["lines"].as_array().into_iter().flatten() {
+                    let line = entry["line"].as_u64().unwrap_or(0);
+                    Text::new(plan_line_label(entry)).automation_key(format!("script.shootingPlan.line.{line}")).show(ui);
+                }
+            });
+        }
+    });
+    app.ui.script.shooting_plan_open = plan_open;
 
     // Target sequence for generated markers, captions and text clips (and multi-sequence sync).
     let mut sequences: Vec<(u64, String)> =
@@ -305,6 +410,19 @@ fn social_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocume
         .show(ui);
     if clips.clicked() {
         actions.push(Action::Command("script.createClips", output_params(app, app.ui.script.item, false)));
+    }
+    let has_linked = doc.lines.iter().any(|line| line.media.is_some());
+    let insert = Button::new(tl!("Insert linked media"))
+        .tooltip(if has_sequence {
+            tl!("Insert the linked media of each script line on the B-roll track at its target timing; creates the B-roll track if needed")
+        } else {
+            create_hint
+        })
+        .enabled(has_sequence && has_linked)
+        .automation_key("script.insertMedia")
+        .show(ui);
+    if insert.clicked() {
+        actions.push(Action::Command("script.insertMedia", output_params(app, app.ui.script.item, false)));
     }
     let sync = Button::new(tl!("Sync generated"))
         .tooltip(if can_sync {

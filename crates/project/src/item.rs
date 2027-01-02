@@ -367,7 +367,10 @@ impl ProjectItem {
                 seq.multicam.iter().flat_map(|m| &m.cameras).filter_map(|c| c.source).for_each(&mut visit);
                 seq.merged.iter().flat_map(|m| m.video.iter().chain(&m.audio)).copied().for_each(visit);
             }
-            ItemKind::Script(script) => script.slates.iter().flat_map(|slate| &slate.takes).filter_map(|take| take.source).for_each(visit),
+            ItemKind::Script(script) => {
+                script.slates.iter().flat_map(|slate| &slate.takes).filter_map(|take| take.source).for_each(&mut visit);
+                script.lines.iter().filter_map(|line| line.media.as_ref()).filter_map(|link| link.source).for_each(visit);
+            }
             ItemKind::Media(_) | ItemKind::Graphic { .. } | ItemKind::AdjustmentLayer { .. } => {}
         }
     }

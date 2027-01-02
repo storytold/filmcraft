@@ -156,6 +156,38 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   **Overwrite manual edits** (`script.syncConflict.overwrite`) or **Keep manual edits**
   (`script.syncConflict.keep`), then runs the sync and reports markers, captions and text clips
   counts in the status bar. Keyboard and automation reach the selector, buttons, badge and prompt.
+- **Linked B-roll media:** `script.linkMedia {item, line, source, sourceIn?, duration?}` links a
+  Project media clip, resolvable subclip or multicamera source sequence to a script line. The line
+  stores an optional `media` link (`ScriptMediaLink {source?, sourceName, sourceIn?, duration?,
+  sourceIdentity?}`, camelCase JSON with unset fields omitted; older scripts read with no link).
+  `sourceIn` is checked inside the source media; `duration` is positive ticks.
+  `script.unlinkMedia {item, line}` clears the link. Deleting a linked Project item clears
+  `source` while keeping `sourceName`, so the line reports **Missing media** and can be relinked;
+  same-footage relinks refresh `sourceIdentity` and time shifts move `sourceIn`. Section copy/paste
+  keeps links; pasted links whose source is unavailable are detached. In Social Media mode the
+  toolbar links the selected Project clip to the selected line with **Link media**
+  (`script.linkMedia`) and clears it with **Unlink media** (`script.unlinkMedia`); dragging a
+  Project clip onto a row links that row (`script.linkMediaPreview`). Lined mode drops still add
+  takes. The toolbar shows the selected line's state (`script.mediaStatus`).
+- **Shooting plan:** `script.shootingPlan {item}` returns every non-empty line in order with its
+  role, text, cumulative `startSeconds`/`endSeconds`/`seconds`, `isBroll`, linked-media fields and
+  `status` (`linked`, `missing`, `unlinked`), plus `totalSeconds` and `counts` (`lines`, `broll`,
+  `linked`, `brollLinked`, `missing`, `unlinked`). The **Shooting plan** toolbar button
+  (`script.shootingPlan.open`) opens a popover with the summary (`script.shootingPlan.summary`)
+  and one row per line (`script.shootingPlan.line.<line id>`).
+- **Insert linked media:** `script.insertMedia {item, sequence?, lines?, track?, audioTrack?,
+  video?, audio?}` places one clip per linked non-empty line at its cumulative target timing on
+  the **B-roll** video track (created if absent; `track` names a track id, `V1`/name or `"new"`),
+  overwriting in one undo step. `lines` restricts insertion to validated line ids; without it all
+  linked lines insert. `audio: true` places sound on **B-roll Audio** (or `audioTrack`);
+  audio-only sources place sound as long as video or audio is enabled. The source range starts at
+  `sourceIn`, else the clip's mark In, subclip range or start; its span is `duration`, else a
+  marked span (when `sourceIn` is not set), else the line's target duration, clamped to the
+  remaining finite media and snapped to the sequence frame rate. Clips shorter than the target are reported in `shorter`
+  and each item's `short`. The response is `{item, sequence, inserted, missing, skipped, shorter,
+  clips, items, track?, audioTrack?}`; `missing` counts unavailable sources, `skipped` unlinked
+  or unsupported lines. Inserting targets the active or named sequence and leaves the open
+  sequence active; **All generated sequences** disables the button (`script.insertMedia`).
 - **Teleprompter:** the Script toolbar's **Teleprompter** button (`script.teleprompter.open`) fills
   the Script panel with large script lines, the current line highlighted and scrolled into view.
   The target timer (`script.teleprompter.clock`) counts elapsed time against the script's target
@@ -175,6 +207,9 @@ Captions, Graphics, Search), **Essential Graphics** and **Audio Meters** on the 
   estimates, not measured speech timing; generated clips are text graphics rather than spoken-audio
   or media clips, and captions follow script text without automatic speech alignment. Sync updates
   text and target timing only: manual edits to the text or timing of generated outputs are replaced,
-  and generated clips stay separate graphics rather than linked media or B-roll. The
+  and generated clips stay separate graphics rather than linked media or B-roll. Linked media is
+  planned from target durations (not measured speech), insertion overwrites the chosen B-roll
+  track and never replaces generated text clips, and `syncGenerated` does not retime or replace
+  linked B-rolls; media shorter than its line target is trimmed and reported as `shorter`. The
   teleprompter has no microphone/speech tracking, mirror mode or separate second-display window;
   pacing gaps come from manual line stepping or running past the target runtime.

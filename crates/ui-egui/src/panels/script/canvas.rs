@@ -29,7 +29,7 @@ enum ProjectDropTarget {
 
 enum ScriptDrop {
     Object(ItemId, ProjectDropTarget, Rect),
-    Rows(ItemId, usize, usize, f32, Rect),
+    Rows(ItemId, usize, usize, f32, Rect, bool),
 }
 
 struct ScriptTarget<F>(F);
@@ -43,12 +43,13 @@ impl<F: Fn(&DragPayload, egui::Pos2) -> Option<ScriptDrop>> DropTarget<DragPaylo
 
     fn mark(&self, drop: &ScriptDrop) -> DropMark {
         match drop {
-            ScriptDrop::Object(_, _, rect) | ScriptDrop::Rows(_, _, _, _, rect) => DropMark::Into(*rect),
+            ScriptDrop::Object(_, _, rect) | ScriptDrop::Rows(_, _, _, _, rect, _) => DropMark::Into(*rect),
         }
     }
 
     fn mark_node(&self, drop: &ScriptDrop) -> Option<(Arc<str>, Label)> {
         let (key, name) = match drop {
+            ScriptDrop::Rows(_, _, _, _, _, true) => ("script.linkMediaPreview", tl!("Link media to this script line")),
             ScriptDrop::Rows(..) => ("script.dropPreview", tl!("Drop clip on these script lines")),
             ScriptDrop::Object(_, ProjectDropTarget::Thumbnail { .. }, _) => ("script.addCandlePreview", tl!("Add candle to this setup")),
             ScriptDrop::Object(_, ProjectDropTarget::Rebind(_), _) => ("script.rebindPreview", tl!("Reconnect matching candles")),
@@ -717,10 +718,12 @@ fn project_drop(app: &FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocument, geometr
             return Some(ScriptDrop::Object(source, object, rect.intersect(body)));
         }
         let row = geometry.row_at(at.y)?;
-        let (first, last) = range.unwrap_or((row, row));
+        // In Social Media mode dropping on a row links that row; Lined mode keeps adding a take over the selection.
+        let social = doc.mode == ScriptMode::SocialMedia;
+        let (first, last) = if social { (row, row) } else { range.unwrap_or((row, row)) };
         let rect = geometry.rows_rect(first, last)?.intersect(body);
         let x = geometry.x_share(at.x).clamp(0.0, ScriptDocument::MAX_THUMBNAIL_X);
-        Some(ScriptDrop::Rows(source, first, last, x, rect))
+        Some(ScriptDrop::Rows(source, first, last, x, rect, social))
     });
     let item = app.ui.script.item;
     match zone_target::<DragPayload, _>(ui, ui.scope_id().with("script-project-drop"), DropZone::new(ui.layer_id(), body), &target) {
@@ -729,8 +732,12 @@ fn project_drop(app: &FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocument, geometr
             let (start, end) = range.and_then(|(a, b)| doc.lines.get(a).zip(doc.lines.get(b))).map_or((start, end), |(a, b)| (a.id.0, b.id.0));
             actions.push(Action::Command("script.addTake", json!({"item": item, "slate": slate, "source": source.0, "startLine": start, "endLine": end})));
         }
-        Some(ScriptDrop::Rows(source, start, end, x, _)) => {
-            if let (Some(a), Some(b)) = (doc.lines.get(start), doc.lines.get(end)) {
+        Some(ScriptDrop::Rows(source, start, end, x, _, social)) => {
+            if social {
+                if let Some(line) = doc.lines.get(start) {
+                    actions.push(Action::LinkMedia { line: line.id.0, source: source.0 });
+                }
+            } else if let (Some(a), Some(b)) = (doc.lines.get(start), doc.lines.get(end)) {
                 actions.push(Action::Command("script.addTake", json!({"item": item, "source": source.0, "startLine": a.id.0, "endLine": b.id.0, "x": x})));
             }
         }

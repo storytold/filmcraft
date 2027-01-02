@@ -146,6 +146,28 @@ pub struct ScriptClipLink {
     pub generated: Option<ScriptOutputStamp>,
 }
 
+/// Media planned to cover a script line (typically a B-roll row), linked from the Project panel by
+/// item id. Like a take, the link keeps the source name and file identity after the Project item is
+/// deleted so the row can show a missing source and be relinked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptMediaLink {
+    /// Linked Project item; `None` after that item is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ItemId>,
+    pub source_name: String,
+    /// Source In in the linked media's frame space; `None` uses the clip's mark In, subclip range or
+    /// the start of the media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_in: Option<Tick>,
+    /// Planned source span; `None` uses the marked span or the line's target duration, within the
+    /// remaining media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<Tick>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_identity: Option<MediaIdentity>,
+}
+
 /// How a script row is labelled and used: a lined screenplay with setups, takes and candles, or a
 /// social-media script with editable roles (Hook, Chapter, Key point, B-roll, CTA…).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +233,10 @@ pub struct ScriptLine {
     /// document default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_seconds: Option<f64>,
+    /// Media linked to this line for shoot planning and B-roll insertion. Optional so older
+    /// scripts and Lined mode rows read unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<ScriptMediaLink>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -410,7 +436,7 @@ impl ScriptDocument {
             if content.len() > Self::MAX_LINE_BYTES {
                 return Err("a script line exceeds the 16 KiB limit");
             }
-            doc.lines.push(ScriptLine { id, text: content.to_owned(), element: None, scene: None, page: None, role: None, target_seconds: None });
+            doc.lines.push(ScriptLine { id, text: content.to_owned(), element: None, scene: None, page: None, role: None, target_seconds: None, media: None });
         }
         Ok(doc)
     }
@@ -442,7 +468,7 @@ impl ScriptDocument {
             }
             let id = ScriptLineId(doc.alloc_id()?);
             let (role, line_text) = markdown_row(content);
-            doc.lines.push(ScriptLine { id, text: line_text.to_owned(), element: None, scene: None, page: None, role, target_seconds: None });
+            doc.lines.push(ScriptLine { id, text: line_text.to_owned(), element: None, scene: None, page: None, role, target_seconds: None, media: None });
         }
         Ok(doc)
     }
@@ -498,6 +524,17 @@ impl ScriptDocument {
             }
             if row.target_seconds.is_some_and(|seconds| Self::clean_seconds(seconds).is_err()) {
                 return Err("script line target duration must be between 0.1 and 3600 seconds".into());
+            }
+            if let Some(link) = &row.media {
+                if link.source_name.len() > 4096 {
+                    return Err("script line media name exceeds its size limit".into());
+                }
+                if link.source.is_some_and(|id| id.0 == 0) {
+                    return Err("script line media has a zero source ID".into());
+                }
+                if link.duration.is_some_and(|duration| duration <= Tick::ZERO) {
+                    return Err("script line media duration must be positive".into());
+                }
             }
             positions.insert(row.id, index);
         }
@@ -643,6 +680,18 @@ impl ScriptDocument {
                 take.source = None;
             }
         }
+        for line in &mut self.lines {
+            if let Some(link) = &mut line.media
+                && link.source == Some(source)
+            {
+                link.source = None;
+            }
+        }
+    }
+
+    /// The media linked to `line`, if any.
+    pub fn line_media(&self, line: ScriptLineId) -> Option<&ScriptMediaLink> {
+        self.lines.iter().find(|row| row.id == line)?.media.as_ref()
     }
 
     pub fn shift_source_time(&mut self, sources: &[ItemId], delta: Tick) {
@@ -653,6 +702,14 @@ impl ScriptDocument {
                     // start. Cueing then reports it as unavailable instead of changing its frame.
                     mark.source_time = Tick(mark.source_time.0.saturating_sub(delta.0));
                 }
+            }
+        }
+        for line in &mut self.lines {
+            if let Some(link) = &mut line.media
+                && link.source.is_some_and(|id| sources.contains(&id))
+                && let Some(source_in) = &mut link.source_in
+            {
+                *source_in = Tick(source_in.0.saturating_sub(delta.0));
             }
         }
     }
@@ -675,6 +732,13 @@ impl ScriptDocument {
         for take in self.slates.iter_mut().flat_map(|slate| &mut slate.takes) {
             if take.source.is_some_and(|id| sources.contains(&id)) {
                 take.source_identity = identity;
+            }
+        }
+        for line in &mut self.lines {
+            if let Some(link) = &mut line.media
+                && link.source.is_some_and(|id| sources.contains(&id))
+            {
+                link.source_identity = identity;
             }
         }
     }
