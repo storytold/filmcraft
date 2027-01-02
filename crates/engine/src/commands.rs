@@ -5981,7 +5981,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     // invariant when one is resized, but nothing limited the duration when a transition was
     // created, so a default longer than a short clip can hold went in unchecked (#3455). Clamp
     // the planned duration to the same limit: a centered crossfade spends half on each side of
-    // the cut, a fade to/from nothing spends it all on its one side.
+    // the cut, one that starts or ends at the cut and a fade to/from nothing spend it all on one side.
     let (lo, hi) = {
         let track_ref = q.track(track).ok_or_else(|| EngineError::Other("no track at the edit point".into()))?;
         let f = from.and_then(|c| track_ref.item(c));
@@ -5993,8 +5993,18 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
             (None, None) => return Err(EngineError::Other("the edit point has no clip to transition on".into())),
         }
     };
+    // Where the transition sits on the cut: Center at Cut (default), Start at Cut (its start on
+    // the cut) or End at Cut (its end on the cut). A one-sided fade keeps its clip edge.
+    let align = match str_p(p, "align") {
+        Some(a) => edit::transitions::Alignment::parse(a).ok_or_else(|| bad("transition", format!("`align` is center, start or end, not `{a}`")))?,
+        None => edit::transitions::Alignment::Center,
+    };
     let room = if from.is_some() && to.is_some() {
-        (cut - lo).min(hi - cut).mul_ratio(2, 1)
+        match align {
+            edit::transitions::Alignment::Start => hi - cut,
+            edit::transitions::Alignment::End => cut - lo,
+            _ => (cut - lo).min(hi - cut).mul_ratio(2, 1),
+        }
     } else if to.is_some() {
         hi - cut
     } else {
@@ -6004,12 +6014,6 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     if dur < rate.tick_of(1) {
         return Err(bad("transition", "no room for a transition at this cut: the clip(s) around it are shorter than a frame"));
     }
-    // Where the transition sits on the cut: Center at Cut (default), Start at Cut (its start on
-    // the cut) or End at Cut (its end on the cut). A one-sided fade keeps its clip edge.
-    let align = match str_p(p, "align") {
-        Some(a) => edit::transitions::Alignment::parse(a).ok_or_else(|| bad("transition", format!("`align` is center, start or end, not `{a}`")))?,
-        None => edit::transitions::Alignment::Center,
-    };
     let (start, align) = if from.is_some() && to.is_some() {
         match align {
             edit::transitions::Alignment::Start => (cut, TransitionAlign::StartAtCut),

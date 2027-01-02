@@ -332,6 +332,31 @@ fn transition_duration_is_clamped_to_what_the_cut_supports() {
     assert!(err.contains("no room for a transition"), "{err}");
 }
 
+/// A transition that starts or ends at the cut lies on one of the two clips, so that clip alone
+/// limits it: twice the shorter one, as for a centred transition, reached into the clip after it.
+#[test]
+fn a_transition_at_one_side_of_the_cut_is_as_long_as_the_clip_on_that_side() {
+    use crate::commands::preview_transition;
+    use filmcraft_project::TrackKind;
+
+    for (short, align, asked, frames) in [(0, "end", 25, 3), (0, "start", 25, 25), (1, "start", 25, 3), (1, "end", 25, 25), (1, "start", 2, 2)] {
+        let mut s = demo();
+        let sid = s.state.active_sequence.unwrap();
+        let frame = s.sequence_rate().tick_of(1);
+        let (cut, clip) = {
+            let items = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().video_tracks[0].items;
+            assert!(items[0].duration >= frame.mul_ratio(25, 1) && items[1].duration >= frame.mul_ratio(25, 1));
+            items[short].duration = frame.mul_ratio(3, 1);
+            items[1].start = items[0].end();
+            (items[1].start, items[1].id)
+        };
+        let ask = json!({"effect": "cross_dissolve", "clip": clip.0, "edge": "in", "frames": asked, "align": align});
+        let (_, planned) = preview_transition(&s, &ask, TrackKind::Video).unwrap();
+        assert_eq!(planned.duration, frame.mul_ratio(frames, 1), "clip {short} lasts 3 frames, {align} at cut");
+        assert_eq!(if align == "start" { planned.start } else { planned.end() }, cut, "clip {short} lasts 3 frames, {align} at cut");
+    }
+}
+
 /// Warp Stabilizer is button-driven: applying it analyse nothing, the Stabilize command runs the
 /// analysis, and touching any other parameter stops it and clears the flag (the button is needed
 /// again). Stop clears the flag in one step.
