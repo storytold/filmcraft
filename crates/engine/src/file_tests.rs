@@ -76,6 +76,96 @@ fn legacy_project_opens_and_first_save_keeps_a_backup() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// #6899: another project's backup under the same name stays, and this one gets its own.
+#[test]
+fn first_save_keeps_the_original_beside_another_projects_backup() {
+    let d = temp_dir("legacy-taken");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(fixture).unwrap();
+    let path = d.join("old.fcproj");
+    std::fs::write(&path, &original).unwrap();
+    let taken = d.join("old (schema v1 backup).fcproj");
+    std::fs::write(&taken, b"another project's backup").unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let r = s.execute("file.save", json!({})).unwrap();
+    let backup = r["backup"].as_str().unwrap_or_else(|| panic!("no backup: {r}"));
+    assert_eq!(std::fs::read(backup).unwrap(), original);
+    assert_eq!(std::fs::read(&taken).unwrap(), b"another project's backup");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// #6899: a copy saved over the open project's own file, and its path written another way, replace the original too.
+#[test]
+fn save_copy_and_save_as_over_the_open_older_project_keep_the_original() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(fixture).unwrap();
+    for (command, target) in [("file.saveCopy", "old.fcproj"), ("file.saveAs", "sub/../old.fcproj")] {
+        let d = temp_dir("legacy-over-itself");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        let path = d.join("old.fcproj");
+        std::fs::write(&path, &original).unwrap();
+        let mut s = Session::default();
+        s.execute("file.open", json!({"path": path})).unwrap();
+        s.execute(command, json!({"path": d.join(target)})).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), original, "the premise: {command} wrote the project");
+        assert_eq!(std::fs::read(d.join("old (schema v1 backup).fcproj")).unwrap(), original, "{command}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// #6899: the backup of a private project is private, and a link to the project is not taken for one.
+#[cfg(unix)]
+#[test]
+fn first_save_keeps_a_private_original_private_and_apart_from_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp_dir("legacy-private");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(fixture).unwrap();
+    let path = d.join("old.fcproj");
+    std::fs::write(&path, &original).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&path, d.join("old (schema v1 backup).fcproj")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let r = s.execute("file.save", json!({})).unwrap();
+    let backup = r["backup"].as_str().unwrap_or_else(|| panic!("no backup: {r}"));
+    assert_eq!(std::fs::read(backup).unwrap(), original);
+    assert_eq!(std::fs::metadata(backup).unwrap().permissions().mode() & 0o777, 0o600);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// #6899: while the original can't be read there is no backup, so the save leaves it alone and says so.
+#[test]
+fn first_save_leaves_an_original_it_cannot_read() {
+    /// The file system, with files that open for writing only.
+    struct WriteOnly;
+    impl Services for WriteOnly {
+        fn read_file(&self, _: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+        fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            FsServices.write_file(path, data)
+        }
+    }
+    let d = temp_dir("legacy-unreadable");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(fixture).unwrap();
+    let path = d.join("old.fcproj");
+    std::fs::write(&path, &original).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    s.services = std::sync::Arc::new(WriteOnly);
+    let e = s.execute("file.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("old.fcproj") && e.contains("backup"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    // once it can be read, the same save keeps it
+    s.services = std::sync::Arc::new(FsServices);
+    let r = s.execute("file.save", json!({})).unwrap();
+    assert_eq!(std::fs::read(r["backup"].as_str().unwrap()).unwrap(), original);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn project_is_named_after_its_file() {
     let d = temp_dir("name");

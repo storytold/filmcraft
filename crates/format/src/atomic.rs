@@ -147,6 +147,23 @@ pub fn atomic_write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     })
 }
 
+/// [`atomic_write_new`] for a copy of the file `original`: the new file has its permissions before
+/// it has any content, so the copy of a private file is private too.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn atomic_write_new_copy(path: &Path, data: &[u8], original: &Path) -> io::Result<()> {
+    let permissions = fs::metadata(original)?.permissions();
+    atomic_write_new_with(path, |file| {
+        file.set_permissions(permissions)?;
+        file.write_all(data)?;
+        sync_file(file, path)
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn atomic_write_new_copy(_path: &Path, _data: &[u8], _original: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
