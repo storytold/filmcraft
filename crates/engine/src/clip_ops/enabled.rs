@@ -13,7 +13,7 @@ pub(super) fn has_project_items(s: &Session) -> std::result::Result<(), String> 
     if s.project.items.values().any(|i| !matches!(i.kind, ItemKind::Graphic { .. })) { Ok(()) } else { Err("the project is empty".into()) }
 }
 
-pub(super) fn is_clip_item(p: &Project, id: ItemId) -> bool {
+pub(crate) fn is_clip_item(p: &Project, id: ItemId) -> bool {
     p.item(id).is_some_and(|i| matches!(i.kind, ItemKind::Media(_) | ItemKind::Subclip { .. } | ItemKind::Sequence(_) | ItemKind::AdjustmentLayer { .. }))
 }
 
