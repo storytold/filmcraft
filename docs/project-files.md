@@ -600,6 +600,12 @@ are recorded as this build reads their files.
   `media.findMissing` lists, `missing`, `offline` (made offline on purpose) and `proxyMissing`
   alike, leaving out only those listed for a proxy out of date (`proxyStale`). The prompt and its
   message count only the `missing` ones.
+- **Other files of the same name.** A file taken by its relative path although the project was
+  saved with another place (**Relative and saved locations** below) is compared, in the background
+  after opening, with what the project saved of it: size and time, else size and the fingerprint
+  of its first and last MiB. A card names those that are other files, such as another film's
+  `C0001.mov`, until it is closed or no item uses them; the Events panel lists them. Nothing is
+  relinked, and a save takes the files as the project's own.
 - **Make Offline** (`media.makeOffline {items?, deleteFiles?}`) sets `MediaClip::offline`. The clip
   then shows "MEDIA SET OFFLINE" even though the file exists, until it is linked again. Files are
   deleted only with `deleteFiles: true`.

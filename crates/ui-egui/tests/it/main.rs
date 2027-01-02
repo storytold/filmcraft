@@ -57,6 +57,7 @@ mod new_project_ui;
 mod notice_ui;
 mod open_project_prompt_ui;
 mod os_requests_ui;
+mod other_media_ui;
 mod panels_ui;
 mod par_ui;
 mod perf_ui;

@@ -45,6 +45,7 @@ pub mod media_watch;
 pub mod mixer;
 pub mod multicam;
 pub mod narration;
+pub mod other_media;
 mod palette;
 pub mod panels;
 pub mod paste_media;
@@ -775,6 +776,8 @@ pub struct Session {
     pub media_stamps: std::collections::HashMap<String, media_watch::Seen>,
     /// The stamps being taken on a worker thread ([`Session::start_media_scan`]).
     pub media_scan: Option<media_watch::MediaScan>,
+    /// The project's media files that are not the ones it was saved with ([`other_media`]).
+    pub other_media: other_media::OtherMedia,
 }
 
 /// An export advanced a batch at a time on the host's thread ([`Session::pump_jobs`]).
@@ -859,6 +862,7 @@ impl Default for Session {
 impl Session {
     /// Replacing a document invalidates all outstanding work and its backing revision.
     fn begin_document(&mut self) {
+        self.other_media = Default::default();
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
         #[cfg(not(target_arch = "wasm32"))]
@@ -933,6 +937,7 @@ impl Session {
             command_origin: None,
             media_stamps: Default::default(),
             media_scan: None,
+            other_media: Default::default(),
         }
     }
 
@@ -1023,6 +1028,7 @@ impl Session {
         scene_detect::poll(self);
         stabilizer::poll(self);
         self.poll_reads();
+        other_media::poll(self);
         transcript::poll(self);
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
@@ -1218,6 +1224,10 @@ impl Session {
             && let Err(e) = &r
         {
             self.log.push(panels::Level::Error, id, e.to_string());
+        }
+        // after the command: a result for the project it replaced is not told in the new one
+        if self.exec_depth == 0 {
+            other_media::poll(self);
         }
         self.sync_persistence();
         // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
@@ -1965,6 +1975,8 @@ mod nest_fidelity_tests;
 mod nesting_tests;
 #[cfg(test)]
 mod one_step_commands_tests;
+#[cfg(test)]
+mod other_media_tests;
 #[cfg(test)]
 mod panels_tests;
 #[cfg(test)]
