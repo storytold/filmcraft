@@ -901,7 +901,16 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
             }
         }
         let out = dir.join(next);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&out) {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // Created with the original's own permissions (the umask can only narrow them), so a copy of a private
+        // file is never readable by others, not even until the permissions are copied below.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(
+            &mut options,
+            std::os::unix::fs::PermissionsExt::mode(&input.metadata().map_err(|e| EngineError::Other(format!("{path}: {e}")))?.permissions()) & 0o777,
+        );
+        match options.open(&out) {
             Ok(output) => break (out, output),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 number = number.checked_add(1).ok_or_else(|| bad("ingest", "no unused destination name"))?;
@@ -1168,7 +1177,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Ingest Settings…",
             menu: &[],
             shortcut: None,
-            params: r#"{"enabled":bool?,"action":"copy|transcode|createProxies|copyAndCreateProxies"?,"destination":str?,"preset":str?}"#,
+            params: r#"{"enabled":bool?,"action":"copy|transcode|createProxies|copyAndCreateProxies"?,"destination":str?,"preset":str?,"approve":bool? (use unchanged destination on this computer)}"#,
             enabled: always,
             run: |s, p| {
                 let mut ing = s.project.settings.ingest.clone();
@@ -1178,10 +1187,13 @@ pub fn commands() -> Vec<CommandSpec> {
                 if let Some(a) = p.get("action") {
                     ing.action = serde_json::from_value(a.clone()).map_err(|e| bad("project.ingestSettings", e.to_string()))?;
                 }
+                // only a destination the user changed is one they chose: the dialog sends back the one the project
+                // already names, and a refused change approves nothing
+                let mut chosen = None;
                 if let Some(d) = p.get("destination") {
                     ing.destination = d.as_str().filter(|d| !d.is_empty()).map(str::to_string);
-                    if let Some(d) = ing.destination.as_ref() {
-                        crate::project_tools::remember_scratch_folders(s, std::slice::from_ref(d));
+                    if ing.destination != s.project.settings.ingest.destination {
+                        chosen = ing.destination.clone();
                     }
                 }
                 if let Some(pr) = str_p(p, "preset") {
@@ -1189,6 +1201,20 @@ pub fn commands() -> Vec<CommandSpec> {
                         return Err(bad("project.ingestSettings", format!("unknown preset `{pr}`")));
                     }
                     ing.preset = pr.to_string();
+                }
+                let approve = match p.get("approve") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(bad("project.ingestSettings", "`approve` is true or false")),
+                };
+                if approve {
+                    chosen = ing.destination.clone();
+                }
+                if let Some(d) = chosen {
+                    if let Err(crate::doc_path::NotFollowed::Refused(why)) = crate::doc_path::resolve(&d, s.path.as_deref().map(std::path::Path::new)) {
+                        return Err(bad("project.ingestSettings", format!("destination must be a folder on this computer: {why}")));
+                    }
+                    crate::project_tools::remember_scratch_folders(s, &[d]);
                 }
                 if ing != s.project.settings.ingest {
                     let v = ing.clone();

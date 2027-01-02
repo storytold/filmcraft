@@ -414,8 +414,11 @@ Project Settings ▸ Scratch Disks can send auto-saves (Project Auto Save), rend
 Previews), captured and generated media (Captured Audio and Video, also the default for proxies)
 and audio previews to another folder. A folder named in a project file is used only when it is
 inside the project's own folder or was chosen in Scratch Disks on this computer (remembered in
-`autoSave.scratchFolders`). Otherwise FilmCraft uses the default location and says so when the
-project opens. Folders on another computer or a device are never used.
+`autoSave.scratchFolders`, as the folder it resolves to for that project). Changing a folder in the
+dialog chooses it; a folder the project already names is chosen by ticking Use This Folder on This
+Computer (`approve` in `file.projectSettings.scratchDisks`), and putting folders back after a
+refused dialog (`remember: false`) chooses none. Otherwise FilmCraft uses the default location and
+says so when the project opens. Folders on another computer or a device are never used.
 
 Preferences are stored in `<data dir>/preferences.json`. The `prefs.*` commands read and change them.
 
@@ -901,7 +904,7 @@ Create Proxies dialog ids: `proxies.preset.<id>`, `proxies.destination`, `proxie
 ### Ingest settings
 
 `project.ingestSettings {enabled, action: copy|transcode|createProxies|copyAndCreateProxies,
-destination?, preset?}` (Project Settings ▸ Ingest) acts on media files directly imported with `file.import`:
+destination?, preset?, approve?}` (Project Settings ▸ Ingest) acts on media files directly imported with `file.import`:
 
 - **copy** copies the file to the destination (default `<media folder>/Ingested Media`), checks the
   copy's fingerprint against the original, and then uses the copy;
@@ -915,6 +918,11 @@ Copied files keep their names when available; collisions receive a numbered suff
 extension (`A001 2.mov`) and never replace an existing file. Transcodes reserve distinct output
 names for every clip in the import batch. Copies keep their source fingerprint, and each proxy
 stays attached to its corresponding take.
+
+A destination named in a project outside its folder must be chosen on this computer.
+Changing the destination chooses it; to use the unchanged destination, tick Use This Folder
+on This Computer (`approve: true`, with or without repeating the destination). Simply enabling
+ingest or confirming the settings does not approve an untouched folder.
 
 `file.import` reports this under `ingest`.
 

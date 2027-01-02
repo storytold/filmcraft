@@ -76,6 +76,71 @@ fn legacy_project_opens_and_first_save_keeps_a_backup() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A zero-byte file at the backup path (left by a crash before the backup was written) is not a backup: the next save
+/// writes the original's bytes over it before the project is upgraded.
+#[test]
+fn an_empty_file_at_the_backup_path_is_not_a_backup() {
+    let d = temp_dir("legacy-empty-backup");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let path = d.join("old.fcproj");
+    std::fs::copy(&fixture, &path).unwrap();
+    let empty = d.join("old (schema v1 backup).fcproj");
+    std::fs::write(&empty, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    let r = s.execute("file.save", json!({})).unwrap();
+    assert_eq!(r["backup"].as_str().map(std::path::Path::new), Some(empty.as_path()));
+    assert_eq!(std::fs::read(&empty).unwrap(), std::fs::read(&fixture).unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&empty).unwrap().permissions().mode() & 0o077, 0);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An older project whose file is gone since it was opened still saves: there is no original to keep a backup of.
+#[test]
+fn an_older_project_whose_file_is_gone_still_saves() {
+    let d = temp_dir("legacy-gone");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let path = d.join("old.fcproj");
+    std::fs::copy(&fixture, &path).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let r = s.execute("file.save", json!({})).unwrap();
+    assert!(r["backup"].is_null());
+    let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(v["schema_version"], filmcraft_format::SCHEMA_VERSION);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The schema backup is a copy of a project that others may be barred from reading: it gets the original's permissions.
+#[cfg(unix)]
+#[test]
+fn the_schema_backup_is_as_private_as_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp_dir("legacy-private");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let path = d.join("old.fcproj");
+    std::fs::copy(&fixture, &path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    let r = s.execute("file.save", json!({})).unwrap();
+    let backup = r["backup"].as_str().unwrap().to_string();
+    assert_eq!(std::fs::read(&backup).unwrap(), std::fs::read(&fixture).unwrap());
+    assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o077, 0, "the backup is open to other accounts");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn project_is_named_after_its_file() {
     let d = temp_dir("name");

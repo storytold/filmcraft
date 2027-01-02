@@ -203,6 +203,12 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// Write a schema backup, privately staged on native filesystems even if an older
+    /// interrupted save left a more permissive empty file at the destination.
+    /// Hosts with a virtual file table keep using their normal write.
+    fn write_schema_backup(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file(path, data)
+    }
     /// [`Services::write_file`] with the contents written by `fill` as they are made, for files
     /// too large to build in memory first. The default collects them and calls `write_file`
     /// (hosts without a filesystem keep the file in memory anyway); `fill` failing writes nothing.
@@ -322,6 +328,11 @@ impl Services for FsServices {
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         // Atomic + durable: temp file in the same directory, fsync, rename, fsync the directory.
         filmcraft_format::atomic_write(std::path::Path::new(path), data)
+    }
+    fn write_schema_backup(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        // Backups contain the original project. Never inherit the permissions of a stale
+        // reservation, follow a destination symlink, or unlink the published name on failure.
+        filmcraft_format::atomic_write_no_follow(std::path::Path::new(path), data)
     }
     fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
         // Streamed into the same atomic temp file, so a failure leaves the old file in place.
