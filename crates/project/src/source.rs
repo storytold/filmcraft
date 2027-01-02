@@ -1,6 +1,6 @@
 use super::item::{ItemKind, MediaClip, ProjectItem};
 use super::sequence::{conformed_size, sane_par};
-use super::{BTreeMap, ClipId, EffectInstance, FrameRate, ItemId, ParamValue, Project, TimeRange, Vec2, effect};
+use super::{BTreeMap, ClipId, EffectInstance, FrameRate, ItemId, ParamValue, Project, Sequence, TimeRange, TrackItem, Vec2, effect};
 
 /// Resolve NaN "auto" point defaults (frame centre / source centre) in an effect instance.
 pub fn resolve_auto_points(e: &mut EffectInstance, frame: (u32, u32), source: (u32, u32)) {
@@ -17,25 +17,25 @@ pub fn resolve_frame_auto_points(e: &mut EffectInstance, frame: (u32, u32)) {
 /// frame (`frame`) or in the source (`anchor`, `source`) then stay "auto".
 fn resolve_auto_points_sized(e: &mut EffectInstance, frame: Option<(u32, u32)>, source: Option<(u32, u32)>) {
     for (k, p) in e.params.iter_mut() {
-        if let ParamValue::Vec2(v) = &mut p.value {
-            let Some((w, h)) = (if k == "anchor" { source } else { frame }) else { continue };
-            if let Some((fx, fy)) = effect::auto_point(&e.effect, k) {
-                if v.x.is_nan() {
-                    v.x = w as f64 * fx;
-                }
-                if v.y.is_nan() {
-                    v.y = h as f64 * fy;
-                }
-            }
+        if let ParamValue::Vec2(v) = &mut p.value
+            && let Some(auto) = auto_point_in(&e.effect, k, frame, source)
+        {
             if v.x.is_nan() {
-                v.x = w as f64 / 2.0;
+                v.x = auto.x;
             }
             if v.y.is_nan() {
-                v.y = if k == "end" { h as f64 } else { h as f64 / 2.0 };
+                v.y = auto.y;
             }
         }
     }
-    let _ = Vec2::ZERO;
+}
+
+/// Where point `param` of `effect` lies while it is "auto", in the size it is measured in: the
+/// source's for `anchor`, the frame's for the others. `None` while that size is not known.
+fn auto_point_in(effect: &str, param: &str, frame: Option<(u32, u32)>, source: Option<(u32, u32)>) -> Option<Vec2> {
+    let (w, h) = (if param == "anchor" { source } else { frame })?;
+    let (fx, fy) = effect::auto_point(effect, param).unwrap_or((0.5, if param == "end" { 1.0 } else { 0.5 }));
+    Some(Vec2::new(f64::from(w) * fx, f64::from(h) * fy))
 }
 
 impl Project {
@@ -121,6 +121,21 @@ impl Project {
             };
         }
         None
+    }
+
+    /// Whether a fixed effect of `it`, a clip of `seq`, (Motion, Opacity, Volume…) is not as it starts.
+    /// Placing a clip writes its "auto" Position and Anchor Point out as numbers ([`resolve_auto_points`]),
+    /// so a point counts as moved only away from the place it has while it is "auto".
+    pub fn has_modified_intrinsics(&self, seq: &Sequence, it: &TrackItem) -> bool {
+        let (frame, source) = (Some((seq.settings.width, seq.settings.height)), self.source_size(it.item));
+        let moved = |v: f64, auto: f64| !v.is_nan() && v != auto;
+        it.has_modified_intrinsics()
+            || it.effects.iter().filter(|e| e.def().is_some_and(|d| d.intrinsic)).any(|e| {
+                e.params.iter().any(|(id, p)| match p.value {
+                    ParamValue::Vec2(v) => auto_point_in(&e.effect, id, frame, source).is_some_and(|auto| moved(v.x, auto.x) || moved(v.y, auto.y)),
+                    _ => false,
+                })
+            })
     }
 
     /// Pixel aspect ratio of what an item shows, in lowest terms: a media clip's

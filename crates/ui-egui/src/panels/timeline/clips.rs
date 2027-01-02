@@ -360,7 +360,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         let sx = cx.style_cx();
         let tokens = &sx.tokens;
         // fx badge at the end of the name band: the warning tone for standard effects, quieter for changed intrinsics
-        if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
+        if (it.has_standard_effects() || app.session.project.has_modified_intrinsics(seq, it)) && w > 40.0 {
             // The badge stands on the clip's label fill, as the lane paints it.
             let palette = super::label_palette(app).0;
             let fill = palette[usize::from(info.label.unwrap_or_default().0) % palette.len()];

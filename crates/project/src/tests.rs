@@ -181,6 +181,37 @@ fn placed_auto_points_resolve_once_the_source_size_is_final() {
     assert_eq!(q, once);
 }
 
+/// Motion's Position and Anchor Point start at the centre of the frame and of the picture, which
+/// placing a clip writes out as numbers. #2062: any number counted as that start, so a moved clip
+/// looked untouched.
+#[test]
+fn a_motion_point_is_modified_only_away_from_the_centre_it_starts_at() {
+    let (mut p, clip, seq) = demo_project();
+    // a picture of another size than the frame: its centre is not the frame's
+    let video = p.item_mut(clip).and_then(|i| i.as_media_mut()).and_then(|m| m.info.video.as_mut()).unwrap();
+    (video.width, video.height) = (640, 480);
+    let q = p.sequence(seq).unwrap().clone();
+    let frame = (q.settings.width, q.settings.height);
+    let mut auto = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND)), q.settings.frame_rate).unwrap();
+    assert!(!p.has_modified_intrinsics(&q, &auto), "points still \"auto\"");
+    let motion = auto.effect_mut("motion").unwrap();
+    resolve_auto_points(motion, frame, (640, 480));
+    let placed = auto;
+    assert!(!p.has_modified_intrinsics(&q, &placed), "as placed");
+    let frame_centre = Vec2::new(f64::from(frame.0) / 2.0, f64::from(frame.1) / 2.0);
+    for (point, to) in [
+        ("position", Vec2::new(frame_centre.x + 100.0, frame_centre.y)),
+        ("position", Vec2::new(frame_centre.x, frame_centre.y - 100.0)),
+        ("anchor", Vec2::ZERO),
+        // measured in the picture, where the frame's centre is off centre
+        ("anchor", frame_centre),
+    ] {
+        let mut moved = placed.clone();
+        moved.effect_mut("motion").unwrap().param_mut(point).unwrap().value = ParamValue::Vec2(to);
+        assert!(p.has_modified_intrinsics(&q, &moved), "{point} at {to:?}");
+    }
+}
+
 #[test]
 fn item_at_and_source_time() {
     let (mut p, clip, seq) = demo_project();
