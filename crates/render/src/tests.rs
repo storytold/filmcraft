@@ -601,9 +601,9 @@ fn a_multicam_clip_showing_itself_plans_and_renders_to_an_end() {
 /// A 24 fps source that picks frames like the MP4 reader: the requested time is converted to the
 /// track timescale rounding to the nearest unit, then the frame at or before it is shown. It
 /// records the frames it was asked for.
-struct NearestUnitSource {
-    inner: GeneratorSource,
-    asked: std::sync::Mutex<Vec<i64>>,
+pub(super) struct NearestUnitSource {
+    pub(super) inner: GeneratorSource,
+    pub(super) asked: std::sync::Mutex<Vec<i64>>,
 }
 
 impl MediaSource for NearestUnitSource {

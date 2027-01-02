@@ -733,6 +733,13 @@ pub(crate) fn video_source_time(item: &TrackItem, t: Tick, media_rate: filmcraft
     media_rate.tick_of(media_rate.frame_at(ft)).clamp(item.source_in.min(ft), ft)
 }
 
+/// The time in `nested` whose picture a clip of it shows at timeline `t`. Reversed, it is the start
+/// of the nested sequence's frame, as for media ([`video_source_time`]): from the instant before a
+/// frame's end, the clips inside would round to their next frame.
+pub(crate) fn nested_time(item: &TrackItem, t: Tick, nested: &Sequence) -> Tick {
+    video_source_time(item, t, nested.settings.frame_rate)
+}
+
 /// A decoded media frame with the source it came from and its decode index.
 #[derive(Clone, Copy)]
 struct MediaFrame<'a> {
@@ -769,8 +776,6 @@ pub(crate) fn base_layer(
     sources: &dyn SourceProvider,
     want: f32,
 ) -> Option<Image> {
-    // `ft`: the media time of the frame shown
-    let ft = item.source_time_at(t);
     let mt = item.effect_time_at(t);
     let src_size = source_size(project, item.item)?;
     let pi = project.item(item.item)?;
@@ -780,6 +785,7 @@ pub(crate) fn base_layer(
             media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
         }
         ItemKind::Sequence(nested) => {
+            let ft = nested_time(item, t, nested);
             let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
             match item.multicam_angle(nested) {
                 // a multi-camera clip shows its angle's track only (nothing for an audio-only angle)
