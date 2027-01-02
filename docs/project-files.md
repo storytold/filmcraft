@@ -52,6 +52,18 @@ Use a FilmCraft project or OTIO to keep the older look when moving a sequence.
 FCP7 XML and FCPXML load Light Leaks with the new washes on reimport.
 FilmCraft warns on export when this will change a saved effect.
 
+### Hard Limiter in older projects
+
+A Hard Limiter saved without **Link Channels** played an Input Boost below 0 dB as 0 dB, one
+above 24 dB as 24 dB, and a Maximum Amplitude below -24 dB as -24 dB. Such a limiter in a
+project, a FilmCraft effect preset or a FilmCraft OTIO file opens linked, with those values
+and keyframes brought inside the limits, so its static levels sound as before. Where a
+keyframe was outside them, the ramp to the next keyframe can differ from what was heard.
+
+A project can also hold a limiter without **Link Channels** that a build with the corrected
+ranges took from an old preset or OTIO file. It played as written there, and opens with the
+old limits too: the file does not tell the two apart.
+
 ### Reuse work from another project
 
 Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.

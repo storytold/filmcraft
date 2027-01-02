@@ -170,13 +170,10 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             }
             filmcraft_project::ItemKind::Sequence(sequence) => {
                 let sequence = std::sync::Arc::make_mut(sequence);
-                // Old Hard Limiters always shared gain. Materialize the switch so it can also be edited.
                 let tracks = sequence.audio_tracks.iter_mut().chain(&mut sequence.submix_tracks);
                 let effects = tracks.flat_map(|track| track.effects.iter_mut().chain(track.items.iter_mut().flat_map(|clip| &mut clip.effects)));
                 for fx in effects.chain(&mut sequence.master_effects) {
-                    if fx.effect == "hard_limiter" && !fx.params.contains_key("link") {
-                        fx.params.insert("link".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
-                    }
+                    fx.upgrade_saved();
                 }
                 for clip in sequence.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()) {
                     if clip.audio_stream >= max {
@@ -338,6 +335,39 @@ mod tests {
         for id in mix.strip_ids() {
             assert_eq!(mix.strip(id).unwrap().effects[0].param("link").unwrap().value, ParamValue::Bool(false));
         }
+    }
+
+    /// Before the limiter had Link Channels it played an Input Boost below 0 dB as 0, one above 24 dB as 24, and a
+    /// Maximum Amplitude below -24 dB as -24. A project of that time opens with the values it was heard with.
+    #[test]
+    fn a_limiter_saved_with_values_it_did_not_play_opens_as_it_sounded() {
+        use filmcraft_project::{Keyframe, ParamValue, SequenceSettings};
+        use filmcraft_time::{FrameRate, Tick};
+
+        let limiter = |boost: f64, max: f64, saved_before_link: bool| {
+            let mut fx = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+            fx.param_mut("boost").unwrap().value = ParamValue::Float(boost);
+            fx.param_mut("max").unwrap().value = ParamValue::Float(max);
+            if saved_before_link {
+                fx.params.remove("link");
+            }
+            fx
+        };
+        let mut p = Project::new("Old limiters");
+        let seq = p.new_sequence("Mix", SequenceSettings::default(), 1, 1, None);
+        let mut animated = limiter(0.0, -1.0, true);
+        animated.param_mut("boost").unwrap().keyframes =
+            [-6.0, 12.0, 30.0].iter().zip(0..).map(|(v, n)| Keyframe::new(FrameRate::FPS_25.tick_of(n * 25), ParamValue::Float(*v))).collect();
+        p.sequence_mut(seq).unwrap().master_effects = vec![limiter(-6.0, -30.0, true), limiter(30.0, -12.0, true), limiter(-6.0, -30.0, false), animated];
+
+        let opened = decode(&encode(&p, false)).unwrap().project;
+        let fx = &opened.sequence(seq).unwrap().master_effects;
+        let read = |i: usize| ["boost", "max"].map(|id| fx[i].param(id).unwrap().value.as_f64().unwrap());
+        assert_eq!([read(0), read(1)], [[0.0, -24.0], [24.0, -12.0]]);
+        assert_eq!(read(2), [-6.0, -30.0], "one made since plays what it says");
+        let keys: Vec<f64> = fx[3].param("boost").unwrap().keyframes.iter().map(|k| k.value.as_f64().unwrap()).collect();
+        assert_eq!(keys, [0.0, 12.0, 24.0]);
+        assert_eq!(fx[3].param("boost").unwrap().keyframes[2].time, Tick(FrameRate::FPS_25.tick_of(50).0), "the keyframes stay in place");
     }
 
     #[test]

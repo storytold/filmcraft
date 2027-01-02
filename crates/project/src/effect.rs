@@ -249,6 +249,14 @@ pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
     )
 }
 
+/// Bring the value and the keyframes of `param` into `lowest..=highest`.
+fn clamp_numbers(param: &mut Param, lowest: f64, highest: f64) {
+    let outside = |value: &ParamValue| matches!(value, ParamValue::Float(v) if *v < lowest || *v > highest);
+    if outside(&param.value) || param.keyframes.iter().any(|key| outside(&key.value)) {
+        param.map_values(|value| if let ParamValue::Float(v) = value { ParamValue::Float(v.clamp(lowest, highest)) } else { value });
+    }
+}
+
 impl EffectInstance {
     pub fn def(&self) -> Option<&'static EffectDef> {
         find_effect(&self.effect)
@@ -284,6 +292,21 @@ impl EffectInstance {
             return None;
         }
         self.params.get_mut(id)
+    }
+    /// Brings an instance read from a file (a project, a preset, a timeline) up to what this version plays; call it
+    /// wherever saved instances come in. Hard Limiters saved before Link Channels always shared gain, and played a boost
+    /// only from 0 to 24 dB and a ceiling only down to -24 dB, whatever they held: they get the switch, and values and
+    /// keyframes inside those limits. One that has the switch is left alone, so this must run before it is edited or saved.
+    pub fn upgrade_saved(&mut self) {
+        if self.effect != "hard_limiter" || self.params.contains_key("link") {
+            return;
+        }
+        self.params.insert("link".into(), Param::new(ParamValue::Bool(true)));
+        for (id, lowest, highest) in [("boost", 0.0, 24.0), ("max", -24.0, 0.0)] {
+            if let Some(param) = self.param_mut(id) {
+                clamp_numbers(param, lowest, highest);
+            }
+        }
     }
     /// Values for fields absent from a saved instance. Older Flicker transitions
     /// sampled every frame and used only the shot chosen by the pattern.
