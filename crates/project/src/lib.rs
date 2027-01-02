@@ -265,14 +265,23 @@ impl Project {
     }
 
     /// Copy item `id` whole into the bin that holds it: its content, name, label, metadata, split
-    /// marks and every other field. Only its id, its place in the creation order and the ids inside
+    /// marks and every other field, and what the project keeps by its id (its transcript, the layers
+    /// of a source graphic, the script of a narration). Only its id, its place in the creation order and the ids inside
     /// it ([`ItemKind::reassign_ids`]) are its own: an id shared with the source would let a
     /// selection or edit meant for one reach the other. None when the project has no item `id`.
     pub fn duplicate_item(&mut self, id: ItemId) -> Option<&mut ProjectItem> {
+        fn copy_entry<T: Clone>(by_item: &mut BTreeMap<ItemId, T>, from: ItemId, to: ItemId) {
+            if let Some(entry) = by_item.get(&from).cloned() {
+                by_item.insert(to, entry);
+            }
+        }
         let mut copy = self.items.get(&id)?.clone();
         copy.kind.reassign_ids(&mut || self.alloc_id());
         let bin = self.root.parent_of(id);
         let copy_id = self.insert_new_item(bin, |id| ProjectItem { id, created: id.0, ..copy });
+        copy_entry(&mut self.transcripts, id, copy_id);
+        copy_entry(&mut self.source_graphics, id, copy_id);
+        copy_entry(&mut self.narrations, id, copy_id);
         self.items.get_mut(&copy_id)
     }
 
