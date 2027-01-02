@@ -252,7 +252,7 @@ fn neutral_parameters_are_identity() {
         ("echo", vec![]),
         ("warp_stabilizer", vec![]),
         ("track_matte", vec![]),
-        ("noise", vec![]),
+        ("noise", vec![("amount", ParamValue::Float(0.0))]),
         ("noise_legacy", vec![]),
         ("gaussian_blur_legacy", vec![]),
         ("directional_blur_legacy", vec![]),
@@ -282,6 +282,60 @@ fn enc_px(img: &Image, x: usize, y: usize) -> [f32; 4] {
 fn solid(w: usize, h: usize, c: [f32; 3]) -> Image {
     let l = dec(c);
     Image::filled(w, h, [l[0], l[1], l[2], 1.0])
+}
+
+#[test]
+fn noise_bands_follow_their_own_keys_and_uniform_keeps_them_dormant() {
+    let mut fx = inst("noise");
+    let dark = solid(32, 8, [0.1; 3]);
+    let mid = solid(32, 8, [0.5; 3]);
+    let light = solid(32, 8, [0.9; 3]);
+    let mut t = cx();
+    let render = |e: &EffectInstance, img: &Image, t: &FxCtx| run("noise", e, img, t);
+    let linked = render(&fx, &mid, &t);
+    assert!(max_diff(&linked, &mid) > 0.0);
+    set(&mut fx, "uniform", ParamValue::Bool(false));
+    set(&mut fx, "blend", ParamValue::Choice(0));
+    setf(&mut fx, "midtones", 0.0);
+    setf(&mut fx, "highlights", 0.0);
+    let shadow = fx.param_mut("shadows").unwrap();
+    shadow.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+    shadow.put_keyframe(Tick(120), ParamValue::Float(100.0));
+    assert_eq!(render(&fx, &dark, &t).px, dark.px);
+    t.t = Tick(60);
+    assert!(max_diff(&render(&fx, &dark, &t), &dark) > 0.0);
+    assert_eq!(render(&fx, &mid, &t).px, mid.px);
+    assert_eq!(render(&fx, &light, &t).px, light.px);
+    let animated = render(&fx, &dark, &t);
+    set(&mut fx, "uniform", ParamValue::Bool(true));
+    assert_eq!(render(&fx, &dark, &t).px, animated.px);
+    t.t = Tick(120);
+    let uniform = render(&fx, &dark, &t);
+    set(&mut fx, "uniform", ParamValue::Bool(false));
+    assert!(max_diff(&render(&fx, &dark, &t), &dark) > max_diff(&uniform, &dark));
+    setf(&mut fx, "master", 0.0);
+    assert_eq!(render(&fx, &dark, &t).px, dark.px);
+}
+
+#[test]
+fn noise_keeps_saved_additive_grain_and_preserves_partial_alpha() {
+    let mut img = picture(24, 16);
+    for v in &mut img.px {
+        *v *= 0.5;
+    }
+    let mut fx = inst("noise");
+    let current = run("noise", &fx, &img, &cx());
+    assert!(current.px.chunks_exact(4).all(|p| p[3] == 0.5));
+    set(&mut fx, "preserve_alpha", ParamValue::Bool(false));
+    assert!(run("noise", &fx, &img, &cx()).px.chunks_exact(4).any(|p| p[3] > 0.5));
+    fx.params.retain(|id, _| matches!(id.as_str(), "amount" | "grain_size" | "color" | "clip"));
+    let mut old = inst("noise_legacy");
+    setf(&mut old, "amount", fx.f64_at("amount", Tick::ZERO));
+    let saved = run("noise", &fx, &img, &cx());
+    assert_eq!(saved.px, run("noise_legacy", &old, &img, &cx()).px);
+    assert!(max_diff(&current, &saved) > 0.0);
+    fx.params.remove("amount");
+    assert_eq!(run("noise", &fx, &img, &cx()).px, img.px);
 }
 
 /// #6370: New Light Leaks cover both sides in different colours, with a darker centre.

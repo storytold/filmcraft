@@ -487,6 +487,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                         let value = p.value_at(effect_time_now(item, playhead, rate));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
+                                } else if let (rows::RowContent::Param { .. }, Cell::Content, Some(p)) = (content, cell, p) {
+                                    let at = ParamAt { clip: *clip, it: item, idx: *effect, e, mask: *mask, pd };
+                                    rows::inactive_noise_keys(app, ui, at, p, effect_time_now(item, playhead, rate));
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
                                     let at = ParamAt { clip: *clip, it: item, idx: *effect, e, mask: *mask, pd };
                                     graphs::show(app, ui, cell, at, *speed);

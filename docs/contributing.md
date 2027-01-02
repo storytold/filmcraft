@@ -211,6 +211,13 @@ registry. Then add an `audio(…)` definition in `effect.rs` and a `Mapping` fro
 to DSP parameters in `crates/render/src/audio_fx.rs`. The DSP must give the same output however the
 stream is cut into blocks (there are tests for this).
 
+For Noise (`noise`), Uniform Intensity uses `amount` across the picture. Turn off `uniform` to
+animate `shadows`, `midtones` and `highlights` separately. Relinking leaves each band's keys and
+stored value in place for the next unlink. `master` scales either result. Normal adds grain in
+display space and Soft Light blends it around neutral gray. Preserve Alpha keeps partial coverage
+and transparent pixels intact. When off, coverage grows toward opaque with the grain strength.
+Older projects retain additive noise and their original grain size. Noise (Legacy) is separate.
+
 ### A transition
 
 1. Define video transitions with `tr(id, name, FOLDER, badges, params)` in

@@ -347,6 +347,8 @@ impl EffectInstance {
             ("notch", "n5_freq") => &ParamValue::Float(300.0),
             ("notch", "n6_freq") => &ParamValue::Float(360.0),
             ("notch", "n1_gain" | "n2_gain" | "n3_gain" | "n4_gain" | "n5_gain" | "n6_gain") => &ParamValue::Float(-30.0),
+            // Earlier Noise instances with no amount started with a clean picture.
+            ("noise", "amount") => &ParamValue::Float(0.0),
             // Lens Distortion saved before #6510 left the uncovered corners transparent
             ("lens_distortion", "fill_alpha") => &ParamValue::Bool(false),
             // Lighting Effects lights started at Major Radius 20, Angle 0° and Intensity 20, and the
@@ -851,7 +853,19 @@ fn build_effects() -> Vec<EffectDef> {
             "noise",
             "Noise",
             NOISE,
-            vec![f("amount", "Amount of Noise", 0.0, 0.0, 100.0, "%"), b("color", "Use Color Noise", true), b("clip", "Clipping", true)],
+            vec![
+                f("amount", "Intensity", 50.0, 0.0, 100.0, "%"),
+                b("uniform", "Uniform Intensity", true),
+                f("shadows", "Shadows", 75.0, 0.0, 100.0, "%"),
+                f("midtones", "Midtones", 75.0, 0.0, 100.0, "%"),
+                f("highlights", "Highlights", 75.0, 0.0, 100.0, "%"),
+                f("saturation", "Saturation", 50.0, 0.0, 100.0, "%"),
+                f("master", "Master Intensity", 100.0, 0.0, 100.0, "%"),
+                ch("blend", "Blend Mode", &["Normal", "Soft Light"], 1),
+                b("preserve_alpha", "Preserve Alpha", true),
+                b("color", "Use Color Noise", true),
+                b("clip", "Clipping", true),
+            ],
         ),
         video("median", "Median", vfx::OBSOLETE, vec![fs("radius", "Radius", 0.0, (0.0, 100.0), (0.0, 20.0), "", 0)]),
         video(

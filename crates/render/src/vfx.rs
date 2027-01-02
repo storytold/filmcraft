@@ -548,6 +548,8 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "ultra_key" => color::ultra_key(img, e, cx),
         "track_matte" => color::track_matte(img, e, cx),
         "cineon_converter" => color::cineon(img, e, cx),
+        // A saved additive instance has none of the tonal controls. Keep its exact output.
+        "noise" if ["uniform", "master", "blend", "saturation", "preserve_alpha"].iter().any(|id| e.param(id).is_some()) => color::tonal_noise(img, e, cx),
         "noise" | "noise_legacy" => color::noise(img, e, cx),
         // Blur & Sharpen
         "channel_blur" => blur::channel_blur(img, e, cx),

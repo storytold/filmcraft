@@ -342,6 +342,53 @@ pub(crate) fn cineon_value(v: f32, p: &CineonParams) -> f32 {
     }
 }
 
+/// Current Noise mixes smoothly between three strengths measured on the original
+/// picture. A value of zero in a band leaves those pixels untouched, including HDR.
+pub fn tonal_noise(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let fraction = |id| (fv(e, id, cx) / 100.0).clamp(0.0, 1.0);
+    let master = fraction("master");
+    let [dark, mid, light] =
+        if bv(e, "uniform") { [fraction("amount") * master; 3] } else { ["shadows", "midtones", "highlights"].map(|id| fraction(id) * master) };
+    if dark.max(mid).max(light) == 0.0 {
+        return;
+    }
+    let sat = if bv(e, "color") { fraction("saturation") } else { 0.0 };
+    let soft = chv(e, "blend") == 1;
+    let preserve = bv(e, "preserve_alpha");
+    let clip = bv(e, "clip");
+    let grain = (fv(e, "grain_size", cx) * cx.px_scale).max(1.0);
+    let frame = crate::effects::noise_frame_seed(cx);
+    img.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
+        let gy = (y as f32 / grain) as usize;
+        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            let a = p[3];
+            if preserve && a <= 0.0 {
+                continue;
+            }
+            let c = enc(Image::unpremul([p[0], p[1], p[2], a]));
+            let l = luma(c);
+            let amount = if l < 0.5 { dark + (mid - dark) * smoothstep(0.2, 0.5, l) } else { mid + (light - mid) * smoothstep(0.5, 0.8, l) };
+            if amount <= 0.0 {
+                continue;
+            }
+            let gx = (x as f32 / grain) as usize;
+            let sample = |offset| crate::effects::hash3(gx, gy, frame.wrapping_add(offset)) - 0.5;
+            let n = sample(0);
+            let rgb = super::lerp3([n; 3], [n, sample(7777), sample(99_991)], sat);
+            let out = if soft {
+                // A narrow grain distribution around Soft Light's neutral gray.
+                let layer = rgb.map(|s| 0.5 + s * 0.25 * amount);
+                crate::blend::blend_rgb(crate::blend::Blend::SoftLight, c, layer)
+            } else {
+                [c[0] + rgb[0] * amount, c[1] + rgb[1] * amount, c[2] + rgb[2] * amount]
+            };
+            let out = if clip { dec(out) } else { out.map(filmcraft_color::srgb_to_linear) };
+            let alpha = if preserve { a } else { a + (1.0 - a) * amount };
+            p.copy_from_slice(&[out[0] * alpha, out[1] * alpha, out[2] * alpha, alpha]);
+        }
+    });
+}
+
 /// Noise (and Noise (Legacy)): per-frame random noise added in display space, with grain size.
 pub fn noise(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let amt = fv(e, "amount", cx) / 100.0;
