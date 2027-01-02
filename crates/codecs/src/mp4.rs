@@ -96,14 +96,124 @@ pub struct Mp4Source {
     reel: Option<String>,
     /// Video samples the file holds ([`samples_held`]): the track ends after them.
     video_held: usize,
-    /// When the file lost video samples: the ones it holds in presentation order, which the frame
-    /// lookup goes by instead of the track's own order (that one lists the lost samples too).
-    video_cut_order: Option<Vec<usize>>,
+    /// When the file lost video samples, or its pictures were put in order ([`order_pictures`]): the
+    /// samples it holds in presentation order, which the frame lookup goes by instead of the track's
+    /// own order (that one lists the lost samples too, and has the times the file gave).
+    video_order: Option<Vec<usize>>,
 }
 
 pub fn sniff(b: &[u8]) -> bool {
     // The streaming and in-memory openers both run before the built-in still decoder.
     b.len() >= 12 && matches!(&b[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip") && !filmcraft_media::still::avif::sniff(b)
+}
+
+/// How many pictures at the start of a track are looked at to tell whether its stream reorders.
+const REORDER_PROBE: usize = 300;
+
+/// The longest stretch of a file whose pictures are put in order ([`order_pictures`]). The web build
+/// reads from a cache of 384 MiB and starts the open again whenever a read has to be fetched: over a
+/// longer stretch the start is gone before the end is there, and the file would never open.
+const ORDER_SPAN: u64 = if cfg!(target_arch = "wasm32") { 256 << 20 } else { u64::MAX };
+
+/// Give the pictures of an H.264 track that has no composition offsets their presentation times,
+/// and tell whether that moved any (#5320).
+///
+/// B-frames are stored after the later picture they refer to, and a track says when each is shown
+/// by its composition offsets. Some writers leave those out: every time is then a decode time, and
+/// the pictures would be shown in the order they are stored in. The order they are meant to be
+/// shown in is in the stream (the picture order counts, as for AVI, which has no times at all):
+/// they get the track's times in that order. A track whose times already go back somewhere has
+/// composition offsets and is left as it is, and so is one whose pictures can't be told apart.
+/// Times that only repeat (samples of no duration) say nothing about the order.
+/// Pictures spread over more than `span` bytes keep the order they are stored in ([`ORDER_SPAN`]).
+fn order_pictures(t: &mut filmcraft_isobmff::Track, held: usize, bytes: &crate::Src, span: u64) -> crate::Result<bool> {
+    use craft_video::h264::decode::params::Sps;
+    let Some(samples) = t.samples.get(..held).filter(|s| s.len() > 1) else { return Ok(false) };
+    if samples.windows(2).any(|w| w[1].pts < w[0].pts) || samples.iter().any(|s| s.description_index != samples[0].description_index) {
+        return Ok(false);
+    }
+    let Some(CodecConfig::Avc(avc)) = t.decoded_entry().map(|e| &e.codec) else { return Ok(false) };
+    // Most tracks without offsets have no B-frames, and most of their streams say so.
+    let may_reorder = |sps: &Vec<u8>| {
+        let sps = sps.get(1..).and_then(|s| Sps::parse(&filmcraft_bitstream::unescape_rbsp(s)).ok());
+        sps.is_none_or(|s| s.pic_order_cnt_type == 0 && s.max_num_reorder_frames() > 0)
+    };
+    if !avc.sps.is_empty() && !avc.sps.iter().any(may_reorder) {
+        return Ok(false);
+    }
+    let sets = avc.sps.iter().chain(&avc.pps);
+    let ranks = |n: usize| -> crate::Result<Option<Vec<i64>>> {
+        let mut fetching = None;
+        let heads = samples.iter().take(n).enumerate().map_while(|(i, s)| {
+            let mut au = Vec::new();
+            for set in sets.clone().filter(|_| i == 0) {
+                push_annexb(&mut au, set);
+            }
+            match crate::unless_fetching(push_slice_head(&mut au, bytes, s, avc.length_size.into())) {
+                Ok(_) => Some(au),
+                Err(e) => {
+                    fetching = Some(e);
+                    None
+                }
+            }
+        });
+        let ranks = crate::mxf::avc_presentation_order(heads);
+        fetching.map_or(Ok(ranks), Err)
+    };
+    let reorders = |r: &[i64]| r.windows(2).any(|w| w[1] < w[0]);
+    if !ranks(REORDER_PROBE)?.is_some_and(|r| reorders(&r)) {
+        return Ok(false);
+    }
+    let ends = |s: &Sample| s.offset.saturating_add(u64::from(s.size));
+    let stretch = samples.iter().map(ends).max().unwrap_or(0).saturating_sub(samples.iter().map(|s| s.offset).min().unwrap_or(0));
+    if stretch > span {
+        log::warn!("track {}: too long to put its B-frames in order here ({stretch} bytes); they show in stored order", t.id);
+        return Ok(false);
+    }
+    let Some(ranks) = ranks(held)? else { return Ok(false) };
+    let times: Vec<(i64, u32)> = samples.iter().map(|s| (s.pts, s.duration)).collect();
+    for (s, rank) in t.samples.iter_mut().zip(ranks) {
+        if let Some(&(pts, duration)) = usize::try_from(rank).ok().and_then(|r| times.get(r)) {
+            (s.pts, s.duration) = (pts, duration);
+        }
+    }
+    Ok(true)
+}
+
+fn push_annexb(au: &mut Vec<u8>, nal: &[u8]) {
+    au.extend_from_slice(&[0, 0, 0, 1]);
+    au.extend_from_slice(nal);
+}
+
+/// Append to `au`, as Annex B, the NAL units of sample `s` up to the start of its first slice, which
+/// holds the slice header. A little of the sample is read, and more only when other units (user
+/// data, captions) push the slice further back.
+fn push_slice_head(au: &mut Vec<u8>, bytes: &crate::Src, s: &Sample, length_size: usize) -> std::io::Result<()> {
+    /// Longer than a slice header gets.
+    const SLICE_HEAD: usize = 512;
+    let start = au.len();
+    for max in [1 << 10, 64 << 10] {
+        au.truncate(start);
+        let head = sample_head(bytes, s, max)?;
+        let mut rest = head.as_slice();
+        while let Some((prefix, after)) = rest.split_at_checked(length_size).filter(|(p, _)| !p.is_empty()) {
+            let len = prefix.iter().fold(0usize, |a, &b| (a << 8) | usize::from(b));
+            let (nal, next) = after.split_at_checked(len).unwrap_or((after, &[]));
+            rest = next;
+            if nal.first().is_some_and(|h| matches!(h & 0x1f, 1 | 5)) {
+                push_annexb(au, &nal[..nal.len().min(SLICE_HEAD)]);
+                if nal.len() >= len.min(SLICE_HEAD) {
+                    return Ok(());
+                }
+            } else if !nal.is_empty() {
+                push_annexb(au, nal);
+            }
+        }
+        if head.len() < max {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// How many of a track's samples, in decode order, the file holds: all of them up to the last whose
@@ -260,6 +370,10 @@ impl Mp4Source {
         if vtrack.is_none() && atracks.is_empty() {
             return Err(CodecError::Unsupported("no playable tracks".into()));
         }
+        let reordered = match vtrack.and_then(|i| Some((file.tracks.get_mut(i)?, *held.get(i)?))) {
+            Some((t, n)) => order_pictures(t, n, &bytes, ORDER_SPAN)?,
+            None => false,
+        };
         let mut color = ColorInfo::REC709;
         let mut explicit_color = None;
         // display rotation from the track matrix (portrait phone video is stored landscape)
@@ -459,7 +573,7 @@ impl Mp4Source {
             }
             info.duration = info.duration.min(end);
         }
-        let video_cut_order = vtrack.and_then(|i| file.tracks.get(i)).filter(|t| video_held < t.samples.len()).map(|t| {
+        let video_order = vtrack.and_then(|i| file.tracks.get(i)).filter(|t| reordered || video_held < t.samples.len()).map(|t| {
             let mut order: Vec<usize> = (0..video_held).collect();
             order.sort_by_key(|&k| (t.samples.get(k).map_or(i64::MAX, |s| s.pts), k));
             order
@@ -474,7 +588,7 @@ impl Mp4Source {
             snap,
             audios,
             video_held,
-            video_cut_order,
+            video_order,
             reel,
         })
     }
@@ -577,7 +691,7 @@ impl VideoSamples for Mp4Video<'_> {
     }
     fn sample_at(&self, t: i64) -> Option<usize> {
         let track = &self.src.file.tracks[self.track];
-        let Some(order) = &self.src.video_cut_order else { return track.sample_at_presentation_time(t) };
+        let Some(order) = &self.src.video_order else { return track.sample_at_presentation_time(t) };
         // as the track's own lookup, over the samples the file holds: the last presented at or
         // before `t`, else the first
         let pts = t.saturating_sub(track.edit_offset);
