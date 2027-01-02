@@ -72,6 +72,8 @@ pub struct OfflineMedia {
 
 struct CachedSource {
     key: String,
+    /// The [`mxf_layout`] of the item the source was opened for, which the key does not say.
+    layout: Vec<u32>,
     source: SharedSource,
     reopened_for: Option<RawSettings>,
 }
@@ -295,6 +297,80 @@ const WHOLE_READ_MAX: u64 = 256 << 20;
 /// MP3 and other byte-opened formats, or an unsupported container).
 pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 
+/// Apply the item's saved channel numbering before a fresh decoder is cached or wrapped. An item
+/// with one audio stream numbers its clips' channels through that stream, whatever it was made
+/// from (an older project, an offline placeholder, a WAV): a multi-track MXF whose first track
+/// can't hold them all is read as one stream with every track's channels. The saved item decides
+/// where they end: at the shortest track for an older project, each at its own end otherwise.
+pub(crate) fn with_saved_audio(mut src: SharedSource, saved: &MediaInfo) -> SharedSource {
+    let first = src.info().audio_streams.first().map_or(0, |a| a.channels);
+    if let [old] = saved.audio_streams.as_slice()
+        && first < old.channels
+        && let Some(source) = Arc::get_mut(&mut src)
+    {
+        // the file may hold another number of channels than the item did: ask for all of them
+        let mut wanted = saved.clone();
+        let channels = combined_audio(source.info()).audio_streams.first().map_or(0, |a| a.channels);
+        if let Some(a) = wanted.audio_streams.first_mut() {
+            a.channels = channels;
+        }
+        source.restore_audio_layout(&wanted);
+    }
+    src
+}
+
+/// A multi-track MXF as one audio stream with all its channels, in file order, as timeline
+/// documents number them, each track to its own end. Other sources stay as they are. Both MXF
+/// openers return a newly allocated source owned by the caller.
+pub(crate) fn with_file_channels(mut src: SharedSource) -> SharedSource {
+    let saved = combined_audio(src.info());
+    if let Some(source) = Arc::get_mut(&mut src) {
+        source.restore_audio_layout(&saved);
+    }
+    src
+}
+
+/// `info` with the channels of all its audio streams in one stream; for a multi-track MXF, one
+/// that reads each track to its own end.
+pub(crate) fn combined_audio(info: &MediaInfo) -> MediaInfo {
+    let mut combined = info.clone();
+    combined.audio_streams.truncate(1);
+    if let Some(a) = combined.audio_streams.first_mut() {
+        a.channels = info.audio_streams.iter().fold(0, |sum, a| sum.saturating_add(a.channels));
+    }
+    if info.audio_streams.len() > 1 {
+        filmcraft_codecs::mxf::mark_all_tracks(&mut combined);
+    }
+    combined
+}
+
+/// The channel counts of the tracks of an MXF that has a stream per sound track, in file order.
+/// Empty for one stream and for other formats.
+pub fn mxf_layout(info: &MediaInfo) -> Vec<u32> {
+    if info.container.starts_with("MXF ") && info.audio_streams.len() > 1 { info.audio_streams.iter().map(|a| a.channels).collect() } else { Vec::new() }
+}
+
+/// The sound of a whole file: every track of a multi-track MXF, channels in file order; the
+/// primary stream of other sources. A track the source lacks (a proxy with fewer streams standing
+/// in for a missing original) ends the list. A request whose planar buffer for all the tracks together would
+/// exceed the audio buffer limit is refused before anything is read.
+pub fn read_file_audio(src: &dyn MediaSource, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+    let layout = mxf_layout(src.info());
+    // Each stream passes the buffer limit on its own, so check the whole file's shape before reading any of them.
+    if !layout.is_empty() {
+        filmcraft_media::validate_audio_buffer_shape(layout.iter().fold(0usize, |sum, &c| sum.saturating_add(c as usize)), frames)?;
+    }
+    let mut sound = src.audio(start, frames, sample_rate)?;
+    for stream in 1..layout.len() {
+        match src.audio_stream(stream, start, frames, sample_rate) {
+            Ok(next) => sound.channels.extend(next.channels),
+            Err(MediaError::NoStream(_)) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(sound)
+}
+
 /// Cache key of a media clip's full-resolution reference ("" matches anything: sources inserted
 /// without a key). A generator's key holds its parameters, so a Color Matte whose color changes
 /// (or comes back with undo) is generated again.
@@ -418,7 +494,8 @@ impl MediaPool {
 
     /// Cache a source for an item under its [`media_key`].
     pub fn insert_keyed(&self, item: ItemId, key: String, src: SharedSource) {
-        self.replace(item, Some(CachedSource { key, source: src, reopened_for: None }), OfflineChange::Keep, None);
+        let layout = mxf_layout(src.info());
+        self.replace(item, Some(CachedSource { key, layout, source: src, reopened_for: None }), OfflineChange::Keep, None);
     }
 
     /// Cache a source opened from `path` for an item.
@@ -487,7 +564,8 @@ impl MediaPool {
 
     fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
         let (source, state, offline) = self.unsupported_as_slate(item, path, src);
-        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for }), offline, Some(&state.bound));
+        let layout = mxf_layout(source.info());
+        self.replace(item, Some(CachedSource { key: format!("file:{path}"), layout, source, reopened_for }), offline, Some(&state.bound));
     }
 
     /// Change what the pool holds for `item` from outside an open: its cached source (`None`
@@ -861,6 +939,8 @@ impl MediaPool {
             return Some(s);
         }
         let key = media_key(m);
+        // Modify ▸ Audio Channels, or its undo, reads the same file with other streams
+        let layout = mxf_layout(&m.info);
         // An open that lost to a change of the item is dropped, and the item resolved again from
         // what is cached now. An open's own commit keeps the generation, so opens of the item that
         // overlap each other are all cached in turn, and this ends once the changes stop.
@@ -868,7 +948,9 @@ impl MediaPool {
             let (seen, reopened_file) = {
                 let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
                 let reopened_file = match sources.cached.get(&item) {
-                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some(cached.source.clone()),
+                    Some(cached) if cached.key.is_empty() => return Some(cached.source.clone()),
+                    Some(cached) if cached.layout != layout => None,
+                    Some(cached) if cached.key == key => return Some(cached.source.clone()),
                     Some(cached)
                         if cached.reopened_for.is_some()
                             && cached.reopened_for == m.interpret.raw
@@ -899,7 +981,7 @@ impl MediaPool {
                     // back (an undo's `let_go` moves the generation, and the file the brought-
                     // back media opens is cached next) caches nothing over that newer source and
                     // simply serves its slate.
-                    self.commit_slate(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
+                    self.commit_slate(item, seen, CachedSource { key, layout, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
                     return Some(slate);
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
@@ -935,18 +1017,18 @@ impl MediaPool {
                     }
                 },
             };
-            if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None }, offline) {
+            if self.commit(item, seen, CachedSource { key: key.clone(), layout: layout.clone(), source: src.clone(), reopened_for: None }, offline) {
                 return Some(src);
             }
         }
     }
 
     /// Open `file`, the file of media `m` (named `name`), as the pool reads it.
-    fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
+    pub(crate) fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             open_image_sequence_with_rate(file, services, sequence_rate(m), name)
         } else {
-            self.open_file(file, services)
+            self.open_file(file, services).map(|src| with_saved_audio(src, &m.info))
         }
     }
 
@@ -972,7 +1054,7 @@ impl MediaPool {
             run_seam(&AFTER_SEQUENCE_READ);
             return Ok((image_sequence_source(file, services, sequence_rate(m), name, Some(first))?, record));
         }
-        self.open_file_recorded(file, services, identify)
+        self.open_file_recorded(file, services, identify).map(|(src, record)| (with_saved_audio(src, &m.info), record))
     }
 
     /// The last change any item's source saw. A job takes it with its copy of the project: what the
@@ -1032,6 +1114,7 @@ impl MediaPool {
         let reader = services.reader(&file)?.ok()?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
+        let src = with_saved_audio(src, &m.info);
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
         Some(OwnCopy { source, state })
@@ -1041,18 +1124,29 @@ impl MediaPool {
         let key = format!("proxy:{path}");
         if let Some((k, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key
+            && mxf_layout(s.info()) == mxf_layout(&m.info)
         {
             return Some(s.clone());
         }
         match self.follow_media(path).and_then(|file| self.open_file(&file, services)).and_then(crate::dolby_vision::showable) {
-            Ok(s) => {
-                // a proxy with fewer audio streams than the original (say one track of an OBS
-                // recording's seven) still stands in for the picture; the audio comes from the
-                // original, so every clip keeps the stream it plays
-                let audio_from = if s.info().audio_streams.len() < m.info.audio_streams.len() {
-                    log::warn!("proxy has fewer audio streams than the original: {path}; audio from full-resolution media");
+            Ok(mut s) => {
+                // An MXF proxy used to supply one combined stream even for a MOV original.
+                // Keep that layout when possible, including when the original is missing.
+                let mxf_proxy = s.info().container.starts_with("MXF ");
+                if mxf_proxy && let Some(proxy) = Arc::get_mut(&mut s) {
+                    proxy.restore_audio_layout(&m.info);
+                }
+                // The proxy may have the right stream count but lack a channel the clip maps.
+                let streams = &s.info().audio_streams;
+                let required = &m.info.audio_streams;
+                let audio_from = if streams.len() < required.len()
+                    || ((mxf_proxy || m.info.container.starts_with("MXF ")) && streams.iter().zip(required).any(|(a, b)| a.channels != b.channels))
+                {
+                    log::warn!("proxy audio layout differs: {path}; audio from full-resolution media");
                     match &m.media {
-                        MediaRef::File { path: original } if !m.offline => self.follow_media(original).and_then(|file| self.open_file(&file, services)).ok(),
+                        MediaRef::File { path: original } if !m.offline => {
+                            self.follow_media(original).and_then(|file| self.open_media_file(m, &file, &m.info.name, services)).ok()
+                        }
                         _ => None,
                     }
                 } else {
@@ -1242,6 +1336,9 @@ impl MediaSource for SlateSource {
             && f.height == h
         {
             return Ok(Arc::new((**f).clone().with_pts(req.time)));
+        }
+        if u64::from(w) * u64::from(h) > MAX_PROXY_RESAMPLE_PIXELS {
+            return Err(MediaError::Decode(format!("offline slate dimensions {w}x{h} exceed the picture limit")));
         }
         let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
         let f = Arc::new(VideoFrame::rgba8(w, h, px));
@@ -1474,13 +1571,16 @@ impl MediaSource for DamagedAsSlate {
     }
 }
 
+/// Most pixels of a proxy picture resampled to its original's aspect (the largest still the importer takes, 2^28).
+const MAX_PROXY_RESAMPLE_PIXELS: u64 = 1 << 28;
+
 /// A proxy standing in for its full-resolution media: reports the full-resolution info and hands
 /// out the proxy's (smaller) frames. A proxy whose aspect ratio differs from the original is
 /// resampled to the original's aspect so it lines up exactly.
 pub struct ProxySource {
     pub proxy: SharedSource,
     pub info: MediaInfo,
-    /// Where audio comes from when the proxy has fewer audio streams than the original.
+    /// Where audio comes from when the proxy cannot supply the original audio layout.
     pub audio_from: Option<SharedSource>,
 }
 
@@ -1499,8 +1599,16 @@ impl MediaSource for ProxySource {
             return Ok(f);
         }
         // different aspect: resample (nearest) to the original's aspect at the proxy's width
-        let src = f.to_rgba8();
+        // The original's size is the project's word: a proxy a few pixels wide beside an original of extreme
+        // proportions would ask for a picture of any height.
         let (w, h) = (f.width as usize, want_h.max(1) as usize);
+        if (w as u64).saturating_mul(h as u64) > MAX_PROXY_RESAMPLE_PIXELS {
+            return Err(MediaError::Decode(format!(
+                "a {}x{} proxy cannot stand in for a {}x{} original: the resampled picture would be over {MAX_PROXY_RESAMPLE_PIXELS} pixels",
+                f.width, f.height, full.width, full.height
+            )));
+        }
+        let src = f.to_rgba8();
         let mut out = vec![0u8; w * h * 4];
         for y in 0..h {
             let sy = ((y as f64 + 0.5) * f.height as f64 / h as f64) as usize;
@@ -1523,6 +1631,7 @@ impl MediaSource for ProxySource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media_test_util::FetchingFirst;
     use filmcraft_project::ItemKind;
 
     /// A host whose whole-file read fails: opening must go through the reader.
@@ -1589,25 +1698,6 @@ mod tests {
         }
         fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
             Ok(())
-        }
-    }
-
-    /// A host whose first reader is still fetching the file (the browser's `BlobReader`): it marks
-    /// the read pending, then reads the file.
-    struct FetchingFirst(Arc<[u8]>, std::sync::atomic::AtomicBool);
-    impl Services for FetchingFirst {
-        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other(format!("{path}: read whole")))
-        }
-        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
-            if !self.1.swap(true, Ordering::Relaxed) {
-                filmcraft_media::pending::mark();
-                return Some(Err(filmcraft_media::pending::would_block()));
-            }
-            Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.0.clone()))))
         }
     }
 
@@ -1741,6 +1831,67 @@ mod tests {
         // linking the item to another file forgets the reason
         pool.insert_file(item, "/media/cam/b.mov", src.clone());
         assert!(pool.offline_status(item).is_none());
+    }
+
+    /// An MXF of two 32-channel tracks: each track alone fits the audio buffer limit, both together do not.
+    #[test]
+    fn whole_file_audio_is_checked_as_one_buffer() {
+        let mut info = GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100))
+            .info()
+            .clone();
+        info.container = "MXF OP1a".into();
+        let stream = filmcraft_media::AudioStreamInfo { sample_rate: 48_000, channels: 32, codec: String::new(), bits_per_sample: None };
+        info.audio_streams = vec![stream.clone(), stream];
+        struct Tracks(MediaInfo, std::sync::atomic::AtomicUsize);
+        impl MediaSource for Tracks {
+            fn info(&self) -> &MediaInfo {
+                &self.0
+            }
+            fn video_frame(&self, _req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+                Err(MediaError::NoStream("video"))
+            }
+            fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+                self.audio_stream(0, start, frames, sample_rate)
+            }
+            fn audio_stream(&self, _stream: usize, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                filmcraft_media::validate_audio_buffer_shape(32, frames)?;
+                Ok(AudioBuffer::silence(sample_rate, 32, frames))
+            }
+        }
+        let src = Tracks(info, Default::default());
+        let one_track_limit = filmcraft_media::MAX_AUDIO_BUFFER_BYTES / 4 / 32;
+        assert!(read_file_audio(&src, 0, 0, 48_000).is_ok_and(|b| b.channels.len() == 64));
+        let too_long = one_track_limit / 2 + 1;
+        assert!(matches!(read_file_audio(&src, 0, too_long, 48_000), Err(MediaError::Decode(_))));
+        assert_eq!(src.1.load(Ordering::Relaxed), 2, "the refused request read nothing");
+    }
+
+    /// A proxy of another aspect than its original is resampled to the original's; the original's proportions
+    /// are the project's word, so an extreme one is refused, not allocated.
+    #[test]
+    fn a_proxy_resample_to_an_extreme_original_aspect_is_refused() {
+        struct Small(MediaInfo);
+        impl MediaSource for Small {
+            fn info(&self) -> &MediaInfo {
+                &self.0
+            }
+            fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+                Ok(Arc::new(VideoFrame::rgba8(4, 4, vec![9; 64])))
+            }
+            fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+                Ok(AudioBuffer::silence(sample_rate, 2, frames))
+            }
+        }
+        let info = GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100))
+            .info()
+            .clone();
+        let mut full = info.clone();
+        let v = full.video.as_mut().unwrap();
+        (v.width, v.height) = (1, u32::MAX / 2);
+        let src = ProxySource { proxy: Arc::new(Small(info)), info: full, audio_from: None };
+        let err = src.video_frame(FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 }).unwrap_err();
+        assert!(matches!(err, MediaError::Decode(m) if m.contains("proxy")));
     }
 
     /// A source whose video decodes (`OK`) or fails as its mode says, switchable at run time.

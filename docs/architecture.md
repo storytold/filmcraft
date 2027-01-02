@@ -217,6 +217,28 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   `audio(start, frames, rate)` in media time. Sources are `Send + Sync` and shared by monitors,
   thumbnails, playback and export. The engine's `MediaPool` creates one per project item, lazily,
   through registered openers (`codecs::openers()`: MP4/MOV, MKV/WebM, audio files).
+  New MXF imports expose each PCM track at the first track's sample rate as an independent
+  `audio_stream`, keeping stereo channels together. Older projects that stored one combined
+  stream retain its channel order and stop at the shortest track, including on proxy fallback.
+  Timeline documents (XML, AAF, …) number channels across a file's tracks, so the media they link
+  is read that way too, as is an item with one stream that is relinked to a file whose first track
+  holds fewer channels. Read that way for a document, and by the items Breakout to Mono makes,
+  each track keeps its own length, and the stream's codec name ends in `(all tracks)`; a saved
+  project keeps that, while an older one, without it, still stops at the shortest track.
+  Modify ▸ Audio Channels numbers such a file's channels through all its tracks. A project item's
+  map of one clip per track changes nothing; any other map reads the item as one stream, and the
+  clips already made from it keep the channels they play. On timeline clips a pick that one track
+  holds moves the clip to that track's stream, and a pick across tracks reads the item as one
+  stream too. Panels show the channels of all the tracks, and Get Media File Properties also
+  lists each stream (`audioStreams`). XML,
+  FCPXML and OTIO exports write such a file as one stream with the summed channel count and
+  number each clip's channels through the whole file, so a re-import
+  plays the same track. OTIO carries an MXF clip's channels in FilmCraft's clip metadata. Where
+  FCPXML (no channel choice) or FCP7 XML (one channel per clip) cannot hold them, the export puts
+  them in a `FilmCraft Source Channels` audio filter: FilmCraft reads it back, and the export
+  report says that other applications do not. A linked AAF source names one channel of the file,
+  so unless audio is broken out to mono a later track that plays two or more channels needs
+  embedded or separate audio. OMF needs one of those for every later track.
 - **Pixel aspect ratio.** Demuxers report it in `VideoStreamInfo::par` (MP4/MOV `pasp`, Matroska
   display size, MXF aspect ratio, AVI OpenDML `vprp`, MPEG sequence header / VUI); Interpret Footage's
   `Interpretation::par` overrides it (`clip.interpretFootage {pixelAspect}`), and
@@ -683,12 +705,20 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   has such a file shows the unreadable slate in place of its picture, says why, and keeps its sound
   (`filmcraft_engine::dolby_vision`). The clip's information names the configuration, e.g.
   `Dolby Vision: 8.4 (HLG base layer)`.
-  The scopes of an HDR sequence show the
-  working-space values (waveform in cd/m² on a PQ scale, BT.2020 vectorscope). The Video Scopes
-  panel computes its signal and images on the UI's scope worker (`crates/ui-egui/src/scope_worker.rs`),
-  never in the UI pass: the newest request per scope wins and the last result stays on screen until
-  the next lands. An HDR scope render (the frame rendered again, in working space) starts at most
-  every 100 ms while playing.
+  On a GPU compositor, Video Scopes uses the Program picture selected in the same dock pass
+  for all five traces. Floating scopes that run before Program in that pass use its last picture,
+  and the app repaints if Program then changes it. While waiting for a requested picture, the
+  traces last drawn for that panel stay (the plot is empty only when it has none yet, or after
+  a document change) and are replaced when the exact picture arrives. A separately parked Reference or a hidden monitor can need its own signal.
+  Rec. 2100 scopes of an HDR sequence use a separate working-space render (PQ levels in cd/m² and a BT.2020 vectorscope),
+  started at most every 100 ms during playback. These separate signals are uploaded once per
+  panel and shared by its traces. Until the next separate signal is ready, its traces stay, also
+  when they were last drawn from Program's picture (a parked Reference, a hidden Program). The compositor never reads the Program texture back.
+  A GPU without scope compute support shows an unavailable status. The software renderer
+  computes counts on the scope worker (`crates/ui-egui/src/scope_worker.rs`), where the
+  newest request per scope wins; the last counts stay until the next are ready, paused or
+  playing. The app drops a failed device before laying out panels, including when Program is
+  hidden.
 - **LUTs.** Color Grading Input LUT and Creative Look reference `lib:<id>` (the project's LUT library,
   `Project::luts`, embedded `.cube`/`.3dl` text) or `builtin:<id>` (code-generated camera
   conversions and looks). `filmcraft-gpu::GpuLut` is the WGSL tetrahedral counterpart, tested for
@@ -752,6 +782,9 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   it first. Through edits inside the
   recorded range are healed, so pressing the angle already showing adds no edit. Flatten replaces
   a clip by the clip(s) its angle shows (outer effects carried over; linked pairs stay linked).
+  When the sound comes from several audio tracks of the source, the first takes the clip's track
+  and each further one goes to a track below that is free there (unlocked, muted and soloed like the
+  clip's track), or to a new track, so the further tracks overwrite nothing.
 
 ## 6. Export jobs (`filmcraft-export`)
 

@@ -138,6 +138,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     super::media_dialogs::poll_link_media(app, ctx);
     super::shortcuts::poll(app, ctx);
     super::clip_mismatch::poll(app, ctx);
+    super::timeline::numbered::poll(app, ctx);
     super::recovery::poll(app, ctx);
     super::audio_fx_editor::poll(app, ctx);
     super::voiceover::poll(app, ctx);

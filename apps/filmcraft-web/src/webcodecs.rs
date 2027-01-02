@@ -34,7 +34,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+mod pictures;
 mod pixels;
+use pictures::{Attempt, Picture};
 
 #[derive(Default)]
 struct Transfers {
@@ -48,8 +50,6 @@ struct Transfers {
     reasons: BTreeMap<&'static str, u64>,
 }
 
-/// Samples fed past the wanted one (decoders hold pictures for reordering).
-const LOOKAHEAD: usize = 8;
 /// Decoded frames kept per source.
 const CACHE_FRAMES: usize = 40;
 /// Chunks allowed in the decoder's queue before feeding pauses.
@@ -200,7 +200,7 @@ pub fn stats() -> serde_json::Value {
         ss.borrow()
             .iter()
             .map(|(id, s)| {
-                json!({"id": id, "start": s.start, "next": s.next, "target": s.target, "needsKey": s.needs_key, "flushing": s.flushing.get(),
+                json!({"id": id, "start": s.start, "next": s.next, "target": s.target.map_or(i64::MIN, |(_, pts)| pts), "needsKey": s.needs_key, "flushing": s.flushing.get(),
                     "errored": s.errored.get(), "queue": s.queue(), "copies": s.copying.get(), "idleMs": now_ms() - s.last_output.get()})
             })
             .collect()
@@ -288,7 +288,7 @@ struct Config {
 
 #[derive(Default)]
 struct Cache {
-    frames: BTreeMap<i64, Arc<VideoFrame>>,
+    frames: BTreeMap<i64, Picture<Arc<VideoFrame>>>,
     failed: bool,
 }
 
@@ -302,8 +302,8 @@ struct Session {
     needs_key: bool,
     flushing: Rc<Cell<bool>>,
     errored: Rc<Cell<bool>>,
-    /// The frame (pts) this session was started for, and when it last delivered anything.
-    target: i64,
+    /// Sample index and presentation time this session is working toward.
+    target: Option<(usize, i64)>,
     last_output: Rc<Cell<f64>>,
     /// Highest presentation time output since the session (re)started.
     out_max: Rc<Cell<i64>>,
@@ -430,7 +430,7 @@ impl Session {
             needs_key: true,
             flushing: Rc::new(Cell::new(false)),
             errored,
-            target: i64::MIN,
+            target: None,
             last_output,
             out_max,
             out,
@@ -523,7 +523,7 @@ impl WcSource {
                 // Don't interrupt a session that is still working towards its own frame, unless it
                 // has gone quiet for STALE_MS (a copyTo that never settles must not wedge it).
                 let fresh = now_ms() - s.last_output.get() < STALE_MS;
-                let busy = fresh && (s.copying.get() > 0 || (!s.needs_key && s.target != i64::MIN && s.out_max.get() < s.target));
+                let busy = fresh && (s.copying.get() > 0 || (!s.needs_key && s.target.is_some_and(|(_, pts)| s.out_max.get() < pts)));
                 if busy {
                     return Drive::Waiting;
                 }
@@ -540,14 +540,15 @@ impl WcSource {
                 s.start = key;
                 s.next = key;
                 s.needs_key = false;
-                s.target = want;
+                s.target = Some((i, want));
                 s.out_max.set(i64::MIN);
                 s.last_output.set(now_ms());
-            } else if s.target == i64::MIN {
-                s.target = want;
+            } else if s.target.is_none() {
+                s.target = Some((i, want));
             }
-            let upto = (i + LOOKAHEAD).min(n - 1);
-            while s.next <= upto && s.queue().saturating_add(s.copying.get()) < MAX_QUEUE {
+            let waiting = s.queue() == 0 && s.copying.get() == 0 && s.out_max.get() < want;
+            let end = pictures::feed_end(i, s.next, n, waiting);
+            while s.next < end && s.queue().saturating_add(s.copying.get()) < MAX_QUEUE {
                 let smp = &t.samples[s.next];
                 // the sample table is the file's claim: check it against the bytes that exist first
                 let size = match sample_len(smp.offset, smp.size, self.reader.len()) {
@@ -580,13 +581,17 @@ impl WcSource {
                 s.needs_key = true;
                 if let Ok(p) = call(&s.decoder, "flush", &[]).and_then(|p| p.dyn_into::<js_sys::Promise>()) {
                     let f = s.flushing.clone();
+                    let errors = s.errored.clone();
                     wasm_bindgen_futures::spawn_local(async move {
-                        let _ = JsFuture::from(p).await;
+                        if JsFuture::from(p).await.is_err() {
+                            errors.set(true);
+                        }
                         f.set(false);
                         crate::repaint();
                     });
                 } else {
                     s.flushing.set(false);
+                    return Drive::Failed;
                 }
             }
             Drive::Waiting
@@ -602,20 +607,33 @@ impl WcSource {
         });
         for (pts, f) in out {
             let f = if self.config.rotation != 0 { f.rotated(self.config.rotation) } else { f };
-            c.frames.insert(pts, Arc::new(f));
+            c.frames.insert(pts, Picture::Decoded(Arc::new(f)));
         }
-        while c.frames.len() > CACHE_FRAMES {
-            let Some(far) = c.frames.keys().copied().max_by_key(|p| (p - want).abs()) else { break };
-            c.frames.remove(&far);
-        }
-        // the session's own frame came out: other requests may restart it now
-        SESSIONS.with(|ss| {
-            if let Some(s) = ss.borrow_mut().get_mut(&self.id)
-                && s.out_max.get() >= s.target
-            {
-                s.target = i64::MIN;
+        // Decide the session's own request, even if a thumbnail collected the
+        // output for another timestamp. A failed decoder goes to the fallback.
+        let target = SESSIONS.with(|ss| {
+            let mut sessions = ss.borrow_mut();
+            let s = sessions.get_mut(&self.id)?;
+            let (sample, pts) = s.target?;
+            let samples = &self.file.tracks[self.track].samples;
+            let start = samples.get(s.start)?;
+            let attempt = Attempt {
+                start: s.start,
+                start_pts: start.pts,
+                sample,
+                pts,
+                next: s.next,
+                latest: s.out_max.get(),
+                copying: s.copying.get(),
+                flushing: s.flushing.get(),
+                drained: s.needs_key && s.next == samples.len() && !s.flushing.get(),
+            };
+            if !s.errored.get() && pictures::finish(&mut c.frames, attempt) {
+                s.target = None;
             }
+            Some(pts)
         });
+        pictures::trim(&mut c.frames, want, target, CACHE_FRAMES);
     }
 }
 
@@ -647,15 +665,16 @@ impl MediaSource for WcSource {
         let i = t.sample_at_presentation_time(target).unwrap_or(n - 1).min(n - 1);
         let want = t.samples[i].pts;
         self.collect(&mut c, want);
+        let answer = |f: &Picture<Arc<VideoFrame>>| f.answer().ok_or_else(|| MediaError::Decode("frame not produced".into()));
         if let Some(f) = c.frames.get(&want) {
-            return Ok(f.clone());
+            return answer(f);
         }
         match self.drive(i, want) {
             Drive::ReadError(e) => Err(MediaError::Io(format!("{}: {e}", self.info.name))),
             Drive::Waiting => {
                 self.collect(&mut c, want);
                 if let Some(f) = c.frames.get(&want) {
-                    return Ok(f.clone());
+                    return answer(f);
                 }
                 filmcraft_media::pending::mark();
                 Err(MediaError::Decode("WebCodecs: decoding".into()))

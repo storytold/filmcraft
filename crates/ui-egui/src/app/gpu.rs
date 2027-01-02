@@ -10,6 +10,12 @@ impl FilmcraftApp {
             self.ui.status = format!("{} ({why})", tl!("GPU acceleration is unavailable; preview renders on the CPU"));
             return;
         }
+        self.install_gpu_compositor(rs);
+    }
+
+    /// Install a device after desktop adapter selection. The GPU test harness
+    /// provides its own device, including a software Vulkan adapter on CI.
+    pub(crate) fn install_gpu_compositor(&mut self, rs: eframe::egui_wgpu::RenderState) {
         // wgpu's default reaction to a validation or internal error, or a lost device, is to panic,
         // which closed the app (or left the monitors blank) on GPUs the compositor doesn't suit. Log
         // instead and fall back to the CPU compositor. The effect stage captures its own errors, so
@@ -26,6 +32,9 @@ impl FilmcraftApp {
                 let max_texture = rs.device.limits().max_texture_dimension_2d;
                 self.frames.set_raw_16bit(compositor.uploads_raw_16bit());
                 self.gpu = Some(GpuState {
+                    scopes: Default::default(),
+                    presented_view: None,
+                    presented_epoch: self.session.document_epoch,
                     render_state: rs,
                     compositor,
                     texture: None,
@@ -52,22 +61,22 @@ impl FilmcraftApp {
     fn disable_gpu(&mut self, why: &str) {
         log::error!("GPU compositor disabled: {why}");
         self.frames.set_raw_16bit(false);
-        if let Some(g) = self.gpu.take()
-            && let Some(id) = g.texture
-        {
-            g.render_state.renderer.write().free_texture(&id);
-        }
+        self.gpu = None;
         self.ui.status = tl!("Graphics problem: switched to software compositing").into();
+    }
+
+    pub(crate) fn drop_broken_gpu(&mut self) {
+        if self.gpu.as_ref().is_some_and(|gpu| gpu.broken.load(std::sync::atomic::Ordering::Relaxed)) {
+            self.disable_gpu("device error");
+        }
     }
 
     /// Composite a plan on the GPU and return the egui texture showing it.
     pub fn gpu_present(&mut self, key: FrameKey, plan: &frames::GpuPlan) -> Option<(egui::TextureId, (u32, u32))> {
-        if self.gpu.as_ref()?.broken.load(std::sync::atomic::Ordering::Relaxed) {
-            self.disable_gpu("device error");
-            return None;
-        }
+        self.drop_broken_gpu();
         let g = self.gpu.as_mut()?;
         if g.last_key == Some(key)
+            && g.presented_epoch == self.session.document_epoch
             && let Some(t) = g.texture
         {
             return Some((t, g.size));
@@ -96,6 +105,8 @@ impl FilmcraftApp {
             None => renderer.register_native_texture(&g.render_state.device, &view, eframe::wgpu::FilterMode::Linear),
         };
         g.texture = Some(id);
+        g.presented_view = Some(view);
+        g.presented_epoch = self.session.document_epoch;
         g.last_key = Some(key);
         g.size = size;
         Some((id, size))

@@ -246,6 +246,16 @@ impl MediaInfo {
     pub fn audio(&self) -> Option<&AudioStreamInfo> {
         self.audio_streams.first()
     }
+
+    /// The number of sound channels the file is shown with: those of every track of an MXF,
+    /// which has a stream per sound track, else those of the first audio stream.
+    pub fn shown_channels(&self) -> u32 {
+        if self.container.starts_with("MXF ") {
+            self.audio_streams.iter().fold(0, |sum, a| sum.saturating_add(a.channels))
+        } else {
+            self.audio().map_or(0, |a| a.channels)
+        }
+    }
 }
 
 /// A request for a video frame.
@@ -297,6 +307,10 @@ pub trait MediaSource: Send + Sync {
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer> {
         if stream == 0 { self.audio(start, frames, sample_rate) } else { Err(MediaError::NoStream("audio")) }
     }
+    /// On a freshly opened source, recover the channel addressing of a saved item with one audio
+    /// stream: an older project, or media linked from a timeline document.
+    /// Sources whose track layout has always been stable have nothing to do.
+    fn restore_audio_layout(&mut self, _saved: &MediaInfo) {}
     /// Camera raw sources (DNG stills and sequences, CinemaDNG in MXF): the as-shot white balance
     /// and the settings in use. None for every other source.
     fn raw_info(&self) -> Option<raw::RawInfo> {

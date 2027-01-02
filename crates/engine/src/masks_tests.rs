@@ -304,6 +304,30 @@ fn tracking_follows_known_motion_forward_and_backward() {
 }
 
 #[test]
+fn a_lost_mask_reports_why_tracking_stopped_once() {
+    let (mut s, _) = tracking_session();
+    // A two-pixel mask cannot hold three features spaced five pixels apart.
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [80, 80], "size": [2, 2]})).unwrap();
+    let r = s.execute("masks.track", json!({"frames": 1, "wait": true})).unwrap();
+    let why = r["status"]["result"]["error"].as_str().unwrap();
+    assert!(why.contains("not enough detail"), "{why}");
+    s.poll_persistence();
+    s.poll_persistence();
+    let errors: Vec<_> = s
+        .drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            crate::Event::Toast { message, error: true } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains(why), "{errors:?}");
+    let progress = &s.jobs.last().unwrap().progress;
+    assert_eq!(progress.error.lock().unwrap().as_deref(), Some(why));
+}
+
+#[test]
 fn tracking_runs_in_the_background_and_can_be_cancelled() {
     let (mut s, _) = tracking_session();
     let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
@@ -324,6 +348,7 @@ fn tracking_runs_in_the_background_and_can_be_cancelled() {
     assert_eq!(j["finished"], true);
     let n = s.execute("masks.list", json!({})).unwrap()["masks"][0]["pathKeyframes"].as_array().unwrap().len();
     assert!(n < 48, "stopped early ({n} keyframes)");
+    assert!(!s.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { error: true, .. })), "a stop is not a tracking failure");
     assert!(s.execute("masks.track", json!({"direction": "backward"})).is_err(), "nothing before the first frame");
 }
 
@@ -612,4 +637,33 @@ fn splitting_an_animated_closing_curve_preserves_the_path_between_keys_and_undo(
     }
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(paths(&mut s), before);
+}
+
+/// #4817: with the playhead past the out point, a mask edit keys the start of the last frame, as
+/// the stopwatch does, and replaces a key saved on the last tick: one key either way.
+#[test]
+fn a_mask_edit_past_the_out_point_leaves_one_key_in_the_last_frame() {
+    let (mut s, clip) = demo();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let rate = s.sequence_rate();
+    let last_tick = it.end() - Tick(1);
+    let mt = it.effect_time_at(rate.snap(last_tick));
+    s.execute("masks.add", json!({"clip": clip.0, "effect": "opacity"})).unwrap();
+    s.set_playhead(it.end() + rate.tick_of(3));
+    let target = json!({"clip": clip.0, "effect": "opacity", "mask": 0, "param": "feather"});
+    let times = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        q.find_item(clip).unwrap().1.effect("opacity").unwrap().masks[0].feather.keyframes.iter().map(|k| k.time).collect::<Vec<_>>()
+    };
+    let set = json!({"clip": clip.0, "effect": "opacity", "mask": 0, "feather": 25});
+    s.execute("effects.toggleAnimation", target.clone()).unwrap();
+    s.execute("masks.set", set.clone()).unwrap();
+    assert_eq!(times(&s), vec![mt], "the edit replaces the stopwatch's key");
+    s.execute("effects.toggleAnimation", target.clone()).unwrap();
+    let mut saved = target.clone();
+    saved["time"] = json!(last_tick.0);
+    s.execute("effects.addKeyframe", saved).unwrap();
+    s.execute("masks.set", set).unwrap();
+    assert_eq!(times(&s), vec![mt], "the key saved on the last tick is replaced");
+    assert_eq!(s.execute("masks.list", json!({"clip": clip.0})).unwrap()["masks"][0]["feather"], 25.0);
 }

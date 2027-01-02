@@ -70,6 +70,9 @@ audioClock and playhead. Test: `cargo test --release -p filmcraft-ui-egui --test
 An unmarked Source clip shows In at its beginning and Out on its last frame. These are implicit
 limits: opening a clip does not write marks or dirty the project. Set In/Out with I/O or the
 transport buttons; the saved marks are reused when reopening that clip. Out includes its frame.
+Marking In after the Out clears the Out, so the range runs from the new In to the end of the clip;
+marking Out before the In clears the In, so it runs from the start of the clip to the new Out. This
+is one undo step, and the Program monitor's In/Out work the same way.
 
 Drag the **Video only**, **Audio only**, or **Video + audio** icons between Fit and playback
 resolution to an open

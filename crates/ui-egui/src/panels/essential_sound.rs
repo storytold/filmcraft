@@ -6,8 +6,7 @@ use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Select
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Segmented, Switch};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Entry, FieldLayout, Gap, LabelKind, LeadSource, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
-    Sizing,
+    Bind, CollectionEvent, Entry, FieldLayout, Gap, LabelKind, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
@@ -294,12 +293,12 @@ fn browse(ui: &mut egui::Ui, actions: &Actions, presets: &[es::Preset], enabled:
                     0 => ListRow::new(heading.clone()).icon(icon(kind).into()).section_heading(),
                     at => ListRow::new(names[at - 1].clone()).depth(0).automation_key(format!("essentialSound.browse.{}.{}", kind.label(), mine[at - 1].name)),
                 });
-            for event in out.events {
+            for event in super::without_key_moves(ui.ctx(), &out.shown, out.events) {
                 // A click applies the preset it picks (again, on the preset already picked), as Enter does; a key that
                 // only moves the lead applies nothing.
                 let key = match event {
-                    CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Pointer, .. } => keys.last().copied(),
-                    CollectionEvent::Selection { change: SelectionChange::Toggle(key), by: LeadSource::Pointer, .. }
+                    CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
+                    CollectionEvent::Selection { change: SelectionChange::Toggle(key), .. }
                     | CollectionEvent::Picked { key, .. }
                     | CollectionEvent::Activate(key) => Some(key),
                     _ => None,

@@ -1002,6 +1002,15 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     if points.len() != snapped.len() {
         return;
     }
+    // A picture before the edit can anchor the grid at the wrong phase (#2183).
+    // Keep the track's times if snapping would delay the first visible picture past the edit.
+    if let Some(start) = t.edit_offset.checked_neg()
+        && start > 0
+        && first < start
+        && t.samples.iter().zip(&snapped).any(|(s, &(_, p))| s.pts <= start && p > start)
+    {
+        return;
+    }
     for (s, (_, p)) in t.samples.iter_mut().zip(snapped) {
         s.pts = p;
     }
