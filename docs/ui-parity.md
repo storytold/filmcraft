@@ -31,6 +31,8 @@ open interaction reports (about 40 of the 188 open issues).
 | Context menus | per panel and per item | most panels; check against Premiere not done | 70% | — | 5–10 h | unknown |
 | Accessibility | screen reader partial, keyboard navigation | keyboard navigation; every widget has an automation id; no screen-reader support | 30% | — | 15–30 h | unknown |
 
+When Source has focus but no clip, the active Timecode readout shows `--:--:--:--`. Focus Program to read its playhead again.
+
 ## Headless (RFC-0052)
 
 **Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 14 unknown.**
