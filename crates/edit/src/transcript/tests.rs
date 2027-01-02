@@ -104,6 +104,35 @@ fn a_cut_word_is_kept_by_its_midpoint_and_clamped() {
     assert_eq!(w[0].end, s(0.3));
 }
 
+/// A razor cut through a word changes nothing to hear, so the word keeps its length and the edits by
+/// text still take all of it (or none of it). A piece that doesn't play on still shows its word cut.
+#[test]
+fn a_razor_cut_leaves_words_whole() {
+    let cut = |at: f64, speed: f64| {
+        let mut q = seq();
+        let (mut left, mut right) = (clip(100, 0.0, at / speed, 0.0), clip(101, at / speed, (10.0 - at) / speed, at));
+        (left.speed, right.speed) = (speed, speed);
+        q.audio_tracks[0].items.extend([left, right]);
+        q
+    };
+    let fillers = |w: &[SeqWord]| filler_ranges(w, &find_fillers(w, &["um".into()]), R);
+    let times = |w: &[SeqWord]| w.iter().map(|w| (w.index, w.start, w.end)).collect::<Vec<_>>();
+    let whole = sequence_words(&whole(), &transcripts(), Some);
+    // "show." is 1.20–1.70 before the long pause, "Um," 3.70–4.00 after it
+    for at in [1.24, 1.44, 1.64, 3.72, 3.84, 3.96] {
+        let w = sequence_words(&cut(at, 1.0), &transcripts(), Some);
+        assert_eq!(times(&w), times(&whole), "cut at {at}");
+        assert_eq!(find_pauses(&w, s(1.0), s(0.1), R), find_pauses(&whole, s(1.0), s(0.1), R), "cut at {at}");
+        assert_eq!(fillers(&w), fillers(&whole), "cut at {at}");
+        let fast = sequence_words(&cut(at, 2.0), &transcripts(), Some);
+        assert!(fast.iter().zip(&whole).all(|(f, w)| (f.end.0 - w.end.0 / 2).abs() <= 2 && (f.start.0 - w.start.0 / 2).abs() <= 2), "cut at {at}, 200 %");
+    }
+    // 0.2 s of the source is left out at the cut, so the word really ends there
+    let mut q = cut(1.6, 1.0);
+    q.audio_tracks[0].items[1].source_in += s(0.2);
+    assert_eq!(sequence_words(&q, &transcripts(), Some)[3].end, s(1.6));
+}
+
 #[test]
 fn speed_scales_word_times() {
     let mut q = seq();

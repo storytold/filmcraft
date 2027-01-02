@@ -7,7 +7,8 @@
 //!   transcribed clip covers the word's midpoint, so a dialogue clip duplicated on two tracks (or a
 //!   stereo pair split over two mono tracks) reads once;
 //! - a word belongs to a clip when its midpoint, mapped through the clip's speed, falls inside the
-//!   clip; its timeline bounds are clamped to the clip, so a word cut by an edit is shown cut;
+//!   clip; its timeline bounds are clamped to the clip, so a word cut by an edit is shown cut, or
+//!   to the clips that play on from each other without a break, so a plain razor cut cuts no word;
 //! - disabled clips, reversed clips and frame holds contribute no words (they don't play speech);
 //! - a clip of a subclip reads the transcript of the media item the subclip comes from: track
 //!   items, subclip ranges and transcripts all count in that media's time, so the clip's own
@@ -21,7 +22,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use filmcraft_project::{Caption, ClipId, ItemId, Sequence, TrackId, Transcript};
+use filmcraft_project::{Caption, ClipId, ItemId, Sequence, TrackId, TrackItem, Transcript};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::EditCtx;
@@ -61,6 +62,15 @@ fn ticks(t: f64) -> Tick {
     Tick(t.round() as i64)
 }
 
+/// Whether the sound of `a` goes on in `b` without a break, as over a razor cut. Speed changes round
+/// a piece's source range, so two ticks of difference don't count.
+fn plays_on(a: &TrackItem, b: &TrackItem) -> bool {
+    a.end() == b.start
+        && (a.item, a.enabled, a.reverse, a.speed) == (b.item, b.enabled, b.reverse, b.speed)
+        && a.frame_hold == b.frame_hold
+        && (b.source_in - a.source_out()).0.abs() <= 2
+}
+
 /// The sequence transcript: words of every transcribed clip on the audio tracks, in sequence
 /// time order (see the module docs for the rules). `media_of` names the media item that holds the
 /// transcript of a track item's item (`Project::resolve_media`: a subclip's media item); an item it
@@ -71,7 +81,8 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl 
     let mut claimed = Coverage::default();
     for (ti, track) in seq.audio_tracks.iter().enumerate() {
         let mut mine = Vec::new();
-        for it in &track.items {
+        let runs = track.items.chunk_by(plays_on).filter_map(|run| Some((run, run.first()?.start, run.last()?.end())));
+        for (it, from, to) in runs.flat_map(|(run, from, to)| run.iter().map(move |it| (it, from, to))) {
             if !it.enabled || it.reverse || it.frame_hold.is_some() || it.speed <= 0.0 {
                 continue;
             }
@@ -90,8 +101,8 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl 
                 }
                 out.push(SeqWord {
                     text: w.text.clone(),
-                    start: a.max(it.start),
-                    end: b.min(it.end()).max(a.max(it.start)),
+                    start: a.max(from),
+                    end: b.min(to).max(a.max(from)),
                     clip: it.id,
                     item: media,
                     index: wi,
