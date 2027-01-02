@@ -126,6 +126,41 @@ fn sound_starts_with_the_first_frame_of_an_unaligned_range() {
     }
 }
 
+/// An export at another frame rate does not start with the picture before its In point, which on a
+/// cut is the last frame of the shot before it. Its sound still starts with its first frame.
+#[test]
+fn a_range_at_another_rate_does_not_show_the_shot_before_it() {
+    let (p, seq, m) = project_starting_at_half_a_second();
+    // from the cut to red at 0.5 s (24 fps frame 12), and from a frame that starts between output frames
+    for (rate, frame) in [(FrameRate::FPS_25, 12), (FrameRate::FPS_23_976, 12), (FrameRate::FPS_60, 13), (FrameRate::new(12, 1), 13)] {
+        let path = tmp(&format!("cut-{rate}-{frame}.mov"));
+        let mut s = ExportSettings { format: Format::Mjpeg, path: path.clone(), scale: 0.25, frame_rate: Some(rate), ..Default::default() };
+        let start = FrameRate::FPS_24.tick_of(frame);
+        s.range = Some(TimeRange::new(start, Tick(TICKS_PER_SECOND / 2)));
+        export(&p, seq, &s, &m, &Progress::default()).unwrap();
+        let src = filmcraft_codecs::open_bytes("cut.mov", Arc::<[u8]>::from(std::fs::read(&path).unwrap())).unwrap();
+        let first = src.video_frame(FrameRequest::full(Tick::ZERO)).unwrap().to_rgba8();
+        assert!(first[0] > 128, "{rate}: the export starts with the black before the cut: {:?}", &first[..4]);
+        let (f0, f1) = crate::frame_span(rate, FrameRate::FPS_24, s.range.unwrap());
+        assert!(rate.tick_of(f0) >= start && rate.tick_of(f0 - 1) < start, "{rate}: it starts with the first frame in the range");
+        let info = src.info();
+        assert!((info.duration.seconds() - rate.tick_of(f1 - f0).seconds()).abs() < 0.002, "{rate}: {}", info.duration.seconds());
+        let _ = std::fs::remove_file(&path);
+    }
+    // ranges that follow each other share no frame, and one shorter than an output frame still has one
+    let at = |a: i64, b: i64| {
+        let (a, b) = (FrameRate::FPS_24.tick_of(a), FrameRate::FPS_24.tick_of(b));
+        crate::frame_span(FrameRate::FPS_25, FrameRate::FPS_24, TimeRange::new(a, b - a))
+    };
+    for cut in 1..48 {
+        assert_eq!(at(0, cut).1, at(cut, 48).0, "cut at {cut}");
+    }
+    for frame in 0..48 {
+        let (f0, f1) = at(frame, frame + 1);
+        assert!(f1 > f0, "frame {frame}");
+    }
+}
+
 /// The export result says which encoder wrote the file, so a file the hardware encoder
 /// declined - and the software encoder took instead - is visible (#3952).
 #[test]

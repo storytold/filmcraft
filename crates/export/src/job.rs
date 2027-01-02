@@ -354,7 +354,7 @@ impl Exporter {
         settings.h264_pass = if two_pass { H264Pass::First } else { H264Pass::Single };
         let range = export_range(&project, seq, &settings)?;
         let pipe = Arc::new(Pipeline::new(project.clone(), seq, &settings, hdr_out)?);
-        let (f0, f1) = frame_span(pipe.rate, range);
+        let (f0, f1) = frame_span(pipe.rate, pipe.seq_rate, range);
         let nframes = (f1 - f0) as u64;
         if !settings.part_of_batch {
             progress.total.store(nframes * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
@@ -368,7 +368,7 @@ impl Exporter {
         }
         let brand = if settings.format.is_mp4_with(settings.effective_multiplexer()) { Brand::Mp4 } else { Brand::Mov };
         // the sound starts with the first frame's picture, not at a range start inside that frame
-        let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, sound_span(pipe.rate, range))?) } else { None };
+        let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, sound_span(pipe.rate, f0, range))?) } else { None };
         let aenc: Option<Box<dyn AudioEncoder>> = match (&audio, settings.audio_codec()) {
             (Some(a), AudioCodec::Aac) => {
                 let found =

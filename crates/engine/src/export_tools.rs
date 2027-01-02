@@ -556,12 +556,12 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         q.settings.drop_frame,
         Some(filmcraft_captions::FrameRate { num: q.settings.frame_rate.num, den: q.settings.frame_rate.den }),
     );
+    let rate = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate).rate;
+    let (f0, f1) = filmcraft_export::frame_span(rate, q.settings.frame_rate, range);
     // With a packet on every frame (MCC, written at 29.97 fps, which the export must be too): one per
     // frame the export writes, from its first frame `f0`. The range may start inside a frame, so
     // count the frames the export writes, not the range's length.
     let every_frame = if settings.caption_sidecar_every_frame {
-        let rate = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate).rate;
-        let (f0, f1) = filmcraft_export::frame_span(rate, range);
         let until = crate::captions::every_frame_until("export", "captionSidecarEveryFrame", format, rate, rate.tick_of(f1 - f0))?;
         opts.every_frame_until = Some(until);
         Some(rate.tick_of(f0))
@@ -573,12 +573,14 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
     // MXF export's time code. Their cues keep their sequence times, except with a packet on every
     // frame: the writer pads from the document's time zero, so there the cues count from the first
     // exported frame, which is labelled with its master time code (the same labels). Other formats
-    // count from the first exported frame.
+    // count from the first exported frame, with which the sound starts too. A sound-only export
+    // starts exactly at the range.
     let timecoded = matches!(format, filmcraft_captions::Format::Scc | filmcraft_captions::Format::Mcc);
     let offset = match every_frame {
         Some(first_frame) => first_frame,
         None if timecoded => Tick::ZERO,
-        None => range.start,
+        None if settings.format.is_audio_only() => range.start,
+        None => rate.tick_of(f0),
     };
     let mut doc = track.map_or_else(filmcraft_captions::Document::default, |track| filmcraft_captions::document_from_track(track, offset));
     if timecoded {
@@ -590,7 +592,7 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
             doc.start_timecode = filmcraft_captions::label_time(frames, mcc, opts.drop_frame);
         }
     }
-    let (first, end) = (range.start - offset, range.end() - offset);
+    let (first, end) = ((range.start - offset).max(Tick::ZERO), range.end() - offset);
     doc.cues.retain_mut(|cue| {
         cue.start = cue.start.max(first);
         cue.end = cue.end.min(end);
@@ -764,7 +766,7 @@ fn sequence_count(project: &Project, seq: ItemId, settings: &ExportSettings) -> 
     let q = project.sequence(seq)?;
     let range = filmcraft_export::export_range(project, seq, settings).ok()?;
     let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
-    let (f0, f1) = filmcraft_export::frame_span(r.rate, range);
+    let (f0, f1) = filmcraft_export::frame_span(r.rate, q.settings.frame_rate, range);
     u64::try_from(f1.saturating_sub(f0)).ok().filter(|n| *n > 0)
 }
 
@@ -1436,7 +1438,7 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     let range = filmcraft_export::export_range(&project, seq, &settings).map_err(|e| EngineError::Other(e.to_string()))?;
     let (w, h, rate, sr) = (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
     let r = settings.resolve(w, h, rate, sr);
-    let (f0, f1) = filmcraft_export::frame_span(r.rate, range);
+    let (f0, f1) = filmcraft_export::frame_span(r.rate, rate, range);
     let summary = settings.summary(w, h, rate, sr, range.duration);
     Ok(json!({
         "preset": preset.map(|x| x.name),
