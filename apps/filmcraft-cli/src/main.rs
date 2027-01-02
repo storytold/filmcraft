@@ -353,14 +353,16 @@ fn replaced_warning(r: &Replaced, save_over: Option<(&str, &str)>) -> String {
 }
 
 /// The stderr line for a run that stopped early with unsaved edits. The save at the end of the
-/// run did not happen, so `--save` and `--save-as` were not applied either.
+/// run did not happen, so `--save` and `--save-as` were not applied either. A `file.save` or
+/// `file.saveAs` line that ran before the stop did write the project, so a rerun leaves those
+/// lines out instead of repeating them.
 fn stopped_warning(active: Option<&str>) -> String {
     match active {
         Some(p) => format!(
-            "filmcraft-cli: warning: the run stopped early, so the changes to {p} were not saved, even with --save or --save-as; fix what stopped it and run again"
+            "filmcraft-cli: warning: the run stopped early, so the changes to {p} were not saved, even with --save or --save-as; fix what stopped it and run again, leaving out the lines up to a file.save or file.saveAs line, which already wrote them"
         ),
         None => {
-            "filmcraft-cli: warning: the run stopped early, so the changes were not saved, even with --save-as; fix what stopped it and run again".to_string()
+            "filmcraft-cli: warning: the run stopped early, so the changes were not saved, even with --save-as; fix what stopped it and run again, leaving out the lines up to a file.save or file.saveAs line, which already wrote them".to_string()
         }
     }
 }
@@ -1146,6 +1148,10 @@ mod format_tests {
         assert!(!stopped.contains("add --save to"), "{stopped}");
         let untitled = super::stopped_warning(None);
         assert!(untitled.contains("stopped early") && !untitled.contains("a.fcproj"), "{untitled}");
+        // a `file.save` line that ran before the stop already wrote its part
+        for w in [&stopped, &untitled] {
+            assert!(w.contains("file.save or file.saveAs line, which already wrote them"), "{w}");
+        }
 
         let replaced = |path: Option<&str>, kept: Option<&str>| super::Replaced { path: path.map(str::to_string), kept: kept.map(str::to_string) };
         let lost = super::replaced_warning(&replaced(Some("a.fcproj"), Some("Auto-Save/a-1.fcproj")), None);
