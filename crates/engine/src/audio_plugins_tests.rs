@@ -1248,3 +1248,92 @@ fn playback_and_a_written_out_render_never_continue_each_others_plugins() {
         assert!((again - reference[2]).abs() < 0.01, "track {on_track}: the realtime one ran: {again} {reference:?}");
     }
 }
+
+/// A stand-in whose scan reads the file `a.clap` of a CLAP folder, then `b.clap`, telling the
+/// watch; `seen` gets what was read and what was saved by then.
+fn watched_reads(watch: &mut dyn filmcraft_render::plugins::ScanWatch, folder: &std::path::Path, read: &mut Vec<String>) -> Vec<String> {
+    let mut left_alone = Vec::new();
+    for name in ["a.clap", "b.clap"] {
+        match watch.reading(&folder.join(name)) {
+            Some(why) => left_alone.push(why),
+            None => {
+                read.push(name.into());
+                watch.read();
+            }
+        }
+    }
+    left_alone
+}
+
+#[test]
+fn a_file_a_scan_stopped_in_is_left_alone_until_it_changes() {
+    use crate::audio_plugins::marker::{CRASHED_FILE, LOCK_FILE, Marker, SCANNING_FILE};
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (data, plugins) = (tmp.path().join("data"), tmp.path().join("plugins"));
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(plugins.join("a.clap"), "one").unwrap();
+    std::fs::write(plugins.join("b.clap"), "two").unwrap();
+    // a scan that ends leaves no note
+    let mut read = Vec::new();
+    assert!(watched_reads(&mut Marker::open(&data), &plugins, &mut read).is_empty());
+    assert!(!data.join(SCANNING_FILE).exists());
+    // a crash while reading a.clap: the note stays, the process (and its lock) ends
+    let mut crashed = Marker::open(&data);
+    assert!(filmcraft_render::plugins::ScanWatch::reading(&mut crashed, &plugins.join("a.clap")).is_none());
+    drop(crashed);
+    assert!(data.join(SCANNING_FILE).exists());
+    for scan in ["the next", "and the one after"] {
+        let mut read = Vec::new();
+        let left = watched_reads(&mut Marker::open(&data), &plugins, &mut read);
+        assert_eq!(read, ["b.clap"], "{scan} scan");
+        assert!(left.len() == 1 && left[0].contains("crashed during the last scan"), "{left:?}");
+    }
+    // an updated plug-in is read again
+    std::fs::write(plugins.join("a.clap"), "a newer one").unwrap();
+    let mut read = Vec::new();
+    assert!(watched_reads(&mut Marker::open(&data), &plugins, &mut read).is_empty());
+    assert_eq!(read, ["a.clap", "b.clap"]);
+    assert_eq!(std::fs::read_to_string(data.join(CRASHED_FILE)).unwrap(), "[]");
+    // a note whose scan still runs (its lock is held) is no crash
+    let mut running = Marker::open(&data);
+    assert!(filmcraft_render::plugins::ScanWatch::reading(&mut running, &plugins.join("a.clap")).is_none());
+    assert!(data.join(LOCK_FILE).exists());
+    let mut read = Vec::new();
+    assert!(watched_reads(&mut Marker::open(&data), &plugins, &mut read).is_empty());
+    assert!(data.join(SCANNING_FILE).exists(), "the other scan's note is not touched");
+}
+
+#[test]
+fn each_format_is_saved_as_it_ends_and_a_cancelled_scan_puts_the_old_list_back() {
+    let _turn = turn();
+    filmcraft_render::plugins::install(Arc::new(StandIn));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
+    let mut old = gain("/plugins/old/gain.vst3");
+    old.uid = "old".into();
+    let list = crate::audio_plugins::SavedScan { plugins: vec![old], ..Default::default() };
+    crate::audio_plugins::write_cache(&dir, &list).unwrap();
+    let cache = dir.join(crate::audio_plugins::CACHE_FILE);
+    let previous = std::fs::read_to_string(&cache).unwrap();
+    // two formats, read in their sorted order: VST3 (where the stand-in finds a plug-in), then CLAP
+    let folders = vec![(PluginFormat::Vst3, PathBuf::from("/plugins/with-gain")), (PluginFormat::Clap, PathBuf::from("/plugins/empty"))];
+    assert!(PluginFormat::Vst3 < PluginFormat::Clap);
+    let midway = std::sync::Mutex::new(String::new());
+    let found = crate::audio_plugins::scan_with(&folders, Some(&dir), &|i, _, _| {
+        if i == 1 {
+            *midway.lock().unwrap() = std::fs::read_to_string(&cache).unwrap();
+        }
+        i == 0
+    });
+    assert!(found.is_none(), "cancelled after the first format");
+    let midway = midway.into_inner().unwrap();
+    assert_ne!(midway, previous, "VST3 was saved as it ended");
+    let midway: crate::audio_plugins::SavedScan = serde_json::from_str(&midway).unwrap();
+    let uids: Vec<&str> = midway.plugins.iter().map(|p| p.uid.as_str()).collect();
+    // what was found, and the old entries of the format still to read
+    assert_eq!(uids, ["test.engine-gain", "old"]);
+    assert_eq!(std::fs::read_to_string(&cache).unwrap(), previous, "cancel keeps the previous list");
+    // and a scan that goes on ends with the whole result
+    let found = crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).unwrap();
+    assert!(found.saved, "{:?}", found.save_error);
+}

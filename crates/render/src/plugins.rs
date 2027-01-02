@@ -57,6 +57,15 @@ fn without_verbatim_prefix(s: &str) -> Option<String> {
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\').then(|| rest.to_string())
 }
 
+/// Told of each file a scan reads, before and after, so a scan a plug-in crashes can be traced to
+/// it (the process ends with it).
+pub trait ScanWatch {
+    /// `file` is about to be read. `Some(why)`: leave it alone, and list it as failed with that.
+    fn reading(&mut self, file: &std::path::Path) -> Option<String>;
+    /// It has been read, whether or not that worked.
+    fn read(&mut self);
+}
+
 /// Loads and runs plug-ins (implemented by `filmcraft-plugin-host`).
 pub trait PluginHost: Send + Sync {
     /// The formats this build can host on this system.
@@ -65,6 +74,11 @@ pub trait PluginHost: Send + Sync {
     fn default_folders(&self) -> Vec<(PluginFormat, PathBuf)>;
     /// Finds the plug-ins in `folders` (Audio Units come from the system's registry whatever the folders).
     fn scan(&self, folders: &[(PluginFormat, PathBuf)]) -> ScanReport;
+    /// [`Self::scan`], telling `watch` of every file it reads.
+    fn scan_watched(&self, folders: &[(PluginFormat, PathBuf)], watch: &mut dyn ScanWatch) -> ScanReport {
+        let _ = watch;
+        self.scan(folders)
+    }
     /// Starts an instance of `plugin` for `channels` channels, processing at most `max_block` frames a call.
     /// Only a plug-in the local scan found is started, and from the scanned library: `plugin` may be a
     /// project's saved reference, whose path must never be loaded on its own authority

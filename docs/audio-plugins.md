@@ -35,7 +35,9 @@ and FilmCraft lists the effect units (`aufx`, `aumf`) the system knows.
   time, as a job (it shows with the other background jobs): the window keeps working, the status
   line says it is scanning, and when it ends the lists update and the status line says how many
   plug-ins it found. Below the button, the number of plug-ins found per format, and how many files
-  could not be read (the log says why). One scan runs at a time.
+  could not be read (the log says why). One scan runs at a time. The list is saved as each format
+  ends, so a crash later in the scan keeps what was found; a cancelled scan puts the previous list
+  back.
   Each VST3 and CLAP module has its own "main thread" for loading and starting it, so one that is
   slow to load does not hold up the plug-ins of other modules.
 
@@ -163,6 +165,10 @@ Plug-ins in series are run up for the longest of their tails, not the sum.
 ## Limits
 
 - Plug-ins run inside FilmCraft: a plug-in that crashes takes FilmCraft with it, scans included.
+  A scan notes the file it is reading, so the next scan leaves that file alone and lists it as
+  failed ("crashed during the last scan"). It is read again once it changes (an update), or after
+  `audio-plugins-crashed.json` is deleted from the data folder. Closing FilmCraft while a scan
+  reads a file counts the same way.
 - Only effects with audio in and out are listed; instruments are not.
 - Plug-in editor windows are not opened; plug-in presets and saved plug-in state (beyond the
   parameter values) are not kept yet.

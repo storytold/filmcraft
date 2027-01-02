@@ -1152,3 +1152,32 @@ fn the_run_up_after_a_jump_follows_the_tail_each_format_reports() {
     // LV2 has no way to say
     assert_eq!(running(&effect(find(&report, PluginFormat::Lv2), &[])).tail(), second / 2);
 }
+
+#[test]
+fn a_file_the_scan_watch_refuses_is_never_loaded() {
+    use filmcraft_render::plugins::ScanWatch;
+
+    /// Refuses the CLAP file, and counts the others it hears begin and end.
+    struct Refuses(Vec<PathBuf>, usize);
+    impl ScanWatch for Refuses {
+        fn reading(&mut self, file: &Path) -> Option<String> {
+            self.0.push(file.to_path_buf());
+            file.extension().is_some_and(|e| e == "clap").then(|| "crashed during the last scan".into())
+        }
+        fn read(&mut self) {
+            self.1 += 1;
+        }
+    }
+
+    let _turn = turn();
+    let root = temp("watched");
+    let folders = install(&root);
+    let mut watch = Refuses(Vec::new(), 0);
+    let report = filmcraft_plugin_host::Host.scan_watched(&folders, &mut watch);
+    assert_eq!((watch.0.len(), watch.1), (3, 2), "every file is announced, the ones read also when done: {:?}", watch.0);
+    assert!(report.plugins.iter().all(|d| d.format != PluginFormat::Clap), "{:?}", report.plugins);
+    assert!(report.failures.iter().any(|(p, why)| p.ends_with("test-gain.clap") && why.contains("crashed")), "{:?}", report.failures);
+    let loads = std::fs::read_to_string(std::env::temp_dir().join(format!("filmcraft-fixture-loads-{}", std::process::id()))).unwrap_or_default();
+    assert!(loads.lines().any(|l| l.contains("plugins-watched") && l.ends_with("Test Gain.so")), "the load log records this test's loads: {loads}");
+    assert!(!loads.lines().any(|l| l.contains("plugins-watched") && l.ends_with("test-gain.clap")), "{loads}");
+}

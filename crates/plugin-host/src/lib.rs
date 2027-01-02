@@ -21,7 +21,17 @@ mod native {
     use std::sync::Arc;
 
     use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
-    use filmcraft_render::plugins::{PluginHost, PluginInstance, ScanReport};
+    use filmcraft_render::plugins::{PluginHost, PluginInstance, ScanReport, ScanWatch};
+
+    /// A scan nobody watches.
+    struct Unwatched;
+
+    impl ScanWatch for Unwatched {
+        fn reading(&mut self, _: &Path) -> Option<String> {
+            None
+        }
+        fn read(&mut self) {}
+    }
 
     /// The host [`register`] installs.
     pub struct Host;
@@ -56,6 +66,10 @@ mod native {
         }
 
         fn scan(&self, folders: &[(PluginFormat, PathBuf)]) -> ScanReport {
+            self.scan_watched(folders, &mut Unwatched)
+        }
+
+        fn scan_watched(&self, folders: &[(PluginFormat, PathBuf)], watch: &mut dyn ScanWatch) -> ScanReport {
             let mut report = ScanReport { folders: folders.to_vec(), ..ScanReport::default() };
             // by format too: one library may be both a `.clap` and a `.vst3` (links to one file)
             let mut seen: Vec<(PluginFormat, PathBuf)> = Vec::new();
@@ -73,7 +87,14 @@ mod native {
                         continue;
                     }
                     seen.push((*format, bundle.clone()));
-                    match scan_one(*format, &bundle) {
+                    if let Some(why) = watch.reading(&bundle) {
+                        log::warn!("audio plug-in scan: {}: {why}", bundle.display());
+                        report.failures.push((bundle, why));
+                        continue;
+                    }
+                    let read = scan_one(*format, &bundle);
+                    watch.read();
+                    match read {
                         Ok((found, refused)) => {
                             report.plugins.extend(found);
                             for why in refused {
@@ -91,7 +112,7 @@ mod native {
             #[cfg(target_os = "macos")]
             if folders.iter().any(|(f, _)| *f == PluginFormat::AudioUnit) {
                 // the system knows every registered unit, wherever its bundle is
-                match std::panic::catch_unwind(crate::au::scan) {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::au::scan(watch))) {
                     Ok((found, failed)) => {
                         report.plugins.extend(found);
                         for (uid, why) in failed {

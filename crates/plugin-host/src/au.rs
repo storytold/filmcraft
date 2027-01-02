@@ -24,7 +24,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
 use filmcraft_project::plugin::{PluginDescriptor, PluginFormat, PluginParam, PluginParamKind};
-use filmcraft_render::plugins::PluginInstance;
+use filmcraft_render::plugins::{PluginInstance, ScanWatch};
 
 type OSStatus = i32;
 type AudioComponent = *mut c_void;
@@ -839,7 +839,7 @@ fn split_name(full: &str) -> (String, String) {
 }
 
 /// Every registered effect unit that opens, with its parameters.
-pub(crate) fn scan() -> (Vec<PluginDescriptor>, Vec<(String, String)>) {
+pub(crate) fn scan(watch: &mut dyn ScanWatch) -> (Vec<PluginDescriptor>, Vec<(String, String)>) {
     let mut found = Vec::new();
     let mut failures = Vec::new();
     for ty in [TYPE_EFFECT, TYPE_MUSIC_EFFECT] {
@@ -848,7 +848,12 @@ pub(crate) fn scan() -> (Vec<PluginDescriptor>, Vec<(String, String)>) {
             let desc =
                 AudioComponentDescription { component_type: c.ty, component_sub_type: c.subtype, component_manufacturer: c.manufacturer, ..Default::default() };
             let (vendor, name) = split_name(&c.name);
+            if let Some(why) = watch.reading(std::path::Path::new(&format!("Audio Unit {uid}"))) {
+                failures.push((uid, why));
+                continue;
+            }
             let opened = std::panic::catch_unwind(|| Unit::new(desc).map(|u| u.params()));
+            watch.read();
             match opened {
                 Ok(Ok(raw)) => found.push(PluginDescriptor {
                     format: PluginFormat::AudioUnit,

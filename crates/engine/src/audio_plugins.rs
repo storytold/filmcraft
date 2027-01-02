@@ -21,6 +21,9 @@ use serde_json::{Value, json};
 use crate::commands::{CommandSpec, NamedKeys, always, bad};
 use crate::{Result, Session};
 
+#[path = "audio_plugins_marker.rs"]
+pub(crate) mod marker;
+
 /// The saved scan, in the data directory.
 pub const CACHE_FILE: &str = "audio-plugins.json";
 
@@ -146,11 +149,44 @@ fn cache_fingerprint(dir: &Path) -> Option<u64> {
 /// ([`commit_cache`]).
 pub const LOCK_FILE: &str = "audio-plugins.lock";
 
+/// Puts back the list a cancelled scan had partly replaced: `previous`, or no list. Only while
+/// the saved one is still this scan's (`ours`).
+fn restore_cache(dir: &Path, previous: Option<&[u8]>, ours: Option<u64>) {
+    let path = dir.join(CACHE_FILE);
+    let restored = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)).and_then(|lock| {
+        #[cfg(not(target_arch = "wasm32"))]
+        lock.lock()?;
+        if cache_fingerprint(dir) != ours {
+            return Ok(());
+        }
+        match previous {
+            Some(bytes) => {
+                let tmp = path.with_extension(format!("json.{}-restore.tmp", std::process::id()));
+                std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path))
+            }
+            None => std::fs::remove_file(&path),
+        }
+    });
+    if let Err(e) = restored {
+        log::warn!("audio plug-ins: cannot put back {}: {e}", path.display());
+    }
+}
+
+/// What is saved while a scan runs: the formats read so far, and for those still to read
+/// (`to_read`) what the previous list had.
+fn partial(report: &ScanReport, previous: Option<&SavedScan>, to_read: &[PluginFormat]) -> SavedScan {
+    let mut scan = SavedScan::from_report(report.clone());
+    if let Some(previous) = previous {
+        scan.plugins.extend(previous.plugins.iter().filter(|p| to_read.contains(&p.format)).cloned());
+    }
+    scan
+}
+
 /// Saves `scan` in place of the list that was there when it started (`before`,
 /// [`cache_fingerprint`]): under an exclusive lock on [`LOCK_FILE`], which every process saving
 /// there takes for the comparison and the replacement, so a list another process saved meanwhile
 /// is never replaced by this older scan. That case is an error, and nothing is written.
-fn commit_cache(dir: &Path, scan: &SavedScan, before: Option<u64>) -> std::result::Result<(), String> {
+fn commit_cache(dir: &Path, scan: &SavedScan, before: Option<u64>) -> std::result::Result<Option<u64>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let lock_path = dir.join(LOCK_FILE);
@@ -162,12 +198,14 @@ fn commit_cache(dir: &Path, scan: &SavedScan, before: Option<u64>) -> std::resul
         if cache_fingerprint(dir) != before {
             return Err(format!("another FilmCraft saved a plug-in list in {} while this scan ran; this scan's list was not saved over it", dir.display()));
         }
-        write_cache(dir, scan)
+        write_cache(dir, scan)?;
+        Ok(cache_fingerprint(dir))
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = before;
-        write_cache(dir, scan)
+        write_cache(dir, scan)?;
+        Ok(None)
     }
 }
 
@@ -207,7 +245,9 @@ impl Drop for ScanTurn {
 
 /// Scans `folders` (the host's standard folders when empty), publishes the result and saves it
 /// in `dir` when given. Without a host, nothing is found. The folders are read a format at a
-/// time; `each` hears of every format before its folders are read (its index, the count, it) and
+/// time, each one's results saved as it ends (so a crash later in the scan keeps them), and the
+/// file being read is noted ([`marker`]), so a file that crashed a scan is left alone by the next;
+/// `each` hears of every format before its folders are read (its index, the count, it) and
 /// answers whether to go on. `None`: it said stop (cancelled), and nothing was saved or published.
 pub(crate) fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>, each: &dyn Fn(usize, usize, PluginFormat) -> bool) -> Option<SavedScan> {
     let Some(host) = filmcraft_render::plugins::host() else {
@@ -216,7 +256,17 @@ pub(crate) fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>,
     let folders = if folders.is_empty() { host.default_folders() } else { folders.to_vec() };
     // the saved list this scan replaces: another process (the app and a CLI run share the data
     // folder) may save its own scan meanwhile, which this one does not then overwrite
-    let replaces = dir.map(cache_fingerprint);
+    let mut replaces = dir.map(cache_fingerprint);
+    // what a cancelled scan puts back, and what stands in for formats not yet read
+    let previous_bytes = dir.and_then(|d| filmcraft_media::reader::read_regular_file_bounded(&d.join(CACHE_FILE), MAX_CACHE).ok());
+    let previous = dir.and_then(read_cache);
+    let mut saved_part = false;
+    let mut watch = dir.map(marker::Marker::open);
+    let cancel = |saved_part: bool, ours: Option<Option<u64>>| {
+        if saved_part && let (Some(dir), Some(ours)) = (dir, ours) {
+            restore_cache(dir, previous_bytes.as_deref(), ours);
+        }
+    };
     let mut formats: Vec<PluginFormat> = folders.iter().map(|f| f.0).collect();
     formats.sort();
     formats.dedup();
@@ -224,10 +274,14 @@ pub(crate) fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>,
     for (i, format) in formats.iter().enumerate() {
         // between host calls only: a native scan running is never interrupted
         if !each(i, formats.len(), *format) {
+            cancel(saved_part, replaces);
             return None;
         }
         let of_format: Vec<(PluginFormat, PathBuf)> = folders.iter().filter(|f| f.0 == *format).cloned().collect();
-        let part = host.scan(&of_format);
+        let part = match watch.as_mut() {
+            Some(watch) => host.scan_watched(&of_format, watch),
+            None => host.scan(&of_format),
+        };
         for p in part.plugins {
             // a plug-in found through two folders (a link) is listed once
             if !report.plugins.iter().any(|q| q.format == p.format && q.uid == p.uid) {
@@ -235,16 +289,29 @@ pub(crate) fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>,
             }
         }
         report.failures.extend(part.failures);
+        // (the last format is saved with the finished scan)
+        if let (Some(dir), Some(before)) = (dir, replaces)
+            && i + 1 < formats.len()
+        {
+            match commit_cache(dir, &partial(&report, previous.as_ref(), &formats[i + 1..]), before) {
+                Ok(now) => {
+                    replaces = Some(now);
+                    saved_part = true;
+                }
+                Err(e) => log::warn!("audio plug-ins: {e}"),
+            }
+        }
     }
     if let Some(last) = formats.last()
         && !each(formats.len(), formats.len(), *last)
     {
+        cancel(saved_part, replaces);
         return None;
     }
     let mut scan = SavedScan::from_report(report);
     if let Some(dir) = dir {
         let written = match replaces {
-            Some(before) => commit_cache(dir, &scan, before),
+            Some(before) => commit_cache(dir, &scan, before).map(|_| ()),
             None => write_cache(dir, &scan),
         };
         match written {
