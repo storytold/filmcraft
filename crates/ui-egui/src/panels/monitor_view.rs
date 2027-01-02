@@ -75,11 +75,12 @@ const GOLDEN_LOW: f32 = 0.381_966_02;
 const GOLDEN_HIGH: f32 = 0.618_034;
 
 /// The Centering Grid patterns in menu order: key, pattern.
-pub(crate) const CENTER_GRID_NAMES: [(&str, CenterGridPattern); 4] = [
+pub(crate) const CENTER_GRID_NAMES: [(&str, CenterGridPattern); 5] = [
     ("thirds", CenterGridPattern::Thirds),
     ("cross", CenterGridPattern::Cross),
     ("goldenRatio", CenterGridPattern::GoldenRatio),
     ("diagonals", CenterGridPattern::Diagonals),
+    ("goldenSpiral", CenterGridPattern::GoldenSpiral),
 ];
 
 pub fn prefix(w: Which) -> &'static str {
@@ -302,6 +303,16 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             let v = view_mut(app, w);
             v.center_grid = toggled(v.center_grid, params);
             Ok(json!({"monitor": pfx, "centerGrid": v.center_grid}))
+        }
+        "turnGoldenSpiral" => {
+            // Shows the spiral, turned to the next corner: a press from another pattern shows it as it last stood.
+            let v = view_mut(app, w);
+            if v.center_grid && v.center_grid_pattern == CenterGridPattern::GoldenSpiral {
+                v.spiral_turn = (v.spiral_turn % 4 + 1) % 4;
+            }
+            v.center_grid = true;
+            v.center_grid_pattern = CenterGridPattern::GoldenSpiral;
+            Ok(json!({"monitor": pfx, "centerGrid": true, "pattern": CenterGridPattern::GoldenSpiral.label(), "turn": v.spiral_turn}))
         }
         "compare.setReference" => {
             let t = params
@@ -545,7 +556,7 @@ pub fn channel_view(img: &Rgba, mode: DisplayMode) -> Rgba {
 
 /// The Centering Grid's lines over `pic` for `pattern`, the centre cross last. Empty when the
 /// picture has no area (an empty or infinite rect must not reach the painter).
-pub fn center_grid_lines(pic: egui::Rect, pattern: CenterGridPattern) -> Vec<[egui::Pos2; 2]> {
+pub fn center_grid_lines(pic: egui::Rect, pattern: CenterGridPattern, turn: u8) -> Vec<[egui::Pos2; 2]> {
     if !pic.is_positive() || !pic.min.is_finite() || !pic.max.is_finite() {
         return Vec::new();
     }
@@ -566,18 +577,108 @@ pub fn center_grid_lines(pic: egui::Rect, pattern: CenterGridPattern) -> Vec<[eg
             [egui::pos2(x0, y0 + h * GOLDEN_HIGH), egui::pos2(x1, y0 + h * GOLDEN_HIGH)],
         ],
         CenterGridPattern::Diagonals => vec![[egui::pos2(x0, y0), egui::pos2(x1, y1)], [egui::pos2(x1, y0), egui::pos2(x0, y1)]],
-        CenterGridPattern::Cross => Vec::new(),
+        CenterGridPattern::Cross => vec![[egui::pos2(cx, y0), egui::pos2(cx, y1)], [egui::pos2(x0, cy), egui::pos2(x1, cy)]],
+        CenterGridPattern::GoldenSpiral => golden_spiral(pic, turn),
     };
-    lines.push([egui::pos2(cx, y0), egui::pos2(cx, y1)]);
-    lines.push([egui::pos2(x0, cy), egui::pos2(x1, cy)]);
+    // Thirds and golden-ratio lines keep the middle free: a small mark finds the centre without a line of its own
+    // that would read as one more division of the frame.
+    if matches!(pattern, CenterGridPattern::Thirds | CenterGridPattern::GoldenRatio) {
+        let arm = w.min(h) * CENTRE_MARK;
+        lines.push([egui::pos2(cx - arm, cy), egui::pos2(cx + arm, cy)]);
+        lines.push([egui::pos2(cx, cy - arm), egui::pos2(cx, cy + arm)]);
+    }
     lines
 }
 
-/// Paint the Centering Grid `pattern` over the picture `pic`.
-pub fn center_grid(p: &egui::Painter, pic: egui::Rect, pattern: CenterGridPattern) {
-    let cp = p.with_clip_rect(pic);
-    for line in center_grid_lines(pic, pattern) {
-        cp.line_segment(line, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(100)));
+/// The squares a golden spiral turns through, and the quarter circles it draws in them, before it is too small to see.
+const SPIRAL_SQUARES: usize = 10;
+
+/// The line segments each quarter circle of the spiral is drawn with.
+const SPIRAL_ARC_STEPS: usize = 16;
+
+/// A golden spiral over `pic`: built in a golden rectangle (φ wide, 1 tall) by cutting squares off the left, top,
+/// right and bottom in turn, a quarter circle in each, then stretched to the picture. It winds to its eye about 72% of
+/// the way across and down. `turn` (0 to 3) mirrors it across, then also down, then down only, so each turn winds it
+/// toward another corner.
+fn golden_spiral(pic: egui::Rect, turn: u8) -> Vec<[egui::Pos2; 2]> {
+    let phi = (1.0 + 5.0_f32.sqrt()) / 2.0;
+    let (flip_x, flip_y) = match turn % 4 {
+        0 => (false, false),
+        1 => (true, false),
+        2 => (true, true),
+        _ => (false, true),
+    };
+    let to_pic = |u: f32, v: f32| {
+        let (u, v) = (u / phi, v);
+        let (u, v) = (if flip_x { 1.0 - u } else { u }, if flip_y { 1.0 - v } else { v });
+        egui::pos2(pic.left() + u * pic.width(), pic.top() + v * pic.height())
+    };
+    let mut lines = Vec::new();
+    let (mut x0, mut y0, mut x1, mut y1) = (0.0_f32, 0.0_f32, phi, 1.0_f32);
+    for step in 0..SPIRAL_SQUARES {
+        let (w, h) = (x1 - x0, y1 - y0);
+        // The square's inner edge, the arc's centre, where the arc starts and ends, and the rectangle left.
+        let (edge, centre, start, end) = match step % 4 {
+            0 => {
+                let e = ([x0 + h, y0], [x0 + h, y1]);
+                x0 += h;
+                (e, [x0, y1], [x0 - h, y1], [x0, y0])
+            }
+            1 => {
+                let e = ([x0, y0 + w], [x1, y0 + w]);
+                y0 += w;
+                (e, [x0, y0], [x0, y0 - w], [x1, y0])
+            }
+            2 => {
+                let e = ([x1 - h, y0], [x1 - h, y1]);
+                x1 -= h;
+                (e, [x1, y0], [x1 + h, y0], [x1, y1])
+            }
+            _ => {
+                let e = ([x0, y1 - w], [x1, y1 - w]);
+                y1 -= w;
+                (e, [x1, y1], [x1, y1 + w], [x0, y1])
+            }
+        };
+        lines.push([to_pic(edge.0[0], edge.0[1]), to_pic(edge.1[0], edge.1[1])]);
+        let radius = ((start[0] - centre[0]).powi(2) + (start[1] - centre[1]).powi(2)).sqrt();
+        let a0 = (start[1] - centre[1]).atan2(start[0] - centre[0]);
+        let a1 = (end[1] - centre[1]).atan2(end[0] - centre[0]);
+        // The quarter turn between the two, the short way round.
+        let mut sweep = a1 - a0;
+        if sweep > std::f32::consts::PI {
+            sweep -= std::f32::consts::TAU;
+        } else if sweep < -std::f32::consts::PI {
+            sweep += std::f32::consts::TAU;
+        }
+        let point = |i: usize| {
+            let a = a0 + sweep * i as f32 / SPIRAL_ARC_STEPS as f32;
+            to_pic(centre[0] + radius * a.cos(), centre[1] + radius * a.sin())
+        };
+        lines.extend((0..SPIRAL_ARC_STEPS).map(|i| [point(i), point(i + 1)]));
+    }
+    lines
+}
+
+/// The centre mark's arm, as a share of the picture's shorter side.
+const CENTRE_MARK: f32 = 0.025;
+
+/// Paint the Centering Grid `pattern` over the picture `pic`: each line in the overlay grid's ink over a soft halo, so
+/// it reads on a bright sky and a dark floor alike.
+pub fn center_grid(ui: &egui::Ui, pic: egui::Rect, pattern: CenterGridPattern, turn: u8) {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let sx = craft::ui::style::StyleCx::of_env(ui.ctx(), &env);
+    let tokens = sx.tokens;
+    // The canvas grid's quiet ink over a soft halo: a reference mark, lighter than the edit lines.
+    let (ink, halo) = (sx.color(tokens.color.overlay.grid).egui(), sx.color(tokens.color.overlay.halo).egui().gamma_multiply(0.5));
+    let width = tokens.stroke.thin;
+    let cp = ui.painter().with_clip_rect(pic);
+    let lines = center_grid_lines(pic, pattern, turn);
+    for line in &lines {
+        cp.line_segment(*line, egui::Stroke::new(width + 1.0, halo));
+    }
+    for line in lines {
+        cp.line_segment(line, egui::Stroke::new(width, ink));
     }
 }
 

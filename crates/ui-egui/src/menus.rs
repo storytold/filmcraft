@@ -131,6 +131,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.centerGrid.cross", "Centre Cross", ["View", "Centering Grid Pattern"], None),
     uic!("view.centerGrid.goldenRatio", "Golden Ratio", ["View", "Centering Grid Pattern"], None),
     uic!("view.centerGrid.diagonals", "Diagonals", ["View", "Centering Grid Pattern"], None),
+    uic!("view.centerGrid.goldenSpiral", "Golden Spiral", ["View", "Centering Grid Pattern"], None),
+    uic!("view.turnGoldenSpiral", "Turn Golden Spiral", ["View", "Centering Grid Pattern"], None),
     uic!("view.showGuides", "Show Guides", ["View"], None),
     uic!("view.lockGuides", "Lock Guides", ["View"], None),
     uic!("view.addGuide", "Add Guide…", ["View"], None),

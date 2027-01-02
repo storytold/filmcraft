@@ -140,6 +140,9 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
                     false,
                 );
             }
+            Divider::horizontal().show(ui);
+            // Each press winds the spiral into the next corner, so the menu stays open for the next.
+            view_row(app, ui, which, "turnGoldenSpiral", tl!("Turn Golden Spiral"), false, true);
         });
         let item = SettingsItem { key: "monitorFullScreen", label: tl!("Full Screen on Monitor"), checked: false, toggle: false };
         menu_command(app, ui, which, item, "view.monitorFullScreen", json!({"monitor": prefix}));
