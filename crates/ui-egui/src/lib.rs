@@ -216,6 +216,8 @@ pub struct FilmcraftApp {
     /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
     /// drained once per frame by `handle_shortcuts`.
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
+    /// The edit commands let through once for a text field, each with the frame it was (`keys::apply_key_rules`).
+    pressed_for_field: Vec<(String, u64)>,
     /// Whether the input of the last two frames (the older first) held a Cut clipboard event with no Delete key press:
     /// Windows' Shift+Delete, which the framework reads as the chord's press (`keys::is_cut_chord`).
     pub(crate) cut_chords: [bool; 2],

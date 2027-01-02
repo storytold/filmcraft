@@ -49,6 +49,7 @@ impl FilmcraftApp {
             session,
             script_practice: None,
             fired: Vec::new(),
+            pressed_for_field: Vec::new(),
             cut_chords: [false; 2],
             edit_marks: Default::default(),
             key_moves: Default::default(),
