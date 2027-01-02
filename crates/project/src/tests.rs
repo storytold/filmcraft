@@ -457,6 +457,104 @@ fn source_par_follows_interpret_footage_subclips_and_sequences() {
     assert_eq!(p.source_par(ItemId(987_654_321)), None);
 }
 
+/// A clip's media can start earlier or later in another file. Whatever is in media time stays on its picture and sound:
+/// at its distance from the In point, which moves with the media.
+#[test]
+fn everything_in_media_time_moves_with_the_media() {
+    let (mut p, media, seq) = demo_project();
+    let f = |n: i64| FrameRate::FPS_24.tick_of(n);
+    let marker = |start: Tick| Marker {
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+        id: MarkerId(1),
+        start,
+        duration: Tick::ZERO,
+        name: String::new(),
+        comment: String::new(),
+        color: Label::Green,
+        kind: MarkerKind::Comment,
+    };
+    let sub = p.add_item("Part", Label::Iris, ItemKind::Subclip { parent: media, range: TimeRange::new(f(21), f(9)), restrict_trims: true }, None);
+    let mut clip = p.make_track_item(sub, TrackKind::Video, Tick::ZERO, TimeRange::new(f(20), f(12)), FrameRate::FPS_24).unwrap();
+    clip.frame_hold = Some(f(22));
+    clip.markers.push(marker(f(23)));
+    let opacity = clip.effect_mut("opacity").unwrap();
+    opacity.param_mut("opacity").unwrap().put_keyframe(f(24), ParamValue::Float(50.0));
+    let mut mask = Mask::new("Mask", MaskPath::rect(0.0, 0.0, 100.0, 100.0));
+    for (n, param) in (25..).zip(mask.params_mut()) {
+        param.put_keyframe(f(n), param.value.clone());
+    }
+    opacity.masks.push(mask);
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+    p.transcripts.insert(media, std::sync::Arc::new(Transcript { words: vec![Word::new("word", f(29), f(30))], ..Default::default() }));
+    for item in [media, sub] {
+        let split = &mut p.item_mut(item).unwrap().split;
+        *split = SplitMarks { video_in: Some(f(31)), video_out: Some(f(32)), audio_in: Some(f(33)), audio_out: Some(f(34)) };
+    }
+    let m = p.item_mut(media).unwrap().as_media_mut().unwrap();
+    (m.mark_in, m.mark_out) = (Some(f(35)), Some(f(36)));
+    m.markers.push(marker(f(37)));
+    let line = ScriptLineId(1);
+    let take = ScriptTake {
+        id: ScriptTakeId(2),
+        source: Some(sub),
+        source_name: String::new(),
+        start_line: line,
+        end_line: line,
+        thumbnail_time: Some(f(38)),
+        color: Default::default(),
+        line_colors: vec![],
+        offscreen_lines: vec![],
+        marks: vec![ScriptMark { id: ScriptMarkId(3), line, source_time: f(39) }],
+        source_identity: None,
+    };
+    let slate = ScriptSlate {
+        id: ScriptSlateId(4),
+        outline_color: Default::default(),
+        name: String::new(),
+        thumbnail_line: None,
+        thumbnail_x: None,
+        takes: vec![take],
+    };
+    let script = p.add_item("Script", Label::Iris, ItemKind::Script(std::sync::Arc::new(ScriptDocument { slates: vec![slate], ..Default::default() })), None);
+
+    let times = |p: &Project| {
+        let clip = &p.sequence(seq).unwrap().video_tracks[0].items[0];
+        let ItemKind::Subclip { range, .. } = p.item(sub).unwrap().kind else { panic!("a subclip") };
+        let (opacity, word, m) = (clip.effect("opacity").unwrap(), &p.transcripts[&media].words[0], p.item(media).unwrap().as_media().unwrap());
+        let take = &p.item(script).unwrap().as_script().unwrap().slates[0].takes[0];
+        let mut v = vec![clip.source_in, range.start, clip.frame_hold.unwrap(), clip.markers[0].start, word.start, word.end, m.markers[0].start];
+        v.extend([take.thumbnail_time.unwrap(), take.marks[0].source_time]);
+        v.extend(
+            opacity
+                .param("opacity")
+                .into_iter()
+                .chain(["path", "feather", "opacity", "expansion"].map(|q| opacity.masks[0].param(q).unwrap()))
+                .map(|q| q.keyframes[0].time),
+        );
+        v.extend(
+            [media, sub]
+                .iter()
+                .flat_map(|i| {
+                    let s = p.item(*i).unwrap().split;
+                    [s.video_in, s.video_out, s.audio_in, s.audio_out]
+                })
+                .chain([m.mark_in, m.mark_out])
+                .flatten(),
+        );
+        v
+    };
+    let before = times(&p);
+    for delta in [f(16), f(-40)] {
+        let was = times(&p);
+        p.shift_media_time(media, delta);
+        assert_eq!(times(&p), was.iter().map(|t| *t - delta).collect::<Vec<_>>());
+    }
+    p.shift_media_time(media, f(24));
+    assert_eq!(times(&p), before);
+}
+
 #[test]
 fn sequence_display_format_round_trips_and_old_files_load_as_timecode() {
     use filmcraft_time::TimeDisplay;

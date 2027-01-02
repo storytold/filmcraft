@@ -450,8 +450,9 @@ impl Project {
 
     /// Re-base an item's media time: whatever was at media time `t` is at `t - delta` afterwards
     /// (a relink with Align Timecode, a consolidated file that starts later). Moves the source
-    /// in-points, frame holds and keyframes of every track item that shows the item or one of its
-    /// subclips, the subclip ranges, and the clip's own marks and markers.
+    /// in-points, frame holds, markers and keyframes (the masks' too) of every track item that shows
+    /// the item or one of its subclips, the subclip ranges, the split marks of both, and the clip's own
+    /// marks, markers and transcript.
     pub fn shift_media_time(&mut self, item: ItemId, delta: Tick) {
         if delta == Tick::ZERO {
             return;
@@ -459,12 +460,12 @@ impl Project {
         // Resolve each subclip's complete (bounded) parent chain. A direct-parent test misses
         // subclips of subclips and leaves their source references in the old media frame space.
         let users: Vec<ItemId> = self.items.keys().copied().filter(|id| self.resolve_media(*id).is_some_and(|(root, _, _)| root == item)).collect();
-        for it in self.items.values_mut() {
-            if let ItemKind::Subclip { range, .. } = &mut it.kind
-                && users.contains(&it.id)
-            {
+        for it in self.items.values_mut().filter(|it| users.contains(&it.id)) {
+            if let ItemKind::Subclip { range, .. } = &mut it.kind {
                 range.start -= delta;
             }
+            let SplitMarks { video_in, video_out, audio_in, audio_out } = &mut it.split;
+            [video_in, video_out, audio_in, audio_out].into_iter().flatten().for_each(|t| *t -= delta);
         }
         for it in self.items.values_mut() {
             if let ItemKind::Sequence(seq) = &mut it.kind {
@@ -475,8 +476,9 @@ impl Project {
                         if let Some(h) = &mut ti.frame_hold {
                             *h -= delta;
                         }
+                        ti.markers.iter_mut().for_each(|mk| mk.start -= delta);
                         for e in &mut ti.effects {
-                            for p in e.params.values_mut() {
+                            for p in e.params.values_mut().chain(e.masks.iter_mut().flat_map(|m| m.params_mut())) {
                                 for k in &mut p.keyframes {
                                     k.time -= delta;
                                 }
@@ -493,6 +495,10 @@ impl Project {
             m.mark_in = m.mark_in.map(|t| t - delta);
             m.mark_out = m.mark_out.map(|t| t - delta);
             m.markers.iter_mut().for_each(|mk| mk.start -= delta);
+        }
+        for w in self.transcripts.get_mut(&item).into_iter().flat_map(|t| &mut std::sync::Arc::make_mut(t).words) {
+            w.start -= delta;
+            w.end -= delta;
         }
     }
 
