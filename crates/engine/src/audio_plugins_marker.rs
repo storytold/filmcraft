@@ -15,6 +15,7 @@ pub(crate) const SCANNING_FILE: &str = "audio-plugins-scanning.json";
 pub(crate) const CRASHED_FILE: &str = "audio-plugins-crashed.json";
 /// Locked by the scan that writes [`SCANNING_FILE`], for as long as it runs: a note whose writer
 /// still holds it is no crash.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) const LOCK_FILE: &str = "audio-plugins-scanning.lock";
 
 const MAX_BYTES: u64 = 4 << 20;

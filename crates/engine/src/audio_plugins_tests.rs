@@ -199,6 +199,25 @@ impl PluginHost for StandIn {
         let plugins = folders.iter().filter(|(_, p)| p.ends_with("with-gain")).map(|(_, p)| gain(&p.join("gain.clap").to_string_lossy())).collect();
         ScanReport { plugins, failures: Vec::new(), folders: folders.to_vec() }
     }
+    fn scan_watched(&self, folders: &[(PluginFormat, PathBuf)], watch: &mut dyn filmcraft_render::plugins::ScanWatch) -> ScanReport {
+        let mut report = self.scan(folders);
+        let mut left = Vec::new();
+        report.plugins.retain(|p| {
+            let file = PathBuf::from(&p.path);
+            match watch.reading(&file) {
+                Some(why) => {
+                    left.push((file, why));
+                    false
+                }
+                None => {
+                    watch.read();
+                    true
+                }
+            }
+        });
+        report.failures.extend(left);
+        report
+    }
     fn executable_identity(&self, plugin: &PluginDescriptor) -> Option<(String, u64, u128)> {
         Some((plugin.path.clone(), IDENTITY.load(std::sync::atomic::Ordering::SeqCst), 0))
     }
@@ -1336,4 +1355,22 @@ fn each_format_is_saved_as_it_ends_and_a_cancelled_scan_puts_the_old_list_back()
     // and a scan that goes on ends with the whole result
     let found = crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).unwrap();
     assert!(found.saved, "{:?}", found.save_error);
+}
+
+#[test]
+fn a_scan_leaves_alone_the_file_the_last_one_stopped_in() {
+    use crate::audio_plugins::marker::SCANNING_FILE;
+    let _turn = turn();
+    filmcraft_render::plugins::install(Arc::new(StandIn));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
+    // what a scan that crashed while reading the file leaves behind
+    let note = serde_json::json!({"path": "/plugins/with-gain/gain.clap", "size": 0, "modified": 0});
+    std::fs::write(dir.join(SCANNING_FILE), note.to_string()).unwrap();
+    let folders = vec![(PluginFormat::Clap, PathBuf::from("/plugins/with-gain"))];
+    for scan in ["the next", "the one after"] {
+        let found = crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).unwrap();
+        assert!(found.plugins.is_empty(), "{scan} scan read it: {:?}", found.plugins);
+        assert!(found.failures.iter().any(|(p, why)| p.ends_with("gain.clap") && why.contains("crashed")), "{scan}: {:?}", found.failures);
+    }
 }

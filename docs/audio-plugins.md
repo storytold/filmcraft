@@ -194,8 +194,8 @@ Plug-ins in series are run up for the longest of their tails, not the sum.
   on). An atom port whose `rsz:minimumSize` is over 64 MiB refuses the plug-in.
 - CLAP: the calls CLAP reserves for the main thread (creating, activating, deactivating and
   destroying a plug-in, its port and parameter queries, and the `on_main_thread` callbacks it asks
-  for) run on one dedicated thread FilmCraft treats as the plug-ins' main thread; processing runs on
-  the renderer's threads. With no editor windows, no plug-in needs the app's own UI thread.
+  for) run on a dedicated thread per module, which FilmCraft treats as its main thread; processing
+  runs on the renderer's threads. With no editor windows, no plug-in needs the app's own UI thread.
 - Audio Units: version 2 units that open synchronously; version 3 units that only open
   asynchronously are skipped. They are compile-checked for macOS (x86_64 and arm64) but have not
   been run yet.

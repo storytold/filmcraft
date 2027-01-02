@@ -848,7 +848,8 @@ pub(crate) fn scan(watch: &mut dyn ScanWatch) -> (Vec<PluginDescriptor>, Vec<(St
             let desc =
                 AudioComponentDescription { component_type: c.ty, component_sub_type: c.subtype, component_manufacturer: c.manufacturer, ..Default::default() };
             let (vendor, name) = split_name(&c.name);
-            if let Some(why) = watch.reading(std::path::Path::new(&format!("Audio Unit {uid}"))) {
+            // by version too: an updated unit is read again
+            if let Some(why) = watch.reading(std::path::Path::new(&format!("Audio Unit {uid} version {}", c.version))) {
                 failures.push((uid, why));
                 continue;
             }

@@ -152,23 +152,29 @@ pub const LOCK_FILE: &str = "audio-plugins.lock";
 /// Puts back the list a cancelled scan had partly replaced: `previous`, or no list. Only while
 /// the saved one is still this scan's (`ours`).
 fn restore_cache(dir: &Path, previous: Option<&[u8]>, ours: Option<u64>) {
-    let path = dir.join(CACHE_FILE);
-    let restored = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)).and_then(|lock| {
-        #[cfg(not(target_arch = "wasm32"))]
-        lock.lock()?;
-        if cache_fingerprint(dir) != ours {
-            return Ok(());
-        }
-        match previous {
-            Some(bytes) => {
-                let tmp = path.with_extension(format!("json.{}-restore.tmp", std::process::id()));
-                std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path))
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = dir.join(CACHE_FILE);
+        let restored = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)).and_then(|lock| {
+            lock.lock()?;
+            if cache_fingerprint(dir) != ours {
+                return Ok(());
             }
-            None => std::fs::remove_file(&path),
+            match previous {
+                Some(bytes) => {
+                    let tmp = path.with_extension(format!("json.{}-restore.tmp", std::process::id()));
+                    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path))
+                }
+                None => std::fs::remove_file(&path),
+            }
+        });
+        if let Err(e) = restored {
+            log::warn!("audio plug-ins: cannot put back {}: {e}", path.display());
         }
-    });
-    if let Err(e) = restored {
-        log::warn!("audio plug-ins: cannot put back {}: {e}", path.display());
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (dir, previous, ours);
     }
 }
 

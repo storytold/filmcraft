@@ -238,8 +238,8 @@ fn modules() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)
 }
 
 /// The identity each loaded module's binary had when it was loaded, by path: what
-/// [`executable_identity`] reads, under a lock of its own (the module list's lock is held while a
-/// library loads and runs its entry code, which a playback thread must not wait for).
+/// [`executable_identity`] reads, under a lock of its own, so that a playback thread never waits
+/// for the module list.
 fn loaded_identities() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>> {
     static L: OnceLock<Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>>> = OnceLock::new();
     L.get_or_init(Default::default)
@@ -1445,7 +1445,7 @@ mod tests {
 
     #[test]
     fn an_executable_identity_does_not_wait_for_a_module_loading() {
-        // a scan holds the module list while a library loads (its entry code may be slow)
+        // whoever holds the module list, a playback thread does not wait for it
         let held = modules().lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
