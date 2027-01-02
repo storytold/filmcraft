@@ -844,6 +844,8 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
   ordinary jobs, advanced by `Session::poll_persistence` / `pump_jobs` (or synchronously with
   `wait`). Cancel, retry, reorder, remove and clear work per item. The queue is session state, not
   part of the project file.
+- **One export per file.** While an export job writes a file, `file.exportMedia` and `export.quick`
+  to the same file are errors, and a queue item for it stays ready until that job ends.
 
 Video encoders implement `export::VideoEncoder`. Codec crates plug in with `register_encoder` and
 `register_audio_encoder`.

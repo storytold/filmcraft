@@ -1996,3 +1996,89 @@ fn cqp_multipass_spatial_aq_and_lookahead_flat_params_reach_export_settings() {
     assert_eq!(implied_cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
     assert_eq!(implied_cqp.qp, Some(28));
 }
+
+/// A stand-in export job writing the WAV file `path` that ends when told to (a real one ends too soon to catch).
+fn job_writing(s: &mut Session, path: &str) -> std::sync::Arc<filmcraft_export::Progress> {
+    let job = crate::Job::new(s.next_job_id(), "Export".into(), crate::JobKind::Export);
+    let progress = job.progress.clone();
+    let (_, mut settings) = crate::export_tools::settings_from_params(s, &json!({"format": "wav"}), "test").unwrap();
+    settings.path = path.into();
+    let outputs = crate::export_tools::OutputFiles::of_job(&s.project, s.state.active_sequence.unwrap(), &settings);
+    crate::export_tools::push_export_job(s, job, outputs);
+    progress
+}
+
+fn export_wav(s: &mut Session, path: &str) -> crate::Result<Value> {
+    s.execute("file.exportMedia", json!({"path": path, "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "wait": true}))
+}
+
+/// #2670: a second export of a file that is being written is refused, however its path is spelled.
+#[test]
+fn a_second_export_of_a_file_being_written_is_refused() {
+    let mut s = demo();
+    let dir = Scratch::new("busy-output");
+    std::fs::create_dir_all(dir.0.join("sub")).unwrap();
+    let path = dir.path("out.wav");
+    let progress = job_writing(&mut s, &path);
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut spellings = vec![path.clone(), dir.path("./sub/../out.wav"), dir.path("missing/../out.wav"), dir.path("OUT.wav")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&dir.0, dir.0.join("sub/folder")).unwrap();
+        std::os::unix::fs::symlink("../out.wav", dir.0.join("sub/link.wav")).unwrap();
+        spellings.extend([dir.path("sub/folder/out.wav"), dir.path("sub/link.wav")]);
+    }
+    for spelling in &spellings {
+        let e = export_wav(&mut s, spelling).unwrap_err().to_string();
+        assert!(e.contains("being exported already"), "{spelling}: {e}");
+    }
+    assert!(!Path::new(&path).exists(), "nothing was written over the running export's file");
+    export_wav(&mut s, &dir.path("other.wav")).expect("another file in the folder is free");
+    export_wav(&mut s, &dir.path("sub/out.wav")).expect("and so is the same name in another folder");
+    progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    export_wav(&mut s, &path).expect("the file is free once its export has ended");
+}
+
+/// A queue item whose file an export outside the queue is writing waits, and starts once that ends.
+#[test]
+fn a_queue_item_waits_for_the_export_writing_its_file() {
+    let mut s = demo();
+    let dir = Scratch::new("busy-queue");
+    let path = dir.path("q.wav");
+    let progress = job_writing(&mut s, &path);
+    s.execute("export.queue.add", json!({"format": "wav", "path": path, "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "start": true})).unwrap();
+    s.poll_persistence();
+    assert_eq!(queue(&mut s)[0]["status"], "ready", "{:?}", queue(&mut s));
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(queue(&mut s)[0]["status"], "done", "{:?}", queue(&mut s));
+    ender.join().unwrap();
+}
+
+/// A real export holds its file while it runs; cancelled and stopped, it lets the file be exported again.
+#[test]
+fn a_running_export_holds_its_file_until_it_has_stopped() {
+    let mut s = demo();
+    let dir = Scratch::new("busy-real");
+    let path = dir.path("long.mov");
+    let whole = json!({"path": path, "preset": "Apple ProRes 422 HQ", "range": "entire"});
+    let job = s.execute("file.exportMedia", whole.clone()).unwrap()["job"].clone();
+    let e = s.execute("file.exportMedia", whole).unwrap_err().to_string();
+    assert!(e.contains("being exported already"), "{e}");
+    s.execute("jobs.cancel", json!({"job": job})).unwrap();
+    let running = |s: &Session| s.jobs.iter().any(|j| json!(j.id) == job && !j.progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+    let started = std::time::Instant::now();
+    while running(&s) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "the cancelled export stops");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    s.execute(
+        "file.exportMedia",
+        json!({"path": path, "preset": "Apple ProRes 422 HQ", "range": "custom", "startSeconds": 0, "endSeconds": 0.2, "wait": true}),
+    )
+    .unwrap();
+    assert!(Path::new(&path).exists());
+}

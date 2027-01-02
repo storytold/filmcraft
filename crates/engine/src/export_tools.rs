@@ -37,6 +37,7 @@ use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, t
 use crate::{EngineError, Event, Result, Session};
 
 mod bin;
+pub(crate) use bin::OutputFiles;
 
 pub const FILE_FORMAT: &str = "filmcraft.export-presets";
 const LIBRARY_FILE: &str = "export-presets.json";
@@ -629,6 +630,10 @@ pub fn spawn_export(
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
     }
+    // one export at a time per file: a second one would write it again from the start (#2670)
+    if output_busy(s, &project, seq, &settings).is_some() {
+        return Err(EngineError::Other(format!("{} is being exported already; wait for it to finish or cancel it", file_name(&settings.path))));
+    }
     if s.services.export_in_memory() {
         let services = s.services.clone();
         let exclusive = settings.exclusive_output;
@@ -670,12 +675,13 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     // copies of the files so the monitors keep their decoders.
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
     let (prog, res) = (job.progress.clone(), job.result.clone());
+    let outputs = OutputFiles::of_job(&project, seq, &settings);
     let offline = s.export_offline.entry(id).or_default().clone();
     if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
         // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
         let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
         exporter.set_batch(1);
-        s.jobs.push(job);
+        push_export_job(s, job, outputs);
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
         return Ok(id);
     }
@@ -690,13 +696,34 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
-    s.jobs.push(job);
+    push_export_job(s, job, outputs);
     if wait || cfg!(target_arch = "wasm32") {
         run();
     } else {
         spawn_job(s, id, "filmcraft-export", run)?;
     }
     Ok(id)
+}
+
+/// List an export job with the files it writes, and forget those of the exports that have ended.
+pub(crate) fn push_export_job(s: &mut Session, job: crate::Job, outputs: OutputFiles) {
+    let jobs = &s.jobs;
+    s.export_outputs.retain(|id, _| is_job_running(jobs, *id));
+    s.export_outputs.insert(job.id, outputs);
+    s.jobs.push(job);
+}
+
+fn is_job_running(jobs: &[crate::Job], id: u64) -> bool {
+    jobs.iter().any(|j| j.id == id && !j.progress.finished.load(Ordering::Relaxed))
+}
+
+/// The running export job, if any, that writes a file an export of `seq` with `settings` would write.
+pub(crate) fn output_busy(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Option<u64> {
+    let mut running = s.export_outputs.iter().filter(|(id, _)| is_job_running(&s.jobs, **id)).peekable();
+    // resolving an output's folder reads the file system: not when nothing is exporting
+    running.peek()?;
+    let outputs = OutputFiles::of_job(project, seq, settings);
+    running.find(|(_, other)| outputs.overlaps(other)).map(|(id, _)| *id)
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the
@@ -1001,6 +1028,15 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             return;
         };
         let it = s.export_queue.items[i].clone();
+        // An export outside the queue is writing the item's file: the item stays ready and starts once that ends.
+        if output_busy(s, &it.project, it.sequence, &it.settings).is_some() {
+            // on wasm32 that export advances only between frames, so waiting here would never see it end
+            if !wait || cfg!(target_arch = "wasm32") {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
+        }
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
         match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
             Ok((job, _)) => {

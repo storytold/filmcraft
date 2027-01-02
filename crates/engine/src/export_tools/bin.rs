@@ -210,7 +210,7 @@ pub(super) fn check_output_reservations(s: &Session, project: &Project, items: &
     Ok(())
 }
 
-struct OutputFiles {
+pub(crate) struct OutputFiles {
     directory: PathBuf,
     names: Vec<String>,
     stills: Option<NumberedStills>,
@@ -240,11 +240,25 @@ impl OutputFiles {
         Self { directory, names, stills }
     }
 
+    /// The files an export writes while its job runs: not the caption sidecar, which is complete before the job
+    /// starts. An output that is a symlink stands for the file it points to, written yet or not.
+    pub(crate) fn of_job(project: &Project, sequence: ItemId, settings: &ExportSettings) -> Self {
+        let mut settings = settings.clone();
+        settings.caption_sidecar = None;
+        // bounded: links may point at each other
+        for _ in 0..8 {
+            let path = Path::new(&settings.path);
+            let Ok(target) = std::fs::read_link(path) else { break };
+            settings.path = path.parent().unwrap_or_else(|| Path::new(".")).join(target).to_string_lossy().into_owned();
+        }
+        Self::new(project, sequence, &settings)
+    }
+
     fn contains(&self, name: &str) -> bool {
         self.names.iter().any(|output| output == name) || self.stills.as_ref().is_some_and(|stills| stills.contains(name))
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
         same_directory(&self.directory, &other.directory)
             && (self.names.iter().any(|name| other.contains(name))
                 || other.names.iter().any(|name| self.contains(name))
