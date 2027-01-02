@@ -57,7 +57,7 @@ A text layer is one of two types, as in Premiere Pro (behaviour observed in Prem
 | | Point text | Paragraph text |
 |---|---|---|
 | Made with the Type tool by | a click | a drag: the dragged rectangle is the box |
-| Lines | only where Return was typed | wrap at the box's width; lines below the box's bottom are not shown, and an overflow mark appears on the box |
+| Lines | only where Return was typed | wrap at the box's width (Korean between words; a word wider than the box is split); lines below the box's bottom are not shown, and an overflow mark appears on the box |
 | Selection box | fits the text | the box, whatever it holds |
 | New layer's anchor point | the origin (left end of the first baseline) | the box's top-left corner |
 | Dragging a handle | scales the layer about its anchor point: every handle scales both axes alike (Uniform Scale stays on), the font size is untouched | moves that side or corner of the box to the pointer, the opposite side stays; the text re-wraps at the same size and Scale is untouched |

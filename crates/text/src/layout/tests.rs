@@ -43,6 +43,31 @@ fn wraps_area_text_and_justifies() {
     assert!(left.lines.iter().all(|l| l.width <= 300.0 + 0.01));
 }
 
+/// Korean lines end at the spaces between words; only a word wider than the box is split.
+#[test]
+fn korean_text_wraps_between_words() {
+    let text = "매일 들고 다니기 좋은 가방 3가지를 소개합니다";
+    let style = st(40.0);
+    let lines = |text: &str, width: f32| -> Vec<String> {
+        let l = layout(text, &style, &ParagraphStyle { width: Some(width), ..Default::default() });
+        l.lines.iter().map(|l| text[l.range.clone()].to_string()).collect()
+    };
+    // widths that cut into every word in turn, none narrower than the widest word
+    let widest = text.split(' ').map(|w| measure(w, &style)).fold(0.0, f32::max);
+    let full = measure(text, &style);
+    for k in 0..20 {
+        let got = lines(text, widest + (full - widest) * k as f32 / 20.0 + 1.0);
+        assert!(got.len() > 1, "{got:?}");
+        assert!(got[..got.len() - 1].iter().all(|l| l.ends_with(' ')), "a word was split: {got:?}");
+        assert_eq!(got.concat(), text);
+    }
+    let word = "가나다라마바사아자차";
+    let half = measure(word, &style) / 2.0 + 1.0;
+    let got = lines(&format!("이 {word} 끝"), half);
+    assert!(got.len() >= 3 && got[0] == "이 ", "{got:?}");
+    assert!(got.iter().all(|l| measure(l.trim_end(), &style) <= half), "{got:?}");
+}
+
 #[test]
 fn a_box_height_leaves_out_the_lines_that_do_not_fit() {
     let text = "the quick brown fox jumps over the lazy dog again and again";

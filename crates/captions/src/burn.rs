@@ -68,7 +68,9 @@ fn lin(c: [u8; 4]) -> [f32; 4] {
     [srgb_to_linear(c[0] as f32 / 255.0) * a, srgb_to_linear(c[1] as f32 / 255.0) * a, srgb_to_linear(c[2] as f32 / 255.0) * a, a]
 }
 
-/// Word-wrap one line to `max_w` pixels.
+/// Word-wrap one line to `max_w` pixels. A word wider than that is split where its script lets a
+/// line end (between Hangul syllables, kana and ideographs), so that text written without spaces
+/// stays inside the frame.
 fn wrap(line: &str, ts: &TextStyle, max_w: f32) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -79,6 +81,12 @@ fn wrap(line: &str, ts: &TextStyle, max_w: f32) -> Vec<String> {
             cur = word.to_string();
         } else {
             cur = cand;
+        }
+        if cur == word && filmcraft_text::measure(word, ts) > max_w {
+            let split = layout(word, ts, &ParagraphStyle { width: Some(max_w), ..Default::default() });
+            let mut parts: Vec<String> = split.lines.iter().map(|l| word[l.range.clone()].to_string()).collect();
+            cur = parts.pop().unwrap_or(cur);
+            out.append(&mut parts);
         }
     }
     out.push(cur);
@@ -403,6 +411,20 @@ mod tests {
         let mut canvas = vec![0.0f32; 640 * 360 * 4];
         o.composite_onto(&mut canvas, 640, 360);
         assert!(canvas.chunks(4).any(|p| p[0] > 0.9));
+    }
+
+    /// Korean, Japanese or Chinese text without spaces ran off both sides of the frame.
+    #[test]
+    fn a_long_word_wraps_where_its_script_lets_a_line_end() {
+        let ts = caption_style("", "", 40.0);
+        let max_w = filmcraft_text::measure("가나다라마", &ts) + 1.0;
+        for word in ["가나다라마바사아자차카타파하", "新商品発売中今日限定送料無料"] {
+            let lines = wrap(&format!("AB {word} CD"), &ts, max_w);
+            assert!(lines.len() > 2, "{lines:?}");
+            assert!(lines.iter().all(|l| filmcraft_text::measure(l, &ts) <= max_w), "{lines:?}");
+            assert_eq!(lines.concat().replace(' ', ""), format!("AB{word}CD"), "nothing lost");
+        }
+        assert_eq!(wrap("WWWWWWWWWWWWWWWWWWWW", &ts, max_w).len(), 1, "a Latin word has no break to take");
     }
 
     #[test]
