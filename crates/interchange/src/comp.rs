@@ -424,18 +424,24 @@ impl Exporter<'_> {
             .then(|| self.media.essence_for(clip_key, channel).or_else(|| self.media.essence_for(media_key, channel)))
             .flatten()
             .cloned();
+        // A linked AAF source can name one channel of a multi-stream MXF, numbered through the whole file. (The OMF
+        // writer gives each channel a file mob of its own, so a reader cannot tell which one is meant.)
+        let linked = (ckind == CKind::Sound && ess.is_none() && self.nests == Nests::Compositions)
+            .then(|| crate::essence::linked_mxf_channel(&m.info, c, sub))
+            .flatten();
+        let channel = linked.map_or(channel, |(ch, _)| Some(ch));
+        let stream = if ckind == CKind::Sound && linked.is_none() { c.audio_stream } else { 0 };
         let key = match &ess {
             Some(e) if e.key == clip_key => format!("clip:{}", c.id.0),
-            _ if ckind == CKind::Sound && c.audio_stream > 0 => format!("item:{}:stream:{}", item.0, c.audio_stream),
+            _ if stream > 0 => format!("item:{}:stream:{}", item.0, stream),
             _ => format!("item:{}", item.0),
         };
         // Original linked file locators cannot name a container stream. Leave an explicit
         // unsupported-feature report rather than reference its first audio stream.
-        if ckind == CKind::Sound && c.audio_stream > 0 && ess.is_none() {
+        if stream > 0 && ess.is_none() {
             self.report.warn("selected container audio streams require separate or embedded audio essence (left as gaps)");
             return None;
         }
-        let stream = if ckind == CKind::Sound { c.audio_stream } else { 0 };
         let memo_key = (key.clone(), ckind, stream, channel);
         if let Some(&i) = self.memo.get(&memo_key) {
             return Some(i);
@@ -474,7 +480,7 @@ impl Exporter<'_> {
             nested: None,
         };
         if ckind == CKind::Sound {
-            s.file_channels = audio.map_or(2, |a| a.channels.max(1));
+            s.file_channels = linked.map_or_else(|| audio.map_or(2, |a| a.channels.max(1)), |(_, total)| total);
             s.channel = channel;
             if let Some(e) = ess {
                 s.sample_rate = e.sample_rate.max(1);
@@ -499,9 +505,20 @@ impl Exporter<'_> {
             }
         }
         s.channels = if s.channel.is_some() { 1 } else { s.file_channels };
+        // The AAF reader tells which channel a source is only when its file mob holds more than one.
+        let other = linked.map(|(ch, _)| {
+            let other = u32::from(ch == 0);
+            ((memo_key.0.clone(), ckind, stream, Some(other)), Source { channel: Some(other), markers: Vec::new(), ..s.clone() })
+        });
         let i = self.doc.sources.len();
         self.doc.sources.push(s);
         self.memo.insert(memo_key, i);
+        if let Some((key, source)) = other
+            && !self.memo.contains_key(&key)
+        {
+            self.memo.insert(key, self.doc.sources.len());
+            self.doc.sources.push(source);
+        }
         Some(i)
     }
 
@@ -869,7 +886,8 @@ fn build_track(b: &mut Builder, track: &mut Track, kind: TrackKind, t: &CTrack, 
                 let mut ti = b.clip(item, kind, if c.name.is_empty() { &sources[c.source].name } else { &c.name }, pos, c.len, c.start);
                 if kind == TrackKind::Audio {
                     let src = &sources[c.source];
-                    if t.channels == 1 && src.nested.is_none() {
+                    // a source of one channel of a file, on a mono track or beside wider clips on another
+                    if (t.channels == 1 || src.channel.is_some()) && src.nested.is_none() {
                         ti.source_channels = vec![src.channel.unwrap_or(0) as u16];
                     }
                     if let Some(g) = &c.gain {

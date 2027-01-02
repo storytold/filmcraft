@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use filmcraft_engine::Session;
 use filmcraft_engine::clip_ops::source_view;
+use filmcraft_engine::media_pool::read_file_audio;
 use filmcraft_project::{ItemId, ItemKind, MediaClip};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::Tick;
@@ -43,7 +44,7 @@ fn media_mix(
             return;
         }
         let frames = (buf.len() / ch).min(usize::try_from(end.saturating_sub(cursor)).unwrap_or(0));
-        match source.audio(cursor, frames, sr) {
+        match read_file_audio(&*source, cursor, frames, sr) {
             Ok(mut sound) => {
                 if !channels.is_empty() {
                     sound.channels = channels.iter().filter_map(|c| sound.channels.get(usize::from(*c)).cloned()).collect();

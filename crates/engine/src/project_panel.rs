@@ -419,17 +419,17 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
         "Video Codec" => text(media.and_then(|m| m.info.video.as_ref()).map(|v| v.codec.clone()).unwrap_or_default()),
         "Audio Info" => text(
             media
-                .and_then(|m| m.info.audio())
-                .map(|a| {
+                .and_then(|m| Some((m.info.audio()?, m.info.shown_channels())))
+                .map(|(a, channels)| {
                     format!(
                         "{} Hz - {}",
                         a.sample_rate,
-                        if a.channels == 1 {
+                        if channels == 1 {
                             "Mono".to_string()
-                        } else if a.channels == 2 {
+                        } else if channels == 2 {
                             "Stereo".into()
                         } else {
-                            format!("{} ch", a.channels)
+                            format!("{channels} ch")
                         }
                     )
                 })

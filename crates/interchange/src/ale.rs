@@ -26,7 +26,12 @@ pub fn export_items(p: &Project, items: &[ItemId]) -> AleDoc {
     let mut rows = Vec::new();
     for id in rows_src {
         let (Some(it), Some((m, start, dur))) = (p.item(id), media_of(id)) else { continue };
-        let tracks = tracks_text(m.info.video.is_some(), m.info.audio().map_or(0, |a| a.channels));
+        // a multi-stream MXF logs the channels of every sound track; other files log their first audio stream
+        let channels = match crate::timeline_model::mxf_streams(&m.info) {
+            Some(streams) => streams.iter().fold(0u32, |sum, a| sum.saturating_add(a.channels)),
+            None => m.info.audio().map_or(0, |a| a.channels),
+        };
+        let tracks = tracks_text(m.info.video.is_some(), channels);
         // media start timecode (frames at the media's own rate) + the subclip offset
         let tc0 = m.info.start_timecode.map(|f| m.frame_rate().tick_of(f)).unwrap_or(Tick::ZERO);
         let a = rate.frame_at(tc0 + start);
@@ -153,6 +158,24 @@ mod tests {
         assert!(parse("hello").is_err());
         // a UTF-8 byte order mark before `Heading` is ignored
         assert_eq!(parse(&format!("\u{feff}{text}")).unwrap(), doc);
+    }
+
+    #[test]
+    fn multi_stream_mxf_logs_the_channels_of_every_track() {
+        let mut p = Project::new("ALE");
+        let a = media(&mut p, "Two.mxf", FrameRate::FPS_25, 10, None, 1);
+        let one = media(&mut p, "One.mxf", FrameRate::FPS_25, 10, None, 1);
+        let other = media(&mut p, "Other.mp4", FrameRate::FPS_25, 10, None, 1);
+        for (id, container, streams) in [(a, "MXF OP1a", 2), (one, "MXF OP1a", 1), (other, "mp4", 2)] {
+            let Some(ItemKind::Media(m)) = p.item_mut(id).map(|i| &mut i.kind) else { panic!("media") };
+            m.info.container = container.into();
+            let first = m.info.audio_streams[0].clone();
+            m.info.audio_streams = vec![first; streams];
+        }
+        let doc = export_items(&p, &[a, one, other]);
+        assert_eq!(doc.get(0, "Tracks"), Some("VA1A2"));
+        assert_eq!(doc.get(1, "Tracks"), Some("VA1"));
+        assert_eq!(doc.get(2, "Tracks"), Some("VA1"), "other containers log the first stream");
     }
 
     #[test]

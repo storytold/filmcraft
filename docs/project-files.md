@@ -906,7 +906,8 @@ destination?, preset?}` (Project Settings ▸ Ingest) acts on media files direct
 - **copy** copies the file to the destination (default `<media folder>/Ingested Media`), checks the
   copy's fingerprint against the original, and then uses the copy;
 - **transcode** writes the preset's format (default ProRes 422 LT) in the background and switches the
-  clip to the result when it is done;
+  clip to the result when it is done. A file with more than one audio stream is not transcoded: the
+  clip stays linked to its original, and the result names it under `notTranscoded` with the reason;
 - **createProxies** makes proxies in the background and attaches them;
 - **copyAndCreateProxies** does both.
 
@@ -931,7 +932,8 @@ stays attached to its corresponding take.
   subclips), plus their proxies and render previews if asked.
 - **consolidate** writes only the used range of each movie or audio file, plus `handles` frames on
   each side, with a transcode preset (`prores_lt`, `prores_hq`, `h264`). It then re-bases the clips'
-  media time, so every edit, keyframe and marker stays in place. Stills are copied.
+  media time, so every edit, keyframe and marker stays in place. Stills are copied. A file with more
+  than one audio stream is copied whole, because a transcode holds only one.
 - **excludeUnused** drops media items and sequences that the chosen sequences don't use.
 - **dryRun** returns the plan and the disk-space estimate (`originalBytes`, `resultBytes`, `files`)
   without writing anything.
