@@ -411,6 +411,7 @@ pub fn effect_cost_ms(id: &str) -> f64 {
         | "compound_blur"
         | "focus_blur"
         | "channel_blur"
+        | "surface_blur"
         | "turbulent_displace"
         | "warp_stabilizer"
         | "auto_reframe"
