@@ -546,8 +546,11 @@ impl MkvSource {
             return Err(CodecError::Unsupported("no playable tracks".into()));
         }
         let main = vtrack.or(atracks.first().copied());
+        // A file cut short (a copy or a download that stopped) ends where its last picture ends (without
+        // video, its last sound), like an MP4: `Info/Duration` counts what it lost.
+        let cut_short = file.warnings.iter().any(|w| w.starts_with("Segment extends past end of file"));
         // The Segment's end (`Info/Duration` or the last sample), in Segment time.
-        let segment_end = match file.duration_ns() {
+        let segment_end = match file.duration_ns().filter(|_| !cut_short) {
             Some(ns) => Tick::from_rational(i64::try_from(ns).unwrap_or(i64::MAX), 1, 1_000_000_000),
             None => main.and_then(|i| track_end(&file, i)).map(|(end, t)| to_tick(t, end)).unwrap_or_default(),
         };
@@ -992,6 +995,26 @@ mod origin_tests {
         let mut out = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95).encode_image(&img).unwrap();
         out
+    }
+
+    /// A file cut short lasts as long as the pictures it still holds. It kept the length in its
+    /// header, so its last picture stood still for the part that is missing.
+    #[test]
+    fn a_file_cut_short_ends_at_its_last_whole_picture() {
+        let mut v = TrackSpec::new(TrackKind::Video, "V_MJPEG");
+        v.video_size = Some((16, 16));
+        v.default_duration_ns = Some(40_000_000);
+        let mut w = MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![v], MuxOptions::default()).unwrap();
+        for k in 0..50u8 {
+            w.write_frame(0, i64::from(k) * 40_000_000, true, &picture(k % 10), None).unwrap();
+        }
+        let whole = w.finish().unwrap().into_inner();
+        let open = |b: &[u8]| super::MkvSource::open("cut.mkv", b.to_vec().into()).unwrap();
+        assert_eq!(open(&whole).info().duration, Tick::from_rational(50, 1, 25));
+        let cut = open(&whole[..whole.len() * 6 / 10]);
+        let held = cut.file.tracks[0].samples.len() as i64;
+        assert!((20..40).contains(&held), "{held} pictures are left");
+        assert_eq!(cut.info().duration, Tick::from_rational(held, 1, 25));
     }
 
     /// #715: a remux that keeps its source's timestamps (first picture at 1.48 s, sound 0.2 s after
