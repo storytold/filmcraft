@@ -215,6 +215,12 @@ fn decode_start(s: &dyn VideoSamples, i: usize) -> usize {
 const SKIP_HISTORY: usize = 128;
 
 struct State {
+    /// The group of pictures the current run was made for (its [`decode_start`]).
+    group: usize,
+    /// The decoder failed a sample in this run. It is gone on with for pictures of that group only; any other starts anew.
+    failed: bool,
+    /// The pictures before the failed sample were already fetched again in this run ([`GopCache::before_failure`]).
+    rescued: bool,
     decoder: Option<Box<dyn VideoDecoder>>,
     /// The decoder only produces intra pictures: frames decode independently and in parallel.
     intra: bool,
@@ -737,6 +743,9 @@ impl GopCache {
     fn in_pool(explicit_color: Option<ColorInfo>, pool: Arc<Pool>) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
+                group: 0,
+                failed: false,
+                rescued: false,
                 decoder: None,
                 intra: false,
                 spare: Vec::new(),
@@ -1077,7 +1086,15 @@ impl GopCache {
         }
         // with the lock held: see `isolated`
         let st = &mut *st;
-        isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft))
+        isolated(|| {
+            let taken = self.decode_until(st, s, i, want_pts, late_before, draft);
+            // A run carried over from another group may fail at a sample of that one (frame threads say it late), so this
+            // picture gets a run of its own.
+            if st.failed && st.group != decode_start(s, i) && taken.as_ref().is_err_and(|e| !matches!(e, CodecError::Cancelled)) {
+                return self.decode_until(st, s, i, want_pts, late_before, draft);
+            }
+            taken
+        })
     }
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
@@ -1093,10 +1110,15 @@ impl GopCache {
         // Decoding on through a short stretch into the next GOP is cheaper than a restart, and
         // playback wants those frames anyway.
         let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
-        let continuing = running && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts));
+        let group = key;
+        let continuing = running && (!st.failed || st.group == group) && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts));
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
+            // only now: a probe that failed or was cancelled leaves the run that is there as it was
+            st.group = group;
+            st.failed = false;
+            st.rescued = false;
             if let Some(d) = st.decoder.as_mut() {
                 d.reset();
             }
@@ -1139,7 +1161,20 @@ impl GopCache {
             let Some(decoder) = st.decoder.as_mut() else {
                 return Err(CodecError::Decode("no video decoder".into()));
             };
-            let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            let out = match timed(|| decoder.decode(&data, s.pts(k))) {
+                Ok(out) => out,
+                Err(why) => {
+                    st.failed = !matches!(why, CodecError::Cancelled);
+                    // The pictures before this sample that the decoder had not given out yet are the file's own.
+                    if st.failed && !st.rescued && i < k {
+                        st.rescued = self.before_failure(st, s, i, k, want_pts, draft);
+                        if let Some(frame) = st.cached(want_pts, draft).cloned() {
+                            return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts) });
+                        }
+                    }
+                    return Err(why);
+                }
+            };
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
             keep(&mut mine, self.store_output(st, out, want_pts));
@@ -1160,6 +1195,29 @@ impl GopCache {
             (None, Some(m)) => Ok(m),
             (None, None) => Err(CodecError::Decode("frame not produced".into())),
         }
+    }
+
+    /// Cache what the samples before sample `end` give, from the key picture of the wanted sample `i` on (a long run is
+    /// not walked again), with a decoder of their own: the running one is left as it is, so a request it can answer is
+    /// still answered. A failure here only leaves pictures out. False when the walk did not finish: it may be asked again.
+    fn before_failure(&self, st: &mut State, s: &dyn VideoSamples, i: usize, end: usize, want_pts: i64, draft: bool) -> bool {
+        let probe = |data: &[u8]| st.decoder.as_ref().and_then(|d| d.is_random_access(data));
+        let Ok(key) = random_access_at_or_before(s, decode_start(s, i), probe) else { return false };
+        let Ok(mut d) = decoder_for(s, filmcraft_media::cancel::exact()) else { return false };
+        st.inexact |= d.tolerance();
+        d.set_draft(draft);
+        for k in st.start.max(key)..end {
+            if filmcraft_media::cancel::cancelled() {
+                return false;
+            }
+            let Ok(data) = s.read(k) else { break };
+            let Ok(out) = timed(|| d.decode(&data, s.pts(k))) else { break };
+            DECODED.fetch_add(1, Ordering::Relaxed);
+            self.store_output(st, out, want_pts);
+        }
+        let held = timed(|| d.flush());
+        self.store_output(st, held, want_pts);
+        true
     }
 
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,
