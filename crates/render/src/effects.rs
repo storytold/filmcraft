@@ -167,51 +167,6 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let by = f(e, "vertical", cx).max(1.0) as usize;
             mosaic(img, bx, by);
         }
-        "find_edges" => {
-            let inv = b(e, "invert");
-            let blend = f(e, "blend", cx) / 100.0;
-            let src = img.clone();
-            let w = img.w;
-            img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-                for x in 0..w {
-                    let l = |dx: isize, dy: isize| {
-                        let p = src.get_clamped(x as isize + dx, y as isize + dy);
-                        luma709(p[0], p[1], p[2])
-                    };
-                    let gx = l(1, -1) + 2.0 * l(1, 0) + l(1, 1) - l(-1, -1) - 2.0 * l(-1, 0) - l(-1, 1);
-                    let gy = l(-1, 1) + 2.0 * l(0, 1) + l(1, 1) - l(-1, -1) - 2.0 * l(0, -1) - l(1, -1);
-                    let mut m = (gx * gx + gy * gy).sqrt().min(1.0);
-                    if !inv {
-                        m = 1.0 - m;
-                    }
-                    let o = src.get(x, y);
-                    let a = o[3];
-                    for k in 0..3 {
-                        row[x * 4 + k] = m * a * (1.0 - blend) + o[k] * blend;
-                    }
-                }
-            });
-        }
-        "emboss" => {
-            let dir = (f(e, "direction", cx) as f64).to_radians();
-            let relief = f(e, "relief", cx) * cx.px_scale.max(0.25);
-            let contrast = f(e, "contrast", cx) / 100.0;
-            let blend = f(e, "blend", cx) / 100.0;
-            let (dx, dy) = ((dir.cos() as f32) * relief, (-dir.sin() as f32) * relief);
-            let src = img.clone();
-            let w = img.w;
-            img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-                for x in 0..w {
-                    let a = src.sample_bilinear_clamped(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
-                    let bq = src.sample_bilinear_clamped(x as f32 + 0.5 - dx, y as f32 + 0.5 - dy);
-                    let v = srgb_to_linear((0.5 + (luma709(a[0], a[1], a[2]) - luma709(bq[0], bq[1], bq[2])) * contrast * 2.0).clamp(0.0, 1.0));
-                    let o = src.get(x, y);
-                    for k in 0..3 {
-                        row[x * 4 + k] = v * o[3] * (1.0 - blend) + o[k] * blend;
-                    }
-                }
-            });
-        }
         "replicate" => {
             let n = f(e, "count", cx).clamp(1.0, 16.0) as usize;
             let src = img.clone();

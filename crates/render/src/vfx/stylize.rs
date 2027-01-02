@@ -73,24 +73,6 @@ pub fn brush_strokes(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
-/// Color Emboss: emboss relief that keeps the picture's colours.
-pub fn color_emboss(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let dir = (fv(e, "direction", cx) as f64).to_radians();
-    let relief = fv(e, "relief", cx) * cx.px_scale.max(0.25);
-    let contrast = fv(e, "contrast", cx) / 100.0;
-    let blend = fv(e, "blend", cx) / 100.0;
-    let (dx, dy) = ((dir.cos() as f32) * relief, (-dir.sin() as f32) * relief);
-    let src = img.clone();
-    img.map_rgb(|c, x, y| {
-        let a = src.sample_bilinear_clamped(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
-        let b = src.sample_bilinear_clamped(x as f32 + 0.5 - dx, y as f32 + 0.5 - dy);
-        let d = luma(Image::unpremul(a)) - luma(Image::unpremul(b));
-        let v = enc(c);
-        let o = v.map(|q| (q + d * contrast * 2.0).clamp(0.0, 1.0));
-        dec(lerp3(o, v, blend))
-    });
-}
-
 /// Roughen Edges: fractal-eroded alpha edges (Roughen, Cut, Spiky, Rusty, Photocopy…).
 pub fn roughen_edges(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let kind = chv(e, "edge_type");

@@ -55,6 +55,9 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_FIND_EDGES: u32 = 42u;
+const OP_EMBOSS: u32 = 43u;
+const OP_COLOR_EMBOSS: u32 = 44u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -219,6 +222,14 @@ fn enc(c: vec3<f32>) -> vec3<f32> {
 fn dec(c: vec3<f32>) -> vec3<f32> {
     let m = clamp(c, vec3(0.0), vec3(1.0));
     return vec3(srgb_to_linear1(m.x), srgb_to_linear1(m.y), srgb_to_linear1(m.z));
+}
+
+// `Image::unpremul`
+fn unpremul(c: vec4<f32>) -> vec3<f32> {
+    if c.a <= 1e-6 {
+        return vec3(0.0);
+    }
+    return c.rgb / c.a;
 }
 
 fn luma709(c: vec3<f32>) -> f32 {
@@ -831,6 +842,47 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let c = o.rgb / a;
             let res = lumetri_op(c, p);
             return vec4(res * a, a);
+        }
+        case OP_FIND_EDGES: {
+            let invert = u.i1.x != 0u;
+            let blend = u.p0.x;
+            let tl = luma709(ld_in(p + vec2(-1, -1), s).rgb);
+            let tc = luma709(ld_in(p + vec2(0, -1), s).rgb);
+            let tr = luma709(ld_in(p + vec2(1, -1), s).rgb);
+            let ml = luma709(ld_in(p + vec2(-1, 0), s).rgb);
+            let mr = luma709(ld_in(p + vec2(1, 0), s).rgb);
+            let bl = luma709(ld_in(p + vec2(-1, 1), s).rgb);
+            let bc = luma709(ld_in(p + vec2(0, 1), s).rgb);
+            let br = luma709(ld_in(p + vec2(1, 1), s).rgb);
+            let gx = tr + 2.0 * mr + br - tl - 2.0 * ml - bl;
+            let gy = bl + 2.0 * bc + br - tl - 2.0 * tc - tr;
+            var m = min(sqrt(gx * gx + gy * gy), 1.0);
+            if !invert {
+                m = 1.0 - m;
+            }
+            let o = ld(p);
+            return vec4(m * o.a * (1.0 - blend) + o.rgb * blend, o.a);
+        }
+        case OP_EMBOSS: {
+            let dx = u.p0.x; let dy = u.p0.y; let contrast = u.p0.z; let blend = u.p0.w;
+            let a = sample_clamped(pc.x + dx, pc.y + dy);
+            let b = sample_clamped(pc.x - dx, pc.y - dy);
+            let v = srgb_to_linear1(clamp(0.5 + (luma709(a.rgb) - luma709(b.rgb)) * contrast * 2.0, 0.0, 1.0));
+            let o = ld(p);
+            return vec4(v * o.a * (1.0 - blend) + o.rgb * blend, o.a);
+        }
+        case OP_COLOR_EMBOSS: {
+            let dx = u.p0.x; let dy = u.p0.y; let contrast = u.p0.z; let blend = u.p0.w;
+            let o = ld(p);
+            if o.a <= 1e-6 {
+                return o;
+            }
+            let a = sample_clamped(pc.x + dx, pc.y + dy);
+            let b = sample_clamped(pc.x - dx, pc.y - dy);
+            let d = luma709(unpremul(a)) - luma709(unpremul(b));
+            let v = enc(o.rgb / o.a);
+            let e = clamp(v + d * contrast * 2.0, vec3(0.0), vec3(1.0));
+            return vec4(dec(e + (v - e) * blend) * o.a, o.a);
         }
         default: {
             let o = ld(p);

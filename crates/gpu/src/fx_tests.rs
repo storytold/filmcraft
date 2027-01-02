@@ -203,6 +203,13 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("gaussian_blur", vec![("blurriness", fl(3000.0)), ("repeat_edge", ParamValue::Bool(true))], false),
         ("gaussian_blur", vec![("blurriness", fl(1e9))], false),
         ("gaussian_blur", vec![("blurriness", fl(-50.0))], false),
+        ("find_edges", vec![], false),
+        ("find_edges", vec![("invert", ParamValue::Bool(true)), ("blend", fl(35.0))], false),
+        ("emboss", vec![], false),
+        ("emboss", vec![("direction", fl(200.0)), ("relief", fl(7.5)), ("contrast", fl(420.0)), ("blend", fl(30.0))], false),
+        ("emboss", vec![("relief", fl(0.0))], false),
+        ("color_emboss", vec![], false),
+        ("color_emboss", vec![("direction", fl(-75.0)), ("relief", fl(9.0)), ("contrast", fl(500.0)), ("blend", fl(60.0))], false),
         ("camera_blur", vec![("percent", fl(20.0))], false),
         ("directional_blur", vec![("length", fl(10.0)), ("direction", fl(30.0))], false),
         ("directional_blur", vec![("length", fl(0.2))], false),
@@ -649,6 +656,9 @@ fn hostile_parameters_are_bounded() {
         effect("lumetri", &[("temperature", fl(f64::INFINITY))]),
         effect("lumetri", &[("contrast", fl(f64::NAN))]),
         effect("lumetri", &[("vignette_amount", fl(f64::NAN))]),
+        effect("find_edges", &[("blend", fl(f64::NAN))]),
+        effect("emboss", &[("relief", fl(f64::INFINITY))]),
+        effect("color_emboss", &[("contrast", fl(f64::NAN))]),
     ];
     for e in &nan {
         let op = FxOp::eval(e, &cx(Tick::ZERO, 1.0), w, h);

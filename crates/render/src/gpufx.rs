@@ -9,7 +9,7 @@
 //! op to the GPU when [`FxOp::gpu_ok`] says the shader covers it (finite numbers, no minifying
 //! resample), otherwise the clip is rendered on the CPU as before.
 
-use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
+use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl, srgb_to_linear};
 use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
@@ -103,6 +103,27 @@ pub enum FxOp {
     },
     Posterize {
         n: f32,
+    },
+    /// Find Edges: the Sobel magnitude of the luma (`invert`: white edges on black), mixed with
+    /// the original by `blend`.
+    FindEdges {
+        invert: bool,
+        blend: f32,
+    },
+    /// Emboss: the luma difference of two bilinear taps (dx, dy) either side of each pixel as a
+    /// grey relief, mixed with the original by `blend`.
+    Emboss {
+        dx: f32,
+        dy: f32,
+        contrast: f32,
+        blend: f32,
+    },
+    /// Color Emboss: the same relief added to each pixel's own colour.
+    ColorEmboss {
+        dx: f32,
+        dy: f32,
+        contrast: f32,
+        blend: f32,
     },
     /// Three box passes per axis approximating a Gaussian (radii per pass; empty: axis untouched).
     Gaussian {
@@ -238,6 +259,9 @@ pub const GPU_EFFECTS: &[&str] = &[
     "invert",
     "posterize",
     "gaussian_blur",
+    "find_edges",
+    "emboss",
+    "color_emboss",
     "gaussian_blur_legacy",
     "camera_blur",
     "directional_blur",
@@ -388,6 +412,14 @@ impl FxOp {
             }
             "invert" => FxOp::Invert { channel: choice(e, "channel"), blend: f(e, "blend", cx) / 100.0 },
             "posterize" => FxOp::Posterize { n: f(e, "levels", cx).max(2.0) - 1.0 },
+            "find_edges" => FxOp::FindEdges { invert: b(e, "invert"), blend: f(e, "blend", cx) / 100.0 },
+            "emboss" | "color_emboss" => {
+                let dir = (f(e, "direction", cx) as f64).to_radians();
+                let relief = f(e, "relief", cx) * cx.px_scale.max(0.25);
+                let (dx, dy) = ((dir.cos() as f32) * relief, (-dir.sin() as f32) * relief);
+                let (contrast, blend) = (f(e, "contrast", cx) / 100.0, f(e, "blend", cx) / 100.0);
+                if e.effect == "emboss" { FxOp::Emboss { dx, dy, contrast, blend } } else { FxOp::ColorEmboss { dx, dy, contrast, blend } }
+            }
             "gaussian_blur" | "gaussian_blur_legacy" => {
                 let r = f(e, "blurriness", cx) * cx.px_scale * 0.5;
                 let dims = choice(e, "dimensions");
@@ -688,6 +720,8 @@ impl FxOp {
             FxOp::Extract { lo, hi, soft, .. } => fin(&[*lo, *hi, *soft]),
             FxOp::Invert { blend, .. } => blend.is_finite(),
             FxOp::Posterize { n } => n.is_finite(),
+            FxOp::FindEdges { blend, .. } => blend.is_finite(),
+            FxOp::Emboss { dx, dy, contrast, blend } | FxOp::ColorEmboss { dx, dy, contrast, blend } => fin(&[*dx, *dy, *contrast, *blend]),
             FxOp::Gaussian { .. } => true,
             FxOp::DirectionalBlur { dx, dy, .. } => fin(&[*dx, *dy]),
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
@@ -890,6 +924,58 @@ impl FxOp {
             FxOp::Posterize { n } => {
                 let n = *n;
                 img.map_rgb(|c, _, _| dec(enc(c).map(|v| (v * n).round() / n)));
+            }
+            FxOp::FindEdges { invert, blend } => {
+                let (inv, blend) = (*invert, *blend);
+                let src = img.clone();
+                let w = img.w;
+                img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                    for x in 0..w {
+                        let l = |dx: isize, dy: isize| {
+                            let p = src.get_clamped(x as isize + dx, y as isize + dy);
+                            luma709(p[0], p[1], p[2])
+                        };
+                        let gx = l(1, -1) + 2.0 * l(1, 0) + l(1, 1) - l(-1, -1) - 2.0 * l(-1, 0) - l(-1, 1);
+                        let gy = l(-1, 1) + 2.0 * l(0, 1) + l(1, 1) - l(-1, -1) - 2.0 * l(0, -1) - l(1, -1);
+                        let mut m = (gx * gx + gy * gy).sqrt().min(1.0);
+                        if !inv {
+                            m = 1.0 - m;
+                        }
+                        let o = src.get(x, y);
+                        let a = o[3];
+                        for k in 0..3 {
+                            row[x * 4 + k] = m * a * (1.0 - blend) + o[k] * blend;
+                        }
+                    }
+                });
+            }
+            FxOp::Emboss { dx, dy, contrast, blend } => {
+                let (dx, dy, contrast, blend) = (*dx, *dy, *contrast, *blend);
+                let src = img.clone();
+                let w = img.w;
+                img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                    for x in 0..w {
+                        let a = src.sample_bilinear_clamped(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                        let bq = src.sample_bilinear_clamped(x as f32 + 0.5 - dx, y as f32 + 0.5 - dy);
+                        let v = srgb_to_linear((0.5 + (luma709(a[0], a[1], a[2]) - luma709(bq[0], bq[1], bq[2])) * contrast * 2.0).clamp(0.0, 1.0));
+                        let o = src.get(x, y);
+                        for k in 0..3 {
+                            row[x * 4 + k] = v * o[3] * (1.0 - blend) + o[k] * blend;
+                        }
+                    }
+                });
+            }
+            FxOp::ColorEmboss { dx, dy, contrast, blend } => {
+                let (dx, dy, contrast, blend) = (*dx, *dy, *contrast, *blend);
+                let src = img.clone();
+                img.map_rgb(|c, x, y| {
+                    let a = src.sample_bilinear_clamped(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                    let b = src.sample_bilinear_clamped(x as f32 + 0.5 - dx, y as f32 + 0.5 - dy);
+                    let d = crate::vfx::luma(Image::unpremul(a)) - crate::vfx::luma(Image::unpremul(b));
+                    let v = enc(c);
+                    let o = v.map(|q| (q + d * contrast * 2.0).clamp(0.0, 1.0));
+                    dec(crate::vfx::lerp3(o, v, blend))
+                });
             }
             FxOp::Gaussian { rx, ry, repeat } => crate::effects::box_blur(img, rx, ry, *repeat),
             FxOp::DirectionalBlur { dx, dy, steps } => crate::effects::directional_taps(img, *dx, *dy, *steps as usize),

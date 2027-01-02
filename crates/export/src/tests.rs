@@ -639,7 +639,7 @@ fn gpu_hook_cpu_adjustment_layer_fallback() {
     //    frames before it.
     crate::reset_frame_renderers_for_tests();
     crate::register_frame_renderer(|| Some(Box::new(FakeRenderer(filmcraft_render::plan::DeviceCaps::ALL)) as Box<dyn FrameRenderer>));
-    let (p, seq, m) = project_with_adjustment_effect("emboss");
+    let (p, seq, m) = project_with_adjustment_effect("replicate");
     let r = FrameRate::FPS_24;
     let mk24 = |path: &String, gpu: crate::GpuRendering| {
         let mut s = ExportSettings { format: Format::PngSequence, path: path.clone(), ..Default::default() };
