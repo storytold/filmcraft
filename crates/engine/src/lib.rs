@@ -1475,6 +1475,33 @@ impl Session {
         })
     }
 
+    /// Several edits as one edit labelled `label`, for a change that may be refused after its first
+    /// edit: `f` makes them in a session of its own, on a copy of the project and the editor state,
+    /// and this session takes the outcome in one [`Session::edit`]. When `f` fails or panics nothing
+    /// happened here, so there is nothing to roll back: no revision moves, no media is read anew or
+    /// let go of, no event is sent. `f` may only edit the project and the editor state, as nothing
+    /// else of its session is kept.
+    pub(crate) fn edit_on_copy<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+        let mut copy = self.editing_copy();
+        let r = f(&mut copy)?;
+        self.edit(label, |p, st| {
+            *p = Arc::unwrap_or_clone(copy.project);
+            *st = copy.state;
+            Ok(r)
+        })
+    }
+
+    /// A session with this one's project, editor state and preferences, and a media pool and
+    /// history of its own.
+    fn editing_copy(&self) -> Session {
+        let mut copy = Session::new(self.services.clone());
+        copy.project = self.project.clone();
+        copy.state = self.state.clone();
+        copy.prefs = self.prefs.clone();
+        copy.command_origin = self.command_origin.clone();
+        copy
+    }
+
     fn checkpoint(&self) -> Checkpoint {
         Checkpoint { project: self.project.clone(), state: self.state.clone(), undo: self.history.undo.len(), redo: self.history.redo.clone() }
     }

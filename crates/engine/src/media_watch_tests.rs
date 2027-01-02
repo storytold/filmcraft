@@ -484,3 +484,36 @@ fn a_change_found_by_a_look_applied_after_its_media_went_offline_is_read_when_an
     assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}), "the change the look found is read once the media is back: the look left its stamp unspent");
     assert!(s.project.item(item).unwrap().duration() > length, "the clip takes the new file's length");
 }
+
+/// A placement `matchSequence` refuses is no history change: an item whose file was read again
+/// since (here by a later import of it) keeps its record, its open source and its pictures' key.
+#[test]
+fn a_refused_match_sequence_leaves_the_media_pool_alone() {
+    let root = tmp_dir("watch-refused-match");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    s.execute("file.newSequence", json!({"name": "Match", "width": 1280, "height": 720, "fps": 50})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    let path = a.to_string_lossy().to_string();
+    s.execute("file.import", json!({"paths": [&path]})).unwrap();
+    let source = s.source(item).unwrap();
+    let record = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().last_read.clone();
+    let latest = s.media_stamps.get(&path).and_then(|seen| seen.read.clone());
+    assert!(latest.is_some() && record(&s) != latest, "the file has a later read than the item's");
+    let (project, key, revision) = (s.project.clone(), s.media.picture_key(&s.project, item), s.revision);
+
+    // a new track that nothing goes on
+    let p = json!({"item": item.0, "track": "new", "video": false, "time": 0, "matchSequence": true});
+    assert!(s.execute("timeline.place", p).is_err());
+    assert!(Arc::ptr_eq(&s.source(item).unwrap(), &source), "refused: the open source is kept");
+    assert_eq!(s.media.picture_key(&s.project, item), key, "refused: and its generation");
+    assert!(Arc::ptr_eq(&s.project, &project) && s.revision == revision, "refused: no edit");
+
+    // one that is right is a plain edit: it reads nothing anew either
+    s.execute("timeline.place", json!({"item": item.0, "track": "V1", "time": 0, "matchSequence": true})).unwrap();
+    assert!(Arc::ptr_eq(&s.source(item).unwrap(), &source), "placed: the open source is kept");
+    assert_eq!(s.media.picture_key(&s.project, item), key, "placed: and its generation");
+    assert_eq!(s.revision, revision + 1, "placed: one edit");
+}
