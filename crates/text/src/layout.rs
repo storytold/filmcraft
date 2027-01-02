@@ -20,7 +20,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use harfrust::{Direction, Feature, Tag, UnicodeBuffer};
-use unicode_bidi::{BidiInfo, Level};
+use unicode_bidi::{BidiClass, BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::fonts::{self, FaceId, Resolved};
@@ -494,7 +494,9 @@ fn classify_chars(text: &str, base: usize, sty: &Styles, bidi: &BidiInfo) -> Vec
         })
         .collect();
     // A join control affects shaping even if the font has no glyph for it. Keep a chain
-    // with its base, or with the next letter at the start of a word or styled span.
+    // with its base, or with the next letter at the start of a word or styled span. A bracket,
+    // a quote or a digit may use a different fallback font from the word that follows.
+    let is_base = |c: &&CharInfo| matches!(bidi.original_classes.get(c.byte), Some(BidiClass::L | BidiClass::R | BidiClass::AL | BidiClass::NSM));
     let mut i = 0;
     while i < chars.len() {
         if !is_joiner(chars[i].ch) {
@@ -507,7 +509,8 @@ fn classify_chars(text: &str, base: usize, sty: &Styles, bidi: &BidiInfo) -> Vec
             i += 1;
         }
         let neighbor = |c: &&CharInfo| c.style == style && !c.ch.is_whitespace();
-        let base = chars[..start].last().filter(neighbor).or_else(|| chars.get(i).filter(neighbor));
+        let (before, after) = (chars[..start].last().filter(neighbor), chars.get(i).filter(neighbor));
+        let base = before.filter(is_base).or(after).or(before);
         if let Some(face) = base.map(|c| c.face) {
             for joiner in &mut chars[start..i] {
                 joiner.face = face;
