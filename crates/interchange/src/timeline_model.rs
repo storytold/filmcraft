@@ -1551,7 +1551,11 @@ fn insert_adjust_conform_none(text: &mut String, range: std::ops::Range<usize>) 
         text.replace_range(open_end - 1..=open_end, &close);
         return true;
     }
-    text.insert_str(open_end + 1, "<adjust-conform type=\"none\"/>");
+    // The DTD wants a retimed clip's `timeMap` first, and Final Cut Pro rejects the whole file otherwise.
+    const END: &str = "</timeMap>";
+    let inner = text.get(open_end + 1..range.end).unwrap_or_default();
+    let time_map = if inner.trim_start().starts_with("<timeMap") { inner.find(END).map_or(0, |i| i + END.len()) } else { 0 };
+    text.insert_str(open_end + 1 + time_map, "<adjust-conform type=\"none\"/>");
     true
 }
 

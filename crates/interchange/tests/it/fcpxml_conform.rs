@@ -69,6 +69,33 @@ fn export_writes_none_for_clips_that_are_not_fitted_and_round_trips() {
     assert_eq!((items[0].scale_to_frame, items[1].scale_to_frame), (false, true));
 }
 
+/// The FCPXML DTD fixes the order of a clip's elements, and Final Cut Pro rejects a file in another order.
+#[test]
+fn a_retimed_clip_writes_its_time_map_before_the_conform() {
+    let mut p = Project::new("t");
+    let r = FrameRate::FPS_25;
+    let a = media(&mut p, "/media/A.mov", true, false, r);
+    let s = sequence(&mut p, "Seq", r, false);
+    let on_v1 = [0..20, 20..40, 40..60, 60..80].map(|frames| clip(&mut p, s, TrackKind::Video, 0, a, frames, 100));
+    let on_v2 = clip(&mut p, s, TrackKind::Video, 1, a, 45..55, 100);
+    let q = p.sequence_mut(s).unwrap();
+    q.find_item_mut(on_v1[0]).unwrap().1.speed = 0.5;
+    q.find_item_mut(on_v1[1]).unwrap().1.reverse = true;
+    q.find_item_mut(on_v1[2]).unwrap().1.frame_hold = Some(r.tick_of(100));
+    q.find_item_mut(on_v2).unwrap().1.speed = 2.0;
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
+    let doc = roxmltree::Document::parse(text.split_once("<!DOCTYPE fcpxml>").map_or(text.as_str(), |(_, xml)| xml)).unwrap();
+    let clips: Vec<Vec<&str>> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("asset-clip"))
+        .map(|n| n.children().filter(|c| c.is_element()).map(|c| c.tag_name().name()).filter(|t| matches!(*t, "timeMap" | "adjust-conform")).collect())
+        .collect();
+    let retimed = vec!["timeMap", "adjust-conform"];
+    assert_eq!(clips, [retimed.clone(), retimed.clone(), retimed.clone(), retimed, vec!["adjust-conform"]], "{text}");
+    let video = imp.project.sequence(only_seq(&imp)).unwrap().tracks(TrackKind::Video);
+    assert!(video.iter().flat_map(|t| &t.items).all(|i| !i.scale_to_frame));
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
     /// Whatever mix of fitted and native-size clips on any video track, a round trip keeps each flag.
