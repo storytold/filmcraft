@@ -29,7 +29,7 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
     }
     .ok_or_else(|| bad(cmd, "no replacement clip"))?;
     let pi = s.project.item(new_item).ok_or_else(|| bad(cmd, "no such item"))?.clone();
-    let (has_v, has_a) = (pi.has_video(), pi.has_audio());
+    let (has_v, has_a) = s.project.source_streams(new_item);
     // where the replacement starts in its media: Source In (or the subclip / item start)
     let in_point = match how {
         Replace::Bin => item_range(&s.project, new_item, s.prefs.timeline.still_duration(s.sequence_rate())).map(|r| r.start).unwrap_or_default(),
@@ -48,7 +48,8 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
     let src_ph = s.state.source_playhead;
     let ph = s.playhead();
     let targets = with_links(s, &crate::commands::target_clips_p(s, p, cmd)?.unwrap_or_else(|| s.state.selection.clone()));
-    let src_channels = pi.as_media().and_then(|m| m.interpret.audio_channels.as_ref()).and_then(|a| a.clips.first().cloned()).unwrap_or_default();
+    let src_channels =
+        s.project.resolve_media(new_item).and_then(|(_, m, _)| m.interpret.audio_channels.as_ref()).and_then(|a| a.clips.first().cloned()).unwrap_or_default();
     let (replaced, clamped) = s.edit_sequence("Replace With Clip", |q, _, _| {
         let (mut out, mut clamped) = (Vec::new(), Vec::new());
         for c in &targets {
