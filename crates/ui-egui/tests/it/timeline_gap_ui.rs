@@ -183,6 +183,11 @@ fn close_gap_can_be_found_assigned_and_run_from_the_shortcut_editor() {
 #[test]
 fn right_clicking_a_narrow_gap_opens_its_menu_and_closes_it() {
     let (mut d, a, b) = Driver::two_clips_at(50);
+    // a zoom that draws the two-frame gap one trim-handle wide, whatever width the timeline panel has
+    let edge = d.harness.state().tl.zones.as_ref().expect("the timeline was shown").edge;
+    let frame_seconds = d.harness.state().session.sequence_rate().tick_of(1).0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
+    d.ok("ui.set", json!({"timeline": {"pps": f64::from(edge) / (2.0 * frame_seconds)}}));
+    d.frames(3);
     let before = d.harness.state().session.project.clone();
     let ra = d.rect(&format!("timeline.clip.{}", a.0)).unwrap();
     let rb = d.rect(&format!("timeline.clip.{}", b.0)).unwrap();
