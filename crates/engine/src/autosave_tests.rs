@@ -573,3 +573,41 @@ fn concurrent_writers_of_one_name_each_keep_their_version() {
     assert!(stray.is_empty(), "no staging files left: {stray:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The link a project was opened by points to another project after a crash: the recovered project
+/// keeps the media it had, not a file with the same name beside the other project.
+#[cfg(unix)]
+#[test]
+fn recovery_keeps_its_media_when_the_projects_link_was_pointed_elsewhere() {
+    use filmcraft_project::MediaRef;
+    let d = temp_dir("recover-link").canonicalize().unwrap();
+    let mut p = (*demo().project).clone();
+    let id = *p.items.iter().find(|(_, i)| i.as_media().is_some()).map(|(id, _)| id).unwrap();
+    p.items.get_mut(&id).and_then(|i| i.as_media_mut()).unwrap().media = MediaRef::File { path: "clip.mp4".into() };
+    for folder in ["a", "b", "links"] {
+        std::fs::create_dir_all(d.join(folder)).unwrap();
+        std::fs::write(d.join(folder).join("clip.mp4"), b"x").unwrap();
+        std::fs::write(d.join(folder).join("cut.fcproj"), filmcraft_format::encode(&p, false)).unwrap();
+    }
+    let link = d.join("links/latest.fcproj");
+    std::os::unix::fs::symlink("../a/cut.fcproj", &link).unwrap();
+    let mut a = Session::default();
+    start(&mut a, &d.join("data"));
+    a.execute("file.open", json!({"path": link.to_string_lossy()})).unwrap();
+    a.execute("file.newBin", json!({"name": "Selects"})).unwrap();
+    let rev = a.revision;
+    wait_for("journal", || journaled(&mut a) == rev);
+    let edited = (*a.project).clone();
+    a.persistence.take().unwrap().simulate_crash();
+
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("../b/cut.fcproj", &link).unwrap();
+    let mut c = Session::default();
+    start(&mut c, &d.join("data"));
+    c.execute("file.recover", json!({})).unwrap();
+    let media = |p: &Project| p.items.get(&id).and_then(|i| i.as_media()).map(|m| m.media.clone());
+    assert_eq!(media(&edited), Some(MediaRef::File { path: d.join("a/clip.mp4").to_string_lossy().to_string() }));
+    assert_eq!(media(&c.project), media(&edited));
+    c.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}

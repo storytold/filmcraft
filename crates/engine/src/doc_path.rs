@@ -84,6 +84,35 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<String, NotFollo
     path.into_os_string().into_string().map_err(|_| NotFollowed::Refused(Refused::Invalid))
 }
 
+/// The file a project at `path` is read from and written to, whose folder its relative media paths
+/// start from: `path` as given or, for a symbolic link, the file it leads to. A save through the
+/// link writes that file (#4005), so its media is beside it, not beside the link. Reading or
+/// writing this path rather than `path` keeps the media paths and the file they are in together
+/// even if the link is pointed elsewhere meanwhile. A link that leads nowhere is returned as given.
+pub(crate) fn document_of(path: &str) -> String {
+    let mut file = path.to_string();
+    let mut followed = 0;
+    while let Ok(target) = std::fs::read_link(&file) {
+        followed += 1;
+        // (a target that reads as a URL is still a file name to the system)
+        let beside = || Path::new(&file).with_file_name(&target).into_os_string().into_string().ok();
+        match target.to_str().and_then(|target| resolve(target, Some(Path::new(&file))).ok()).or_else(beside) {
+            // (the limit Linux has; a loop never ends)
+            Some(next) if followed <= 40 => file = next,
+            _ => return spelled_out(path),
+        }
+    }
+    if followed == 0 {
+        return file;
+    }
+    // Linked folders on the way keep their spelling, as the media beside the project has it. Where
+    // a `..` of the target leaves such a folder, the text names another file: spell it all out.
+    match (std::fs::canonicalize(&file), std::fs::canonicalize(path)) {
+        (Ok(named), Ok(real)) if named == real => file,
+        _ => spelled_out(path),
+    }
+}
+
 /// `file`, a path the media pool opens, in the spelling a record of a read keeps
 /// ([`filmcraft_project::FileRecord::file`]): the path to the file it reaches now, symbolic links
 /// resolved (`std::fs::canonicalize`), so `link/..` names the file the open reaches, not the one a
