@@ -1,5 +1,5 @@
 use super::*;
-use filmcraft_project::{ItemId, ItemKind};
+use filmcraft_project::{ClipId, ItemId, ItemKind, marked_end};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::json;
 
@@ -429,4 +429,74 @@ fn placement_lanes_are_the_tracks_a_placement_fills() {
     s.execute("timeline.place", json!({"item":demo.0,"track":"V1","audioTrack":"A1","time":0})).unwrap();
     assert_eq!(lanes, filled_tracks(&s));
     assert_eq!(lanes, (1, 1));
+}
+
+/// Three-point editing: a Program Out with no In back-times Insert and Overwrite, so the source
+/// range ends at the end of the Out frame instead of starting at the playhead. An edit longer than
+/// the time before the Out starts at the sequence start, never before it.
+#[test]
+fn program_out_alone_back_times_the_source_range() {
+    for command in ["source.insert", "source.overwrite"] {
+        for out in [200, 5] {
+            let mut s = Session::default();
+            s.execute("file.openDemoProject", json!({})).unwrap();
+            s.execute("source.open", json!({"item": 9})).unwrap();
+            s.execute("markers.markIn", json!({"frame": 30, "target": "source"})).unwrap();
+            s.execute("markers.markOut", json!({"frame": 50, "target": "source"})).unwrap();
+            s.execute("markers.markOut", json!({"frame": out, "target": "program"})).unwrap();
+            s.execute("playhead.set", json!({"frame": 102})).unwrap();
+            let playhead = s.playhead();
+            let q = s.active_sequence().unwrap();
+            assert_eq!(q.mark_in, None);
+            let end = marked_end(q.mark_out, q.settings.frame_rate).unwrap();
+            let v = s.execute(command, json!({})).unwrap();
+            let ids: Vec<ClipId> = v["clips"].as_array().unwrap().iter().map(|id| ClipId(id.as_u64().unwrap())).collect();
+            assert!(!ids.is_empty());
+            let q = s.active_sequence().unwrap();
+            for id in &ids {
+                let (_, clip) = q.find_item(*id).unwrap();
+                assert_ne!(clip.start, playhead, "{command}, Out {out}: the Out mark is used, not the playhead");
+                if clip.duration < end {
+                    assert_eq!(clip.end(), end, "{command}, Out {out}: the source range ends at the end of the Out frame");
+                } else {
+                    assert_eq!(clip.start, Tick::ZERO, "{command}, Out {out}: a back-timed edit starts no earlier than the sequence");
+                }
+            }
+        }
+    }
+}
+
+/// A Program Out alone back-times a split edit by the channel the edit places that reaches
+/// furthest: with sound running past the picture, the sound ends at the end of the Out frame, and
+/// with sound not patched the picture does.
+#[test]
+fn program_out_alone_back_times_by_the_channels_placed() {
+    for sound_patched in [true, false] {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Test"})).unwrap();
+        let bars = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+        s.execute("source.open", json!({"item": bars})).unwrap();
+        let r = s.sequence_rate();
+        s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
+        // L-cut: the sound runs on past the picture's Out
+        s.execute("markers.markSplitAudioOut", json!({"target": "source", "time": r.tick_of(120).0})).unwrap();
+        s.execute("markers.markOut", json!({"frame": 300, "target": "program"})).unwrap();
+        s.execute("playhead.set", json!({"frame": 0})).unwrap();
+        if !sound_patched {
+            s.execute("timeline.toggleAllSourceAudio", json!({})).unwrap();
+        }
+        let q = s.active_sequence().unwrap();
+        let end = marked_end(q.mark_out, q.settings.frame_rate).unwrap();
+        s.execute("source.overwrite", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let v = q.video_tracks[0].items.first().unwrap();
+        let a = q.audio_tracks[0].items.first();
+        assert_eq!(a.is_some(), sound_patched);
+        if let Some(a) = a {
+            assert!(a.end() > v.end(), "the sound runs past the picture");
+            assert_eq!(a.end(), end, "the sound ends at the end of the Out frame");
+        } else {
+            assert_eq!(v.end(), end, "with sound not patched the picture ends at the end of the Out frame");
+        }
+    }
 }
