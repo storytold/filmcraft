@@ -165,6 +165,106 @@ fn cross_dissolve_midpoint() {
 }
 
 #[test]
+fn cross_dissolve_continues_outgoing_zoom_and_incoming_movement_through_the_cut() {
+    let (mut p, red, _, seq, map) = setup();
+    let rate = FrameRate::FPS_24;
+    let a = place(&mut p, seq, 0, red, 0, 24);
+    let b = place(&mut p, seq, 0, red, 24, 24);
+    let track = &mut p.sequence_mut(seq).unwrap().video_tracks[0];
+    let scale = track.item_mut(a).unwrap().effect_mut("motion").unwrap().param_mut("scale").unwrap();
+    scale.put_keyframe(rate.tick_of(0), ParamValue::Float(10.0));
+    scale.put_keyframe(rate.tick_of(23), ParamValue::Float(33.0));
+
+    // The incoming matte has a source handle before its first visible frame. Slide it in the
+    // right part of the picture so its edge and the centred outgoing matte can be measured separately.
+    let incoming = track.item_mut(b).unwrap();
+    incoming.source_in = rate.tick_of(12);
+    incoming.speed = 2.0;
+    incoming.reverse = true;
+    let mut transform = filmcraft_project::find_effect("transform").unwrap().instance();
+    let position = transform.param_mut("position").unwrap();
+    position.put_keyframe(incoming.effect_time_at(rate.tick_of(24)), ParamValue::Vec2(Vec2::new(390.0, 90.0)));
+    position.put_keyframe(incoming.effect_time_at(rate.tick_of(34)), ParamValue::Vec2(Vec2::new(450.0, 90.0)));
+    incoming.effects.push(transform);
+    track.transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(999),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+
+    for planned in [false, true] {
+        let left_edge = |frame, y| {
+            let t = rate.tick_of(frame);
+            let opts = RenderOptions::default();
+            let image = if planned {
+                let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+                assert!(matches!(plan, plan::FramePlan::Layers { .. }));
+                plan::execute_cpu(&plan)
+            } else {
+                render_sequence(&p, seq, t, opts, &map)
+            };
+            (0..image.w).find(|&x| image.get(x, y)[3] > 0.05).expect("matte visible during dissolve")
+        };
+        assert!(left_edge(28, 90) + 3 < left_edge(24, 90), "outgoing Motion continues zooming after the cut (planned={planned})");
+        assert!(left_edge(20, 140) + 3 < left_edge(23, 140), "incoming Transform moves before the cut (planned={planned})");
+    }
+}
+
+#[test]
+fn echo_samples_the_same_transform_curve_throughout_a_dissolve() {
+    let (mut p, red, _, seq, map) = setup();
+    let rate = FrameRate::FPS_24;
+    let id = place(&mut p, seq, 0, red, 0, 48);
+    let track = &mut p.sequence_mut(seq).unwrap().video_tracks[0];
+    let mut transform = filmcraft_project::find_effect("transform").unwrap().instance();
+    let position = transform.param_mut("position").unwrap();
+    // The matte's left edge starts at x=120 and moves left two pixels per frame.
+    position.put_keyframe(rate.tick_of(0), ParamValue::Vec2(Vec2::new(280.0, 90.0)));
+    position.put_keyframe(rate.tick_of(47), ParamValue::Vec2(Vec2::new(186.0, 90.0)));
+    let echo = filmcraft_project::find_effect("echo").unwrap().instance();
+    track.item_mut(id).unwrap().effects.extend([transform, echo]);
+    track.transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(999),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: rate.tick_of(36),
+        duration: rate.tick_of(24),
+        from: Some(id),
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    });
+
+    // The plan can draw a camera angle directly before the dissolve begins.
+    let outer = p.new_sequence("multicam", p.sequence(seq).unwrap().settings.clone(), 1, 0, None);
+    let camera = place(&mut p, outer, 0, seq, 0, 48);
+    p.sequence_mut(outer).unwrap().video_tracks[0].item_mut(camera).unwrap().multicam =
+        Some(filmcraft_project::multicam::MulticamSel { enabled: true, angle: 0 });
+
+    // Sample the handle across both the start of the dissolve and the last keyed frame.
+    for (lead, frames) in [(20, [35, 36]), (5, [46, 47])] {
+        let item = p.sequence_mut(seq).unwrap().video_tracks[0].item_mut(id).unwrap();
+        item.effect_mut("echo").unwrap().param_mut("time").unwrap().value = ParamValue::Float(lead as f64 / rate.as_f64());
+        for frame in frames {
+            let t = rate.tick_of(frame);
+            let expected = 120 - 2 * (frame + lead) as usize;
+            let opts = RenderOptions::default();
+            let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+            let reference = render_sequence(&p, seq, t, opts, &map);
+            let multicam = plan::plan_frame(&p, outer, t, opts, plan::DeviceCaps::ALL, &map);
+            for (path, image) in [("reference", reference), ("planned", plan::execute_cpu(&plan)), ("multicam", plan::execute_cpu(&multicam))] {
+                let edge = (0..image.w).find(|&x| image.get(x, 90)[3] > 0.05);
+                assert_eq!(edge, Some(expected), "{path} echo at frame {frame}");
+            }
+        }
+    }
+}
+
+#[test]
 fn audio_mix_bars_tone() {
     let mut p = Project::new("a");
     let g = GeneratorSource::new(Generator::BarsAndTone, 64, 36, FrameRate::FPS_24, Tick(5 * TICKS_PER_SECOND));

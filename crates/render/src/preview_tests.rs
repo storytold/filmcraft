@@ -112,6 +112,71 @@ fn transitions_are_their_own_segments() {
 }
 
 #[test]
+fn resizing_a_transition_invalidates_motion_previews_inside_the_clip() {
+    let (mut p, matte, ocean, seq) = setup();
+    let a = place(&mut p, seq, 0, ocean, 0, 48);
+    let b = place(&mut p, seq, 0, matte, 48, 48);
+    add_fx(&mut p, seq, a, "grow");
+    add_fx(&mut p, seq, b, "move");
+    // The overlay divides the two ordinary clip interiors at fixed positions in every render.
+    place(&mut p, seq, 1, matte, 24, 48);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[0].transitions.push(filmcraft_project::Transition {
+        id: Default::default(),
+        effect: find_effect("cross_dissolve").unwrap().instance(),
+        start: rate.tick_of(42),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let original = video_segments(&p, seq);
+    // Extend the outgoing clip's tail, then the incoming clip's head.
+    p.sequence_mut(seq).unwrap().video_tracks[0].transitions[0].duration += rate.tick_of(6);
+    let tail = video_segments(&p, seq);
+    assert_ne!(by_frame(&original, 12), by_frame(&tail, 12));
+    assert_eq!(by_frame(&original, 80), by_frame(&tail, 80));
+    let tr = &mut p.sequence_mut(seq).unwrap().video_tracks[0].transitions[0];
+    tr.start -= rate.tick_of(6);
+    tr.duration += rate.tick_of(6);
+    let head = video_segments(&p, seq);
+    assert_eq!(by_frame(&tail, 12), by_frame(&head, 12));
+    assert_ne!(by_frame(&tail, 80), by_frame(&head, 80));
+}
+
+#[test]
+fn echo_previews_before_a_dissolve_follow_the_end_of_its_handle() {
+    let (mut p, matte, _, seq) = setup();
+    let rate = FrameRate::FPS_24;
+    let a = place(&mut p, seq, 0, matte, 0, 48);
+    add_fx(&mut p, seq, a, "transform");
+    add_fx(&mut p, seq, a, "echo");
+    let track = &mut p.sequence_mut(seq).unwrap().video_tracks[0];
+    let item = track.item_mut(a).unwrap();
+    let position = item.effect_mut("transform").unwrap().param_mut("position").unwrap();
+    position.put_keyframe(Tick::ZERO, ParamValue::Vec2(filmcraft_geom::Vec2::new(900.0, 540.0)));
+    position.put_keyframe(rate.tick_of(47), ParamValue::Vec2(filmcraft_geom::Vec2::new(947.0, 540.0)));
+    item.effect_mut("echo").unwrap().param_mut("time").unwrap().value = ParamValue::Float(20.0 / rate.as_f64());
+    track.transitions.push(filmcraft_project::Transition {
+        id: Default::default(),
+        effect: find_effect("cross_dissolve").unwrap().instance(),
+        start: rate.tick_of(36),
+        duration: rate.tick_of(18),
+        from: Some(a),
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    });
+    // At frame 35 Echo samples frame 55. Extending the handle from 54 to 60 changes it
+    // without moving either end of the preview segment containing frame 35.
+    let before = video_segments(&p, seq);
+    p.sequence_mut(seq).unwrap().video_tracks[0].transitions[0].duration = rate.tick_of(24);
+    let after = video_segments(&p, seq);
+    assert_ne!(by_frame(&before, 35), by_frame(&after, 35));
+}
+
+#[test]
 fn editing_one_clip_invalidates_only_its_segments() {
     let (mut p, matte, ocean, seq) = setup();
     let a = place(&mut p, seq, 0, ocean, 0, 48);
