@@ -22,12 +22,17 @@ errors.
 
 `export` renders on the rayon pool it is called in, so the determinism tests can run it on pools
 of any size and get the same file. Background jobs (exports, the export queue, Render Previews and
-proxies) call it through `on_own_threads`, which runs them on the background pool: one thread per
-core, shared by every background job, so an export and Render Previews at once split the cores
-rather than each taking them all. A job capped below the cores (`max_threads`) gets a pool of
-that many threads of its own. From a plain thread they would otherwise render on the global pool,
-where the monitors render their frames, and those frames would queue behind the export's work
-for as long as it ran.
+proxies) call `export_in_background`, which works on the background pool: one thread per core,
+shared by every background job, so an export and Render Previews at once split the cores rather
+than each taking them all. A job capped below the cores (`max_threads`) gets a pool of that many
+threads of its own. From a plain thread they would otherwise render on the global pool, where the
+monitors render their frames, and those frames would queue behind the export's work for as long
+as it ran.
+
+The job itself stays on its own thread and hands the pool one bounded piece at a time (a step of
+the export, a second of audio), never the whole export: a rayon thread waiting inside one job
+takes other work queued on the pool and runs it to its end first, so an older export stood still
+until the newer one had finished.
 
 ## Animated GIF transparency
 

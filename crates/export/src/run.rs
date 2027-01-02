@@ -74,25 +74,76 @@ fn capped_pool(max_threads: u32) -> Option<rayon::ThreadPool> {
     rayon::ThreadPoolBuilder::new().num_threads(cap).thread_name(|i| format!("filmcraft-export-{i}")).build().ok()
 }
 
-/// Run `f`, a background job's exports, on the background pool: one thread per core, shared by
-/// every background job, so two at once (an export and Render Previews) split the cores instead
-/// of each taking them all. A job capped below the cores (`max_threads`, 0 = no cap) gets a pool
-/// of that many threads of its own. From a plain thread an export renders on the global pool,
-/// where the monitors render their frames: those then queue behind the export's work for as long
-/// as it runs. Each thread runs the hook of [`crate::register_background_thread_start`] as it
-/// starts (the platform layer lowers its priority). Runs `f` where it is called in the browser,
-/// or when no pool can be made.
-pub fn on_own_threads<T: Send>(max_threads: u32, f: impl FnOnce() -> T + Send) -> T {
-    static SHARED: std::sync::Mutex<Option<Arc<rayon::ThreadPool>>> = std::sync::Mutex::new(None);
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let pool = match usize::try_from(max_threads) {
-        Ok(cap) if cap > 0 && cap < cores => background_pool(cap).map(Arc::new),
-        _ => made_once(&SHARED, || background_pool(cores)),
-    };
-    match pool {
-        Some(pool) => pool.install(f),
-        None => f(),
+/// Where an export does its work, handed over a bounded piece at a time (a step, a second of
+/// audio) by the thread that runs the export.
+///
+/// The background pool is shared by every background job, and a rayon thread that waits inside one
+/// job's work takes any other work queued on the pool and runs it to its end first. A whole export
+/// queued there was picked up by a thread waiting inside an older one, which then stood still until
+/// the newer one had finished. So no job runs on that pool as a whole: its own thread goes from
+/// piece to piece, and an older job waits at most for the piece one of its threads picked up.
+pub(crate) enum Threads {
+    /// The thread and rayon pool the export was called in.
+    Here,
+    /// A background job's pool ([`Threads::background`]).
+    Pool(Arc<rayon::ThreadPool>),
+}
+
+/// How long a piece of serial work goes on taking parts ([`Threads::run_while`]).
+const PIECE_TIME: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl Threads {
+    /// The background pool: one thread per core, shared by every background job, so two at once
+    /// (an export and Render Previews) split the cores instead of each taking them all. A job
+    /// capped below the cores (`max_threads`, 0 = no cap) gets a pool of that many threads of its
+    /// own. Each thread runs the hook of [`crate::register_background_thread_start`] as it starts
+    /// (the platform layer lowers its priority). `Here` in the browser, or when no pool can be made.
+    fn background(max_threads: u32) -> Self {
+        static SHARED: std::sync::Mutex<Option<Arc<rayon::ThreadPool>>> = std::sync::Mutex::new(None);
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let pool = match usize::try_from(max_threads) {
+            Ok(cap) if cap > 0 && cap < cores => background_pool(cap).map(Arc::new),
+            _ => made_once(&SHARED, || background_pool(cores)),
+        };
+        pool.map_or(Self::Here, Self::Pool)
     }
+
+    /// Run one piece of work and wait for it.
+    pub(crate) fn run<T: Send>(&self, piece: impl FnOnce() -> T + Send) -> T {
+        let Self::Pool(pool) = self else { return piece() };
+        // the pending flag is per thread: carry what the piece left in it back to the caller
+        let (done, pending) = pool.install(|| {
+            let _ = filmcraft_media::pending::take();
+            (piece(), filmcraft_media::pending::take())
+        });
+        if pending {
+            filmcraft_media::pending::mark();
+        }
+        done
+    }
+
+    /// Call `next`, a short part of a long serial run (a second of audio), until it says there is
+    /// no more (`false`) or fails. Parts are put together into pieces of about [`PIECE_TIME`]: each
+    /// piece waits for a thread of a busy pool, and thousands of tiny ones would mostly wait.
+    pub(crate) fn run_while(&self, mut next: impl FnMut() -> Result<bool> + Send) -> Result<()> {
+        while self.run(|| -> Result<bool> {
+            let started = web_time::Instant::now();
+            while next()? {
+                if started.elapsed() >= PIECE_TIME {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })? {}
+        Ok(())
+    }
+}
+
+/// Run `f`, a short piece of a background job's work other than its exports (opening a file), on
+/// the threads [`export_in_background`] uses. Never a whole job: the older job whose thread picks
+/// `f` up stands still until it is done.
+pub fn on_own_threads<T: Send>(max_threads: u32, f: impl FnOnce() -> T + Send) -> T {
+    Threads::background(max_threads).run(f)
 }
 
 /// What `slot` holds, or what `make` makes, kept in `slot`. A `make` that fails (no threads to be
@@ -121,18 +172,40 @@ fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
 /// a pool of that many threads, so its rendering and software encoding use at most that many cores.
 pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
     match capped_pool(settings.max_threads) {
-        Some(pool) => pool.install(|| export_here(project, seq, settings, sources, progress)),
-        None => export_here(project, seq, settings, sources, progress),
+        Some(pool) => pool.install(|| export_on(&Threads::Here, project, seq, settings, sources, progress)),
+        None => export_on(&Threads::Here, project, seq, settings, sources, progress),
     }
 }
 
-/// [`export`] on the threads it is called from.
-fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
+/// [`export`] for a background job: blocks the calling thread (the job's own), which hands the
+/// work to the background pool a piece at a time, so jobs running at once share the cores and all
+/// of them advance. From a plain thread [`export`] would render on the global pool, where the
+/// monitors render their frames: those then queue behind the export's work for as long as it runs.
+/// With `settings.max_threads` below the cores the job gets a pool of that many threads of its own.
+pub fn export_in_background(
+    project: &Arc<Project>,
+    seq: ItemId,
+    settings: &ExportSettings,
+    sources: &dyn SourceProvider,
+    progress: &Progress,
+) -> Result<Report> {
+    export_on(&Threads::background(settings.max_threads), project, seq, settings, sources, progress)
+}
+
+/// [`export`] with its work done on `threads`.
+pub(crate) fn export_on(
+    threads: &Threads,
+    project: &Arc<Project>,
+    seq: ItemId,
+    settings: &ExportSettings,
+    sources: &dyn SourceProvider,
+    progress: &Progress,
+) -> Result<Report> {
     settings.validate()?;
     if stepped(settings.format) {
-        let mut ex = Exporter::new(project.clone(), seq, settings, progress)?;
+        let mut ex = threads.run(|| Exporter::new(project.clone(), seq, settings, progress))?;
         loop {
-            match ex.step(sources, progress)? {
+            match ex.step_on(threads, sources, progress)? {
                 Step::Progress => {}
                 Step::Done(r) => return Ok(r),
                 // only asynchronous (web) sources defer; a blocking export cannot wait for them
@@ -143,10 +216,10 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     let t0 = web_time::Instant::now();
     let range = export_range(project, seq, settings)?;
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
-    let batch = rayon::current_num_threads().clamp(2, 16) as i64;
+    let batch = threads.run(rayon::current_num_threads).clamp(2, 16) as i64;
     let (bytes, nframes) = match settings.format {
-        Format::Aac => aac_out::export(project, seq, settings, range, sources, progress)?,
-        Format::Mp3 => mp3_out::export(project, seq, settings, range, sources, progress)?,
+        Format::Aac => aac_out::export(threads, project, seq, settings, range, sources, progress)?,
+        Format::Mp3 => mp3_out::export(threads, project, seq, settings, range, sources, progress)?,
         Format::Wav | Format::Aiff | Format::Flac => {
             let mut a = audio_out::AudioOut::new(project.clone(), seq, settings, range)?;
             let (ch, sr, fmt) = (a.channels as u16, a.sr, settings.audio.sample_format());
@@ -171,13 +244,14 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 progress.total.store(frames.div_ceil(chunk as u64).max(1), Ordering::Relaxed);
                 progress.set_status(format!("Exporting audio ({})", settings.format.label()));
             }
-            a.measure(settings, sources, &cancelled)?;
+            a.measure_on(threads, settings, sources, &cancelled)?;
             *progress.loudness.lock().unwrap_or_else(PoisonError::into_inner) = a.loudness;
             let mut out = Out::create(settings)?;
             let io = |e: std::io::Error| ExportError::Io(e.to_string());
             out.write_all(&head).map_err(io)?;
             let mut buf = Vec::new();
-            while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {
+            let encode_next = || -> Result<bool> {
+                let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) else { return Ok(false) };
                 if cancelled() {
                     return Err(ExportError::Cancelled);
                 }
@@ -194,7 +268,9 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 if !settings.part_of_batch {
                     progress.done.fetch_add(1, Ordering::Relaxed);
                 }
-            }
+                Ok(true)
+            };
+            threads.run_while(encode_next)?;
             match &mut writer {
                 AudioWriter::Pcm(_) => out.write_all(pcm::pad(frames, ch, fmt)).map_err(io)?,
                 AudioWriter::Flac(enc) => {
@@ -213,7 +289,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             (n, frames)
         }
         f if f.is_image_sequence() || f == Format::Gif => {
-            let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
+            let pipe = threads.run(|| pipeline::Pipeline::new(project.clone(), seq, settings, false))?;
             let batch = pipe.render_batch_limit(batch);
             let (f0, f1) = frame_span(pipe.rate, range);
             let count = (f1 - f0) as u64;
@@ -231,12 +307,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             } else {
                 None
             };
-            let mut f = f0;
-            while f < f1 {
-                if cancelled() {
-                    return Err(ExportError::Cancelled);
-                }
-                let end = (f + batch).min(f1);
+            let mut write_batch = |f: i64, end: i64| -> Result<()> {
                 if let Some(enc) = gif.as_mut() {
                     let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| pipe.frame(fi, sources).0).collect();
                     for (fi, mut rgba) in (f..end).zip(frames) {
@@ -275,6 +346,15 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                         total += r?;
                     }
                 }
+                Ok(())
+            };
+            let mut f = f0;
+            while f < f1 {
+                if cancelled() {
+                    return Err(ExportError::Cancelled);
+                }
+                let end = (f + batch).min(f1);
+                threads.run(|| write_batch(f, end))?;
                 progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
                 f = end;
             }

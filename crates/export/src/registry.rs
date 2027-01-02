@@ -319,7 +319,7 @@ fn background_thread_hook() -> &'static RwLock<Option<fn()>> {
     H.get_or_init(|| RwLock::new(None))
 }
 
-/// Say what to run on each thread of a background job's pool as it starts ([`crate::on_own_threads`]):
+/// Say what to run on each thread of a background job's pool as it starts ([`crate::export_in_background`]):
 /// the platform layer lowers the thread's scheduling priority, so the monitors and the UI come
 /// first while an export runs. A second registration replaces the first.
 pub fn register_background_thread_start(f: fn()) {
