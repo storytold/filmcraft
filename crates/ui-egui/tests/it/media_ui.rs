@@ -528,6 +528,8 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     let path = moved_project(&root);
     let mut s = Session::default();
     s.execute("file.open", json!({"path": path})).unwrap();
+    // the badges are the Icon view's cards
+    s.execute("project.view.set", json!({"view": "icon"})).unwrap();
     let mut d = Driver::new(s);
     d.frames(4);
     d.click("linkMedia.cancel");

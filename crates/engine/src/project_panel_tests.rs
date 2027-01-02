@@ -36,11 +36,11 @@ fn names(rows: &Value) -> Vec<String> {
 #[test]
 fn view_settings_are_preferences() {
     let mut s = demo();
-    assert_eq!(s.prefs.project_panel.view.mode, ViewMode::Icon);
-    let r = s.execute("project.view.set", json!({"view": "list", "fontSize": "large", "previewArea": true, "iconSize": 1000, "hoverScrub": false})).unwrap();
-    assert_eq!(r["view"]["mode"], "list");
+    assert_eq!(s.prefs.project_panel.view.mode, ViewMode::List);
+    let r = s.execute("project.view.set", json!({"view": "icon", "fontSize": "large", "previewArea": true, "iconSize": 1000, "hoverScrub": false})).unwrap();
+    assert_eq!(r["view"]["mode"], "icon");
     let pp = &s.prefs.project_panel;
-    assert_eq!(pp.view.mode, ViewMode::List);
+    assert_eq!(pp.view.mode, ViewMode::Icon);
     assert_eq!(pp.view.font_size, FontSize::Large);
     assert!(pp.preview_area && !pp.hover_scrub);
     assert_eq!(pp.view.icon_size, 400.0, "clamped");
