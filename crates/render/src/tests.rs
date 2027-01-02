@@ -227,6 +227,26 @@ fn plan_matches_reference_renderer() {
     }
 }
 
+/// Median runs on the GPU effect stage: a clip with it is planned as a layer that carries the
+/// effect, and the plan's CPU execution is the reference render.
+#[test]
+fn median_plans_on_the_gpu_effect_stage() {
+    let (mut p, _, ocean, seq, map) = setup();
+    let clip = place(&mut p, seq, 0, ocean, 0, 48);
+    let mut e = filmcraft_project::find_effect("median").expect("effect").instance();
+    e.param_mut("radius").expect("param").value = ParamValue::Float(3.0);
+    p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(e);
+    let opts = RenderOptions { scale: 0.5, ..Default::default() };
+    let t = FrameRate::FPS_24.tick_of(12);
+    let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+    let plan::FramePlan::Layers { layers, .. } = &plan else { panic!("the frame left the GPU") };
+    assert!(layers.iter().any(|l| l.fx.as_ref().is_some_and(|fx| !fx.ops.is_empty())), "no layer carries the effect");
+    let got = plan::execute_cpu(&plan);
+    let reference = render_sequence(&p, seq, t, opts, &map);
+    let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(max < 1e-5, "{max}");
+}
+
 #[test]
 fn push_plan_preserves_reference_track_order_and_reverse() {
     let (mut p, red, ocean, seq, map) = setup();

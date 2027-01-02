@@ -105,7 +105,7 @@ const MEDIAN_MAX_RADIUS: f32 = 100.0;
 /// converts to the working image (no cap at 4 working pixels: that made Radius > 4 look the same
 /// at full resolution). It stays within the parameter's range whatever a project file says, since
 /// the filter costs radius² per pixel, and within the image.
-fn median_radius(radius: f32, px_scale: f32, longest_side: usize) -> isize {
+pub(crate) fn median_radius(radius: f32, px_scale: f32, longest_side: usize) -> isize {
     let scale = if px_scale.is_finite() { px_scale.max(0.0) } else { 1.0 };
     let r = radius * scale;
     if !(r.is_finite() && r > 0.0) {
@@ -129,12 +129,6 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     }
     match e.effect.as_str() {
         "lumetri" => lumetri(img, e, cx),
-        "median" => {
-            let r = median_radius(f(e, "radius", cx), cx.px_scale, img.w.max(img.h));
-            if r > 0 {
-                median(img, r);
-            }
-        }
         "noise" => {
             let amt = f(e, "amount", cx) / 100.0;
             let colored = b(e, "color");

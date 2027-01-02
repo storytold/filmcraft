@@ -203,6 +203,11 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("gaussian_blur", vec![("blurriness", fl(3000.0)), ("repeat_edge", ParamValue::Bool(true))], false),
         ("gaussian_blur", vec![("blurriness", fl(1e9))], false),
         ("gaussian_blur", vec![("blurriness", fl(-50.0))], false),
+        ("median", vec![("radius", fl(0.0))], false),
+        ("median", vec![("radius", fl(1.0))], false),
+        ("median", vec![("radius", fl(3.0))], false),
+        ("median", vec![("radius", fl(8.0))], false),
+        ("median", vec![("radius", fl(100.0))], false),
         ("camera_blur", vec![("percent", fl(20.0))], false),
         ("directional_blur", vec![("length", fl(10.0)), ("direction", fl(30.0))], false),
         ("directional_blur", vec![("length", fl(0.2))], false),
@@ -505,6 +510,29 @@ fn gpu_neutral_three_way_leaves_negative_and_hdr_values() {
     let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).expect("effect image");
     let (worst, flips) = compare(&px, &gpu);
     assert!(worst <= EXACT && flips == 0.0, "the GPU changed a neutral corrector's input: {worst:.2e}, {flips:.4} of the values");
+}
+
+/// Median picks the same value as the CPU bit for bit, in the CPU's `total_cmp` order, on
+/// negative, HDR and repeated values.
+#[test]
+fn gpu_median_matches_cpu_bits_on_negative_and_hdr_values() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (13u32, 9u32);
+    let values = [-1.5, -0.5, 0.0, 0.25, 2.0, 1000.0, 0.25, -0.5, 0.0, 3.75, -1.5];
+    let px: Vec<f32> = (0..w * h * 4).map(|i| if i % 4 == 3 { 1.0 } else { values[(i as usize * 7 + i as usize / 5) % values.len()] }).collect();
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    for r in [1.0, 2.0, 5.0] {
+        let op = FxOp::eval(&effect("median", &[("radius", fl(r))]), &cx(Tick::ZERO, 1.0), w as usize, h as usize).expect("median op");
+        let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+        op.apply(&mut cpu);
+        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).expect("effect image");
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&gpu), bits(&cpu.px), "radius {r}");
+    }
 }
 
 #[test]
