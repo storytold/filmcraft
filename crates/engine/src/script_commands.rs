@@ -1,5 +1,6 @@
 //! Commands for native lined scripts. Text import accepts content, not a filesystem path.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use filmcraft_project::{
@@ -707,9 +708,17 @@ fn rebind_take(s: &mut Session, p: &Value) -> Result<Value> {
     if targets.len() > ScriptDocument::MAX_TAKES {
         return Err(bad(cmd, "too many matching candles to reconnect at once"));
     }
-    let confirming = identity.filter(|id| s.project.resolve_media(source).is_some_and(|(_, media, _)| crate::relink::confirms_footage(media.info.kind, *id)));
+    let media = s.project.resolve_media(source);
+    let confirmed = media.zip(identity).is_some_and(|((_, media, _), id)| crate::relink::confirms_footage(media.info.kind, id));
+    // An identity that confirms nothing by itself still holds between clips of one media item.
+    let media_item = media.map(|(id, ..)| id);
+    let siblings: HashSet<ItemId> = targets
+        .iter()
+        .filter_map(|(item, take)| s.project.item(*item)?.as_script()?.take(*take)?.source)
+        .filter(|old| media_item.is_some() && s.project.resolve_media(*old).map(|(id, ..)| id) == media_item)
+        .collect();
     let same_footage = |take: &ScriptTake| {
-        (take.source_identity.is_some() && take.source_identity == confirming)
+        (take.source_identity.is_some() && take.source_identity == identity && (confirmed || take.source.is_some_and(|old| siblings.contains(&old))))
             || (take.source == Some(source) && take.source_identity.is_none() && identity.is_none() && stable_without_fingerprint)
     };
     // Validate the whole recovery before changing any candle, including hidden marks.

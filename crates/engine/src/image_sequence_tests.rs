@@ -378,6 +378,28 @@ fn legacy_first_frame_identity_requires_script_review_even_for_a_move() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A first-frame identity keeps a take's marks on a subclip of the same clip, not on another import.
+#[test]
+fn a_take_keeps_its_marks_only_within_the_clip_a_first_frame_identity_names() {
+    let root = tmp_dir("imgseq-rebind-legacy");
+    let paths = write_frames(&root, "shot_", &[1, 2, 3], "png");
+    let mut s = Session::default();
+    let first = Some(crate::relink::identity_of(&*s.services, &paths[0]).unwrap());
+    let [item, again] = [(); 2].map(|()| {
+        let item = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+        Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().identity = first;
+        item
+    });
+    add_script_mark(&mut s, item);
+    let (script, take) = s.project.items.values().find_map(|i| Some((i.id, i.as_script()?.slates[0].takes[0].id))).unwrap();
+    let subclip = ItemId(s.execute("clip.makeSubclip", json!({"item": item.0})).unwrap()["item"].as_u64().unwrap());
+    let mut rebind = |source: ItemId| s.execute("script.rebindTake", json!({"item": script.0, "take": take.0, "source": source.0}));
+    assert!(rebind(again).is_err());
+    rebind(subclip).unwrap();
+    assert_eq!(s.project.item(script).unwrap().as_script().unwrap().slates[0].takes[0].marks.len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A sequence past the fingerprint's limits is known by its first frame only: a changed first
 /// frame is other footage, an equal one proves nothing, and its files are never deleted.
 #[test]
