@@ -1,0 +1,42 @@
+# craft-design-lint baseline: finding counts per file and rule.
+# `check --baseline` fails when a count rises; regenerate with `check --write-baseline`.
+
+["crates/ui-egui/src/app/prefs.rs"]
+style-mutation = 3
+
+["crates/ui-egui/src/framework.rs"]
+style-mutation = 1
+
+["crates/ui-egui/src/legacy_dropdown.rs"]
+"literal-size/vec2" = 1
+style-mutation = 1
+
+["crates/ui-egui/src/menus.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/panels/export_mode/preview.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/panels/labels.rs"]
+"marker/unused" = 1
+
+["crates/ui-egui/src/panels/media_browser/entries.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/panels/monitor.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/panels/monitor_view.rs"]
+"literal-size/stroke" = 1
+
+["crates/ui-egui/src/panels/scopes/live.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/panels/timeline/clips.rs"]
+"literal-size/stroke" = 1
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/panels/timeline/waveforms.rs"]
+"literal-size/corner-radius" = 1
+"literal-size/font-id" = 1
+"literal-size/vec2" = 1

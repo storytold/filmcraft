@@ -104,6 +104,7 @@ fn the_close_button_of_an_integrated_frame_closes_the_window_through_the_save_pr
 
 /// A window-close save prompt dims the editor behind it without changing its accessible choices or Cancel behavior.
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test names the shade the dialog host paints, which no token of the app holds")]
 fn the_quit_prompt_shades_the_workspace_and_cancel_restores_it() {
     let captions = Captions { family: CaptionFamily::Windows, layout: Layout::default() };
     let mut d = Driver::framed(Some(Frame::Integrated(captions)));

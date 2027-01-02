@@ -118,6 +118,7 @@ Run the checks that apply to the crates you changed. `cargo xtask ci` runs all o
 | Tests | `cargo nextest run --workspace` ([cargo-nextest](https://nexte.st), or `cargo test --workspace`), then `cargo test --workspace --doc` |
 | Layering | `cargo xtask layers` |
 | Assets | `cargo xtask assets` |
+| Shared widgets | `cargo xtask widgets` (`clippy.toml` carries the suite's list of stock egui widgets and raw colours; findings stay at or under `design-lint.baseline.toml`) |
 | wasm | `cargo xtask wasm` (checks every L0–L4 crate, `filmcraft-ui-egui` and `filmcraft-web` for `wasm32-unknown-unknown`) |
 | All of the above | `cargo xtask ci` |
 

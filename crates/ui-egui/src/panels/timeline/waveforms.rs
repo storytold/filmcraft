@@ -409,6 +409,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         return;
     }
     let fill = face.fill.0;
+    #[expect(clippy::disallowed_methods, reason = "the colour is data: the clip's own colour at half brightness")]
     let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
     let style = Waveform { body, shown, col, dynamic: app.ui.extras.dynamic_waveforms, boost_quiet: app.session.prefs.timeline.boost_quiet_waveforms };
     // A live edit can change source timing or volume without changing the project's snapshot.
@@ -423,6 +424,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     // channel label box
     let cb = Rect::from_min_size(pos2(body.min.x + 3.0, body.max.y - 11.0), vec2(8.0, 9.0));
     if body.width() > 30.0 {
+        #[expect(clippy::disallowed_methods, reason = "the box is drawn over a clip's own colour, alike in every theme")]
         cx.data_shapes([Shape::rect_filled(cb, 1.0, Color32::from_black_alpha(160))]);
         cx.painter.text(cb.center(), Align2::CENTER_CENTER, "1", FontId::proportional(7.5), cx.ink());
     }

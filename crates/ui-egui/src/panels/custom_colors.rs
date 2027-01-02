@@ -64,6 +64,7 @@ pub(crate) fn items(app: &FilmcraftApp, params: &serde_json::Value, prefix: &str
         let mut command = params.clone();
         command["label"] = json!(hex);
         let [r, g, b] = color.0;
+        #[expect(clippy::disallowed_methods, reason = "the colour is data: a label colour the user saved")]
         let swatch = egui::Color32::from_rgb(r, g, b);
         nodes.push(Item::new(CommandRef::with_params("edit.label", command), name(app, color)).swatch(swatch).key(format!("{prefix}.custom.{hex}")).into());
     }

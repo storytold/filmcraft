@@ -202,13 +202,15 @@ impl StackDialog for PaletteManagerDialog {
                         .show_items(ui, &rows, &mut |at, _| {
                             let entry = &self.entries[*at];
                             let [r, g, b] = entry.color.0;
+                            #[expect(clippy::disallowed_methods, reason = "the colour is data: a colour saved in the project")]
+                            let swatch = egui::Color32::from_rgb(r, g, b);
                             let hex = entry.color.hex();
                             let (row, edit_at, remove_at) = (*at, &edit_at, &remove_at);
                             ListRow::new(entry.name.clone())
                                 .automation_key(format!("palette.row.{hex}"))
                                 .thumb(ThumbSize::Small, move |cx, rect| {
                                     let radius = UiTokens::corner(cx.style_cx().tokens.shape.radius.sm);
-                                    cx.with_draw(|draw| draw.swatch_well(rect, radius, WellFill::Color(egui::Color32::from_rgb(r, g, b).into())));
+                                    cx.with_draw(|draw| draw.swatch_well(rect, radius, WellFill::Color(swatch.into())));
                                 })
                                 .thumb_key(format!("palette.swatch.{hex}"))
                                 // Edit and Remove are buttons right after the name, Edit first, as production's; the trailing
