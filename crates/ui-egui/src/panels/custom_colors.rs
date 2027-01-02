@@ -172,19 +172,18 @@ impl StackDialog for AddCustomColorDialog {
             ColorFor::Label(_) => (tl!("Add and apply"), "apply"),
             ColorFor::Marker(_) => (tl!("Add color"), "add"),
         };
-        // The colour the editor opens with is ready to add, as production's; its row read the accepting button, then
-        // Cancel.
+        // The initial color is ready to add; the shared footer determines visual order.
         let buttons = [
-            FooterButton::new(accept, DialogRole::Accept).key(accept_key).enabled(!self.held.is_waiting()).stays_open(true).start_place(0),
-            FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel").start_place(1),
+            FooterButton::new(accept, DialogRole::Accept).key(accept_key).enabled(!self.held.is_waiting()).stays_open(true),
+            FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"),
         ];
-        // Production's was a plain modal: its bold heading at the start, no title bar, and nothing focused.
+        // Inherit the shared header and actions while preserving this color editor's focus behavior.
         let dialog = Dialog::new(tl!("Add Custom Color"))
             .automation_key(key)
             .buttons(buttons)
             .initial_focus(craft::ui::runtime::focus::Initial::Keep)
             .refusal(move || reason.clone());
-        let shown = craft::ui::runtime::env::with_env(ui, plain_modal, |ui| {
+        let shown = craft::ui::runtime::env::with_env(ui, color_modal, |ui| {
             dialog.show(ui, |ui, _| {
                 if let Some(error) = &self.panel_error {
                     Text::new(tlf!("System color picker unavailable: {error}", error)).tone(Tone::Bad).automation_key(format!("{key}.panelError")).show(ui);
@@ -205,11 +204,8 @@ impl StackDialog for AddCustomColorDialog {
     }
 }
 
-/// The look of production's plain egui modals (Add Custom Color, the Project Colors editor): a bold heading at the
-/// start over the body, with no title bar, over the window dimmed behind it.
-pub(crate) fn plain_modal(overrides: &mut craft::ui::runtime::env::Overrides) {
-    overrides.values.set(craft::ui::dialog::DialogHeaderLook::Ruled);
-    overrides.values.set(craft::ui::dialog::DialogTitleAlign::Start);
+/// Color editors share the application dialog chrome and dim the parent beneath them.
+pub(crate) fn color_modal(overrides: &mut craft::ui::runtime::env::Overrides) {
     overrides.values.set(craft::ui::style::ModalBackdrop::Shade(super::dialogs::MODAL_SHADE));
 }
 
