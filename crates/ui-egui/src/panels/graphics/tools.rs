@@ -77,6 +77,10 @@ pub(crate) fn select_tool(app: &mut FilmcraftApp, ctx: &egui::Context, tool: Too
     {
         craft::ui::canvas::ToolHost::new().switch_from(ctx, canvas, &mut app.graphics_tools.pen);
     }
+    // leaving the type tools ends the text they made, so an empty one goes (`session::end`)
+    if !matches!(tool, Tool::Type | Tool::VerticalType) && app.ui.gfx_edit.as_ref().is_some_and(|edit| edit.created.is_some()) {
+        super::session::end(app);
+    }
     app.ui.tool = tool;
     // Shortcuts and commands can switch tools while the rail is hidden.
     let rail = &mut app.ui.tool_rail;

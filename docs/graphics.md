@@ -50,6 +50,14 @@ selected graphic clip whose layer at that place is the same kind (text or shape)
 step. The other selected clips on locked tracks keep their values. Character styles of a
 Type-tool selection stay on the clip being edited.
 
+Typing on the picture lasts while the playhead is on the graphic's clip: moving or playing
+past either end ends the text edit. A text layer the Type tool made that still has no text when
+its edit ends is removed, with the Graphic clip made for it, and leaves no undo or redo step. If another
+edit came after it, the empty layer is deleted as an undo step of its own, and that edit and the
+selection stay; its clip stays too when another clip is linked to it. A layer on a locked track is
+left as it is. Begin Text Editing and `ui.set {"gfxEdit": …}` answer an error when the playhead is
+not on the graphic's clip.
+
 ### Point text and paragraph text
 
 A text layer is one of two types, as in Premiere Pro (behaviour observed in Premiere Pro 26):
