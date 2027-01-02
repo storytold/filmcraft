@@ -48,6 +48,18 @@ pub const DIR_OPTS: &[&str] = &["From North", "From East", "From South", "From W
 const STRETCH_DIRECTIONS: &[&str] = &[DIR_OPTS[0], DIR_OPTS[1], DIR_OPTS[2], DIR_OPTS[3], "Custom"];
 /// Direction index that enables Stretch Wipe's angle.
 pub const STRETCH_CUSTOM: u32 = 4;
+/// Cross Dissolve's Mix: Eased (index 0, the default of a new instance) mixes the encoded pictures
+/// along the Ease In / Ease Out curve as Premiere 26 does; Straight (Linear Light) is the mix every
+/// Cross Dissolve had before #4477, a straight line in linear light that ignores the eases.
+pub const CROSS_DISSOLVE_MIX_OPTS: &[&str] = &["Eased", "Straight (Linear Light)"];
+
+/// Whether Cross Dissolve instance `effect` uses the eased mix. An instance saved before #4477 has
+/// no Mix and keeps the straight linear-light mix (`EffectInstance::missing_value`), so opening a
+/// saved project never changes its picture; only an explicit Eased opts it in.
+pub fn cross_dissolve_eased(effect: &crate::EffectInstance) -> bool {
+    effect.effect == "cross_dissolve" && effect.f64_at("mix", filmcraft_time::Tick::ZERO) == 0.0
+}
+
 /// Only an explicit perspective style opts a Plateau Wipe into projection.
 /// Earlier projects and presets have no style field.
 pub fn plateau_lift(effect: &crate::EffectInstance) -> bool {
@@ -178,7 +190,15 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             m,
             vec![colour("burn_color", "Burn Color", [0.0, 0.0, 0.0, 1.0]), num("softness", "Softness", 25.0, 100.0, "%"), seed()],
         ),
-        tr("cross_dissolve", "Cross Dissolve", DISSOLVE, m, vec![]),
+        // Mix: Eased (Premiere 26: Ease In / Ease Out of the Visual Curve Editor, 34 each by
+        // default) or the straight linear-light mix of instances saved before #4477
+        tr(
+            "cross_dissolve",
+            "Cross Dissolve",
+            DISSOLVE,
+            m,
+            vec![ch("mix", "Mix", CROSS_DISSOLVE_MIX_OPTS, 0), num("ease_in", "Ease In", 34.0, 100.0, ""), num("ease_out", "Ease Out", 34.0, 100.0, "")],
+        ),
         tr("dip_to_black", "Dip to Black", DISSOLVE, m, vec![]),
         tr("dip_to_color", "Dip to Color", DISSOLVE, m, vec![colour("color", "Color", [0.85, 0.2, 0.2, 1.0]), num("hold", "Hold", 0.0, 90.0, "%")]),
         tr("dip_to_white", "Dip to White", DISSOLVE, m, vec![]),

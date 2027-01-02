@@ -584,12 +584,19 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
         return Err(Error::NoSequence(sequence));
     }
     if format == Format::Aaf {
-        return aaf::export(project, sequence, &aaf::AafOptions { name: opts.name.clone(), ..Default::default() });
+        let (bytes, mut report) = aaf::export(project, sequence, &aaf::AafOptions { name: opts.name.clone(), ..Default::default() })?;
+        timeline_model::warn_straight_cross_dissolve_export(project, sequence, &mut report);
+        return Ok((bytes, report));
     }
     if format == Format::Omf {
-        return omf::export(project, sequence, &omf::OmfOptions { name: opts.name.clone(), ..Default::default() });
+        let (bytes, mut report) = omf::export(project, sequence, &omf::OmfOptions { name: opts.name.clone(), ..Default::default() })?;
+        timeline_model::warn_straight_cross_dissolve_export(project, sequence, &mut report);
+        return Ok((bytes, report));
     }
     let mut report = Report::default();
+    if format != Format::Otio {
+        timeline_model::warn_straight_cross_dissolve_export(project, sequence, &mut report);
+    }
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
         Format::Fcp7Xml => timeline_model::export_fcp7(project, sequence, opts, &mut report)?,
@@ -606,6 +613,7 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
 pub fn export_edl_per_track(project: &Project, sequence: ItemId, opts: &ExportOptions) -> Result<(Vec<(String, Vec<u8>)>, Report)> {
     let seq = project.sequence(sequence).ok_or(Error::NoSequence(sequence))?;
     let mut report = Report::default();
+    timeline_model::warn_straight_cross_dissolve_export(project, sequence, &mut report);
     let mut out = Vec::new();
     for (i, t) in seq.video_tracks.iter().enumerate() {
         if t.items.is_empty() {

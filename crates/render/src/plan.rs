@@ -246,8 +246,14 @@ fn cpu_frame(img: crate::Image) -> Arc<VideoFrame> {
     Arc::new(VideoFrame::rgba_f32(img.w as u32, img.h as u32, img.px))
 }
 
-fn simple_transition(id: &str) -> bool {
-    matches!(id, "cross_dissolve" | "dip_to_black" | "dip_to_white")
+/// Transitions the layered plan draws itself as weighted layers (a straight mix in linear light).
+/// Cross Dissolve is one only with Mix Straight (Linear Light), as every instance saved before
+/// #4477 has; an Eased one renders on the CPU, which mixes the encoded pictures (#4477).
+pub(crate) fn simple_transition(e: &filmcraft_project::EffectInstance) -> bool {
+    match e.effect.as_str() {
+        "cross_dissolve" => !filmcraft_project::vtransition::cross_dissolve_eased(e),
+        id => matches!(id, "dip_to_black" | "dip_to_white"),
+    }
 }
 
 /// Transitions the GPU compositor draws from two isolated clip textures.
@@ -377,7 +383,7 @@ pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32,
             continue;
         }
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {
-            if !simple_transition(&trn.effect.effect) && !gpu_transition(&trn.effect.effect) {
+            if !simple_transition(&trn.effect) && !gpu_transition(&trn.effect.effect) {
                 return false;
             }
             if [trn.from, trn.to].into_iter().flatten().filter_map(|c| tr.item(c)).any(adjustment) {
@@ -501,7 +507,7 @@ fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick,
         && (nested.settings.width, nested.settings.height) == (seq.settings.width, seq.settings.height)
         && layered_at(project, nested, ft, scale, caps)
         && !nested.video_tracks.iter().any(|tr| tr.enabled && tr.item_at(ft).is_some_and(|i| i.enabled && is_adjustment(project, i)))
-        && !nested.video_tracks.iter().any(|tr| tr.enabled && tr.transitions.iter().any(|t| t.range().contains(ft) && !simple_transition(&t.effect.effect)))
+        && !nested.video_tracks.iter().any(|tr| tr.enabled && tr.transitions.iter().any(|t| t.range().contains(ft) && !simple_transition(&t.effect)))
         && nested.video_tracks.iter().filter(|tr| tr.enabled).all(|tr| {
             tr.transitions.iter().any(|x| x.range().contains(ft))
                 || tr.item_at(ft).filter(|i| i.enabled).is_none_or(|i| crate::opacity_blend(i, i.effect_time_at(ft)).1 == Blend::Normal)

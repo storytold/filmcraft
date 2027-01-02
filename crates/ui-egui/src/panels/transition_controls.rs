@@ -283,6 +283,13 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "mosaic_transition" && !mosaic_row(&x, pd.id) {
                 continue;
             }
+            // the eases shape only an Eased Cross Dissolve (a Straight one, as saved before #4477, ignores them)
+            if x.effect.effect == "cross_dissolve"
+                && matches!(pd.id, "ease_in" | "ease_out")
+                && !filmcraft_project::vtransition::cross_dissolve_eased(&x.effect)
+            {
+                continue;
+            }
             if radial && ((iris && pd.id == "corner") || (!iris && matches!(pd.id, "center" | "angle" | "roundness"))) {
                 continue;
             }
