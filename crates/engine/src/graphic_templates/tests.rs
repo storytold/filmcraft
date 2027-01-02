@@ -600,6 +600,61 @@ fn caption_font_style_is_upgraded_listed_and_replaced() {
     assert_eq!((st.font.as_str(), st.font_style.as_str()), ("Noto Serif", "Bold"));
 }
 
+/// #2476: a caption moved by its track's offset stays where it was drawn when it becomes a graphic, and an
+/// offset past the frame's edge does not put the graphic outside the frame.
+#[test]
+fn caption_offset_is_upgraded() {
+    let position = |offset: [f64; 2]| {
+        let mut s = demo("gt-caption-offset");
+        s.execute("captions.add", json!({"text": "Moved", "seconds": 600, "durationSeconds": 2})).unwrap();
+        s.execute("captions.setStyle", json!({"offsetX": offset[0], "offsetY": offset[1]})).unwrap();
+        let r = s.execute("graphics.upgradeCaption", json!({})).unwrap();
+        let settings = &s.active_sequence().unwrap().settings;
+        let (w, h) = (f64::from(settings.width), f64::from(settings.height));
+        let it = item(&s, ClipId(r["clips"][0].as_u64().unwrap()));
+        match it.effects.iter().find(|e| e.effect == "graphic_text").unwrap().param("position").unwrap().value {
+            ParamValue::Vec2(at) => (at.x / w, at.y / h),
+            ref other => panic!("{other:?}"),
+        }
+    };
+    let (base, moved, past) = (position([0.0, 0.0]), position([0.1, -0.2]), position([1.0, -1.0]));
+    assert!((moved.0 - base.0 - 0.1).abs() < 1e-3 && (moved.1 - base.1 + 0.2).abs() < 1e-3, "{base:?} to {moved:?}");
+    assert!(past.0 > moved.0 && past.0 < 1.0 && past.1 < moved.1 && past.1 > 0.0, "{past:?} is inside the frame");
+}
+
+/// #2476: an offset past the frame's edges leaves the whole graphic in the frame: what is painted of it, its background
+/// box and outline included, is as large there as without an offset.
+#[test]
+fn an_upgraded_caption_is_whole_at_the_frame_edges() {
+    // the lines of Noto Serif are taller than those of the default font
+    for style in [
+        json!({"font": "Noto Serif", "fontStyle": "Regular", "size": 54}),
+        json!({"font": "Noto Serif", "fontStyle": "Regular", "size": 54, "background": false, "outline": 12}),
+    ] {
+        let painted = |offset: [f64; 2]| {
+            let mut s = demo("gt-caption-edges");
+            s.execute("captions.add", json!({"text": "First\nSecond\nThird", "seconds": 600, "durationSeconds": 2})).unwrap();
+            s.execute("captions.setStyle", style.clone()).unwrap();
+            s.execute("captions.setStyle", json!({"offsetX": offset[0], "offsetY": offset[1]})).unwrap();
+            let r = s.execute("graphics.upgradeCaption", json!({})).unwrap();
+            let it = item(&s, ClipId(r["clips"][0].as_u64().unwrap()));
+            let (w, h) = canvas(&s);
+            let mut img = filmcraft_render::image::Image::new(w as usize, h as usize);
+            filmcraft_render::graphic_clip::render_graphic(&it, it.source_in, (w, h), &filmcraft_geom::Affine::IDENTITY, &mut img);
+            let at = (0..img.w * img.h).filter(|j| img.px[j * 4 + 3] > 0.0).map(|j| (j % img.w, j / img.w));
+            at.fold([usize::MAX, usize::MAX, 0, 0], |b, (x, y)| [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)])
+        };
+        let size = |b: [usize; 4]| (b[2] - b[0], b[3] - b[1]);
+        let base = painted([0.0, 0.0]);
+        for offset in [[-1.0, -1.0], [1.0, 1.0]] {
+            let b = painted(offset);
+            let (got, want) = (size(b), size(base));
+            assert!(got.0.abs_diff(want.0) <= 1 && got.1.abs_diff(want.1) <= 1, "{style} at {offset:?}: {got:?} painted, not {want:?}");
+            assert_eq!((b[0] < base[0], b[1] < base[1]), (offset[0] < 0.0, offset[1] < 0.0), "it moved towards the edge: {base:?} to {b:?}");
+        }
+    }
+}
+
 #[test]
 fn source_graphics_share_edits() {
     let mut s = demo("gt-source");

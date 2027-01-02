@@ -96,6 +96,10 @@ pub struct CaptionStyle {
     /// Font style within the family (`Regular`, `Medium`, `SemiBold`, `Bold Italic`…), resolved
     /// like graphic text: the nearest weight when the family has no face of that name.
     pub font_style: String,
+    /// How far the captions move from the place their alignment, anchor and margin give them:
+    /// `[x, y]` as fractions of the frame's width and height, -1 to 1 (positive: right, down).
+    /// They stop at the frame's edges.
+    pub offset: [f32; 2],
 }
 
 impl Default for CaptionStyle {
@@ -113,6 +117,7 @@ impl Default for CaptionStyle {
             outline: 0.0,
             outline_color: [0, 0, 0, 255],
             font_style: "SemiBold".into(),
+            offset: [0.0, 0.0],
         }
     }
 }

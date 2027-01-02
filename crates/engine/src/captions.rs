@@ -159,6 +159,7 @@ fn normalize_style(mut style: CaptionStyle) -> Option<CaptionStyle> {
         || !style.margin.is_finite()
         || !style.line_spacing.is_finite()
         || !style.outline.is_finite()
+        || !style.offset.iter().all(|v| v.is_finite())
     {
         return None;
     }
@@ -166,6 +167,7 @@ fn normalize_style(mut style: CaptionStyle) -> Option<CaptionStyle> {
     style.margin = style.margin.clamp(0.0, 0.45);
     style.line_spacing = style.line_spacing.clamp(0.8, 4.0);
     style.outline = style.outline.clamp(0.0, 40.0);
+    style.offset = style.offset.map(|v| v.clamp(-1.0, 1.0));
     Some(style)
 }
 
@@ -451,7 +453,7 @@ fn track_json(s: &Session, t: &CaptionTrack, index: usize) -> Value {
             "background": t.style.background, "backgroundColor": hex(t.style.background_color),
             "align": format!("{:?}", t.style.align).to_lowercase(), "anchor": format!("{:?}", t.style.anchor).to_lowercase(),
             "margin": t.style.margin, "lineSpacing": t.style.line_spacing, "outline": t.style.outline, "outlineColor": hex(t.style.outline_color),
-            "fontStyle": t.style.font_style,
+            "fontStyle": t.style.font_style, "offsetX": t.style.offset[0], "offsetY": t.style.offset[1],
         },
         "captions": t.captions.iter().map(|c| caption_json(s, c)).collect::<Vec<_>>(),
     })
@@ -623,7 +625,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Caption Track Style",
             &[],
             None,
-            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"reset":bool?}"##,
+            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"offsetX":-1..1 (fraction of frame width, right)?,"offsetY":-1..1 (fraction of frame height, down)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"reset":bool?}"##,
             has_caption_track,
             |s, p| {
                 let tid = track_param(s, p).ok_or_else(|| {
@@ -669,6 +671,11 @@ pub fn commands() -> Vec<CommandSpec> {
                     }
                     if let Some(v) = f64_p(&p, "margin") {
                         y.margin = (v as f32).clamp(0.0, 0.45);
+                    }
+                    for (axis, key) in ["offsetX", "offsetY"].into_iter().enumerate() {
+                        if let Some(v) = f64_p(&p, key).filter(|v| v.is_finite()) {
+                            y.offset[axis] = (v as f32).clamp(-1.0, 1.0);
+                        }
                     }
                     if let Some(v) = f64_p(&p, "lineSpacing") {
                         y.line_spacing = (v as f32).clamp(0.8, 4.0);

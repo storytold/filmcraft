@@ -2,7 +2,8 @@
 //!
 //! [`overlay`] lays out the caption showing on a track at a time with the track's
 //! [`CaptionStyle`] (font style, size relative to a 1080-line frame, colour, background box, outline,
-//! alignment, anchor and margin; WebVTT `line:N%` and `align:` cue settings override the style)
+//! alignment, anchor, margin and offset; WebVTT `line:N%` and `align:` cue settings override the
+//! alignment, anchor and margin)
 //! and rasterises it into a small premultiplied linear-light RGBA [`Overlay`] positioned in the
 //! frame. Renderers composite overlays over the finished picture.
 
@@ -112,6 +113,21 @@ fn vtt_overrides(settings: &str) -> (Option<f32>, Option<CaptionAlign>) {
     (line, align)
 }
 
+/// How far a style's `offset` moves a caption block in a `w`×`h` frame, in pixels: the block
+/// (`[left, top, right, bottom]`, its box included) and an `outline` px stroke around it stop at the
+/// frame's edges. A block that already reaches past an edge moves no further that way. An offset
+/// that isn't a finite number counts as 0.
+pub fn offset_shift(offset: [f32; 2], block: [f32; 4], outline: f32, w: f32, h: f32) -> [f32; 2] {
+    let [left, top, right, bottom] = block;
+    let outline = outline.ceil();
+    let along = |offset: f32, start: f32, end: f32, frame: f32| {
+        let want = if offset.is_finite() { offset.clamp(-1.0, 1.0) * frame } else { 0.0 };
+        let (back, ahead) = ((start - outline).max(0.0).floor(), (frame - outline - end).max(0.0).floor());
+        want.clamp(-back, ahead)
+    };
+    [along(offset[0], left, right, w), along(offset[1], top, bottom, h)]
+}
+
 /// Lay out and rasterise one caption for a `w`×`h` frame.
 pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> Option<Overlay> {
     if w == 0 || h == 0 {
@@ -157,6 +173,11 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
         })
         .collect();
     let outline = (style.outline * scale).clamp(0.0, MAX_OUTLINE_RADIUS);
+    let left = xs.iter().fold(f32::MAX, |m, x| m.min(x - pad_x));
+    let right = xs.iter().zip(&widths).fold(f32::MIN, |m, (x, lw)| m.max(x + lw + pad_x));
+    let [dx, dy] = offset_shift(style.offset, [left, top, right, top + block_h], outline, w as f32, h as f32);
+    let top = (top + dy).round();
+    let xs: Vec<f32> = xs.into_iter().map(|x| x + dx).collect();
     let grow = outline.ceil() + 1.0;
     let bx0 = xs.iter().zip(&widths).map(|(x, _)| x - pad_x - grow).fold(f32::MAX, f32::min).floor();
     let bx1 = xs.iter().zip(&widths).map(|(x, lw)| x + lw + pad_x + grow).fold(f32::MIN, f32::max).ceil();
@@ -379,6 +400,59 @@ mod tests {
             let want = 540.0 - 0.08 * 540.0;
             assert!((bottom - want).abs() <= 0.5, "outline {outline}: the box ends at {bottom}, the margin says {want}");
         }
+    }
+
+    /// The painted pixels' bounds in the frame: left, top, right, bottom.
+    fn painted(o: &Overlay) -> [i32; 4] {
+        let at = (0..o.w * o.h).filter(|j| o.px[j * 4 + 3] > 0.0).map(|j| (o.x + (j % o.w) as i32, o.y + (j / o.w) as i32));
+        at.fold([i32::MAX, i32::MAX, i32::MIN, i32::MIN], |b, (x, y)| [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)])
+    }
+
+    #[test]
+    fn the_offset_moves_the_block_by_fractions_of_the_frame() {
+        let mut vtt = cap("Hello");
+        vtt.settings = "line:40% align:start".into();
+        for (c, anchor) in [(cap("Hello"), CaptionAnchor::Bottom), (cap("Hello"), CaptionAnchor::Middle), (vtt, CaptionAnchor::Bottom)] {
+            let at = |offset| painted(&render_caption(&c, &CaptionStyle { anchor, offset, ..Default::default() }, 1920, 1080).unwrap());
+            let (base, moved) = (at([0.0, 0.0]), at([0.1, -0.2]));
+            for (i, by) in [192, -216, 192, -216].into_iter().enumerate() {
+                assert!((moved[i] - base[i] - by).abs() <= 1, "{anchor:?} {:?}: {base:?} to {moved:?}", c.settings);
+            }
+        }
+    }
+
+    /// An offset past the frame leaves the caption whole at the edge: its painted size (the outline
+    /// around the text included) is what it is in the middle of the frame.
+    #[test]
+    fn the_offset_stops_the_whole_caption_at_the_frame_edges() {
+        // an outline of 40 is wider than the padding between the text and the edge of its box
+        for (background, outline) in [(true, 0.0f32), (false, 0.0), (true, 40.0), (false, 40.0)] {
+            let at = |offset| {
+                let st = CaptionStyle { anchor: CaptionAnchor::Middle, background, outline, offset, ..Default::default() };
+                painted(&render_caption(&cap("Hj"), &st, 1920, 1080).unwrap())
+            };
+            let size = |b: [i32; 4]| (b[2] - b[0], b[3] - b[1]);
+            let middle = at([0.0, 0.0]);
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let b = at([dx, dy]);
+                let (got, want) = (size(b), size(middle));
+                assert!(
+                    (got.0 - want.0).abs() <= 1 && (got.1 - want.1).abs() <= 1,
+                    "box {background}, outline {outline}, offset {dx} {dy}: {got:?} painted, not {want:?}"
+                );
+                assert_eq!((b[0] < middle[0], b[1] < middle[1]), (dx < 0.0, dy < 0.0), "it moved towards the edge: {middle:?} to {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hostile_offsets_stay_in_the_frame() {
+        let at = |offset, text: &str| render_caption(&cap(text), &CaptionStyle { offset, ..Default::default() }, 640, 360);
+        assert_eq!(at([f32::NAN, f32::INFINITY], "Hello"), at([0.0, 0.0], "Hello"), "not a finite number: no offset");
+        assert_eq!(at([1e30, -1e30], "Hello"), at([1.0, -1.0], "Hello"));
+        // wider and taller than the frame: there is nowhere to move
+        let long = "W".repeat(500) + &"\nW".repeat(100);
+        assert_eq!(at([1.0, -1.0], &long), at([0.0, 0.0], &long));
     }
 
     #[test]

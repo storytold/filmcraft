@@ -440,7 +440,43 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "anchor": name})));
             }
         }
+        offset_controls(ui, tr, actions);
     });
+}
+
+/// How far the track's captions move from their position, in percent of the frame (#2476, #1364). A drag is one edit,
+/// committed where it ends; typing commits when the edit ends.
+fn offset_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions: &mut Vec<(String, Value)>) {
+    let axes = [
+        ("offsetX", tl!("X Offset"), tl!("Move the captions right (or left, below 0), in percent of the frame width")),
+        ("offsetY", tl!("Y Offset"), tl!("Move the captions down (or up, below 0), in percent of the frame height")),
+    ];
+    for ((key, label, tip), stored) in axes.into_iter().zip(tr.style.offset) {
+        // to the one decimal shown, so a stored 0.1 is 10 and not 10.000000149
+        let stored = (f64::from(stored) * 1000.0).round() / 10.0;
+        // a captioned field, which the bar wraps as one member; no output when the bar has not shown it this frame
+        let field = craft::ui::form::Field::new(label)
+            .show(ui, |ui, _| {
+                craft::ui::text::NumberField::new(label, Bind::given(Some(stored)))
+                    .range(-100.0..=100.0)
+                    .scrub_step(0.2)
+                    .fixed_decimals(1)
+                    .unit("%")
+                    .tooltip(tip)
+                    .automation_key(format!("text.captions.style.{key}"))
+                    .show(ui)
+            })
+            .inner;
+        for event in field.iter().flat_map(|out| &out.events) {
+            // a drag back to where it started is no edit (#5479)
+            if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+                && after.is_finite()
+                && *after != stored
+            {
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, key: after / 100.0})));
+            }
+        }
+    }
 }
 
 /// The track's subtitle outline (#5479): a switch, its width and its colour. Off is an outline of 0; turning it on

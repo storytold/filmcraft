@@ -531,6 +531,18 @@ fn set_style_font_style() {
     assert_eq!(s.active_sequence().unwrap().caption_tracks[0].style.font_style, "SemiBold");
 }
 
+/// #2476: the offset is clamped to one frame, each axis keeps its value when only the other is given,
+/// and `captions.list` reports both.
+#[test]
+fn set_style_offset() {
+    let mut s = demo();
+    s.execute("captions.add", json!({"text": "Moved", "seconds": 1.0})).unwrap();
+    s.execute("captions.setStyle", json!({"offsetX": 0.25, "offsetY": -3.0})).unwrap();
+    s.execute("captions.setStyle", json!({"offsetX": -0.5})).unwrap();
+    let style = s.execute("captions.list", json!({})).unwrap()["tracks"][0]["style"].clone();
+    assert_eq!((style["offsetX"].as_f64(), style["offsetY"].as_f64()), (Some(-0.5), Some(-1.0)));
+}
+
 /// The caption track language reaches TTML, and import can set it (#4025).
 #[test]
 fn caption_track_language_survives_import_and_ttml_export() {

@@ -150,8 +150,9 @@ fn caption_outline_controls_edit_only_the_active_tracks_style() {
     assert_eq!(d.track(other)["style"], other_style, "the other track's style is untouched");
 }
 
-/// A drag on the size or the outline width (#5479) commits once, on release, the value where the pointer ended, also
-/// when the pointer rested before the release; a drag back to its start and an Escaped drag change nothing.
+/// A drag on the size, the outline width (#5479) or an offset (#2476) commits once, on release, the value where the
+/// pointer ended, also when the pointer rested before the release; a drag back to its start and an Escaped drag change
+/// nothing. No drag changes another setting of the style.
 #[test]
 fn caption_style_drags_commit_once_on_release() {
     let mut d = Driver::demo();
@@ -160,12 +161,21 @@ fn caption_style_drags_commit_once_on_release() {
     d.exec("captions.add", json!({"track": track, "seconds": 0, "durationSeconds": 1, "text": "First"}));
     d.click("text.tab.Captions");
     d.click("text.captions.style.outline");
+    // the two offsets differ, so a drag of one that also set the other would show
+    d.exec("captions.setStyle", json!({"track": track, "offsetY": 0.25}));
     d.frames(3);
-    for (id, key) in [("text.captions.style.outlineWidth", "outline"), ("text.captions.style.size", "size")] {
+    for (id, key) in [
+        ("text.captions.style.outlineWidth", "outline"),
+        ("text.captions.style.size", "size"),
+        ("text.captions.style.offsetX", "offsetX"),
+        ("text.captions.style.offsetY", "offsetY"),
+    ] {
+        reveal_in_panel(&mut d, id);
         let value = |d: &mut Driver| d.track(track)["style"][key].as_f64().unwrap();
         let undo = |d: &mut Driver| d.app().session.history.undo.len();
         let [x, y, w, h] = d.expect_rect(id);
         let at = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
+        let mut expected = d.track(track)["style"].clone();
         let (before, steps) = (value(&mut d), undo(&mut d));
         // a drag that comes back to where it started changes nothing
         pointer_drag_path(&mut d, at, &[20.0, 45.0, 20.0, 0.0], 2, false);
@@ -184,7 +194,53 @@ fn caption_style_drags_commit_once_on_release() {
         pointer_drag_path(&mut d, at, &[45.0], 3, false);
         let direct = value(&mut d) - committed;
         assert!((dragged - direct).abs() < dragged * 0.1, "{key}: the drag commits {dragged}, a direct move to its end changes the value by {direct}");
+        let style = d.track(track)["style"].clone();
+        expected[key] = style[key].clone();
+        assert_eq!(style, expected, "{key}: the rest of the style stays as it was");
     }
+}
+
+/// #2476, #1364: a percentage typed key by key into an offset field moves the track's captions once, when the edit
+/// ends, and leaves the other axis alone; the same percentage typed again is no edit, nor is typing ended by Escape. An
+/// arrow key is one edit.
+#[test]
+fn a_typed_caption_offset_commits_once() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let track = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+    d.exec("captions.add", json!({"track": track, "seconds": 0, "durationSeconds": 1, "text": "First"}));
+    d.click("text.tab.Captions");
+    d.frames(3);
+    // once, before the field has the focus: a focused number field takes the wheel this turns, which is an edit
+    reveal_in_panel(&mut d, "text.captions.style.offsetY");
+    let steps = d.app().session.history.undo.len();
+    for pass in ["first", "second"] {
+        d.click("text.captions.style.offsetY");
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        for key in ["-", "2", "5"] {
+            d.ok("ui.type", json!({"text": key}));
+            d.frames(2);
+        }
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        let style = d.track(track)["style"].clone();
+        assert_eq!((style["offsetX"].as_f64(), style["offsetY"].as_f64()), (Some(0.0), Some(-0.25)), "{pass} time typed");
+        assert_eq!(d.app().session.history.undo.len(), steps + 1, "{pass} time typed");
+    }
+    let state = |d: &mut Driver| (d.track(track)["style"]["offsetY"].as_f64().unwrap(), d.app().session.history.undo.len());
+    d.click("text.captions.style.offsetY");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "7"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert_eq!(state(&mut d), (-0.25, steps + 1), "Escape drops the typed value");
+    d.click("text.captions.style.offsetY");
+    d.ok("ui.key", json!({"key": "ArrowUp"}));
+    d.frames(3);
+    let (stepped, undo) = state(&mut d);
+    assert!(stepped > -0.25, "an arrow key steps the offset: {stepped}");
+    assert_eq!(undo, steps + 2, "an arrow key is one undo step");
 }
 
 /// A user scrubs one style field, then drags another back to its start and drags it again, pressing Escape mid-drag:

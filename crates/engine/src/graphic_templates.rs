@@ -1001,6 +1001,15 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
         if !runs.is_empty() {
             layer.layer = Some(Box::new(LayerExtra { runs, ..Default::default() }));
         }
+        // the track's offset, stopped at the frame's edges as when the caption was drawn, by the size the graphic is
+        // painted at (its line pitch is not the caption's)
+        if let Some(spec) = graphic::eval_layer(&layer, Tick::ZERO, (w, h)) {
+            let pad = spec.appearance.background.map_or(0.0, |(_, pad, _)| f64::from(pad));
+            let [left, top, right, bottom] = layer_bounds(&spec);
+            let block = [left - pad, top - pad, right + pad, bottom + pad].map(|v| v as f32);
+            let [dx, dy] = filmcraft_captions::burn::offset_shift(st.offset, block, (st.outline as f64 * k) as f32, w as f32, h as f32);
+            set(&mut layer, "position", ParamValue::Vec2(Vec2::new(x + f64::from(dx), first_baseline + f64::from(dy))));
+        }
         let name = text.lines().next().unwrap_or("Caption").chars().take(40).collect::<String>();
         let dur = c.duration;
         let q = json!({"time": c.start.0});
