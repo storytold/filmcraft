@@ -389,14 +389,20 @@ fn format_description(info: &StreamInfo) -> std::result::Result<CFRetained<CMFor
 
 /// A `CMVideoFormatDescription` from an `avcC` / `hvcC` parameter set record.
 fn format_description_nal(info: &NalStreamInfo) -> std::result::Result<CFRetained<CMFormatDescription>, String> {
+    if info.parameter_sets.is_empty() {
+        return Err("no parameter sets".into());
+    }
+    if info.parameter_sets.iter().any(Vec::is_empty) {
+        return Err("empty parameter set".into());
+    }
     let mut ptrs: Vec<NonNull<u8>> = Vec::with_capacity(info.parameter_sets.len());
     let mut sizes: Vec<usize> = Vec::with_capacity(info.parameter_sets.len());
     for p in &info.parameter_sets {
-        ptrs.push(NonNull::new(p.as_ptr() as *mut u8).ok_or("empty parameter set")?);
+        ptrs.push(NonNull::from(p.as_slice()).cast());
         sizes.push(p.len());
     }
-    let ptr_array = NonNull::new(ptrs.as_mut_ptr()).ok_or("no parameter sets")?;
-    let size_array = NonNull::new(sizes.as_mut_ptr()).ok_or("no parameter sets")?;
+    let ptr_array = NonNull::from(ptrs.as_mut_slice()).cast();
+    let size_array = NonNull::from(sizes.as_mut_slice()).cast();
     let mut out: *const CMFormatDescription = std::ptr::null();
     let ls = info.length_size as i32;
     // SAFETY: `ptrs` / `sizes` hold `len` valid (pointer, size) pairs into `info.parameter_sets`,
@@ -769,11 +775,8 @@ mod tests {
         assert!(validate_reorder_depth(MAX_REORDER_DEPTH + 1).is_err());
     }
 
-    /// The sample entry's `colr` box is a Media Foundation hint: the pixel format asked of
-    /// VideoToolbox (full-range `420f` or video-range `420v`) stays the bitstream's VUI range.
-    #[test]
-    fn layout_range_follows_the_vui_not_the_container_hint() {
-        let info = NalStreamInfo {
+    fn nal_info() -> NalStreamInfo {
+        NalStreamInfo {
             codec: NalCodec::H264,
             length_size: 4,
             highest_tid: None,
@@ -793,8 +796,27 @@ mod tests {
             )),
             par: (1, 1),
             reorder: 0,
-        };
-        let layout = layout(&StreamInfo::Nal(info)).expect("a layout");
+        }
+    }
+
+    #[test]
+    fn format_description_rejects_empty_parameter_sets_before_core_media() {
+        for codec in [NalCodec::H264, NalCodec::Hevc] {
+            let mut info = NalStreamInfo { codec, ..nal_info() };
+            assert_eq!(format_description_nal(&info).err().as_deref(), Some("no parameter sets"));
+
+            for sets in [vec![vec![]], vec![vec![1], vec![], vec![2]]] {
+                info.parameter_sets = sets;
+                assert_eq!(format_description_nal(&info).err().as_deref(), Some("empty parameter set"));
+            }
+        }
+    }
+
+    /// The sample entry's `colr` box is a Media Foundation hint: the pixel format asked of
+    /// VideoToolbox (full-range `420f` or video-range `420v`) stays the bitstream's VUI range.
+    #[test]
+    fn layout_range_follows_the_vui_not_the_container_hint() {
+        let layout = layout(&StreamInfo::Nal(nal_info())).expect("a layout");
         assert_eq!(layout.pixel_format, NV12_VIDEO, "the VUI says video range");
         assert_eq!(layout.color.range, filmcraft_color::Range::Limited);
     }
