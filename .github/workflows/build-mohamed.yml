@@ -1,0 +1,24 @@
+name: Build Mohamed
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - name: Keep line endings unchanged
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Add the Mohamed menu
+        run: git apply mohamed-menu.patch
+      - name: Build
+        run: |
+          rustup update stable
+          cargo +stable build --release --locked -p filmcraft
+      - uses: actions/upload-artifact@v4
+        with:
+          name: filmcraft-mohamed
+          path: target/release/filmcraft.exe
+          if-no-files-found: error
