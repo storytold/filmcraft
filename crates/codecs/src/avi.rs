@@ -9,7 +9,9 @@
 //!
 //! Audio: PCM (integer and float) straight from the chunks; MPEG audio (MP3, MP2) and AC-3 frames,
 //! which AVI chunks need not follow, are found again across chunk boundaries
-//! ([`craft_media::mpegts::frame_bytes`]) and decoded as packets.
+//! ([`craft_media::mpegts::frame_bytes`]) and decoded as packets. A chunk still loading stops that
+//! scan until a later read; a chunk that cannot be read keeps its size, so later frames stay at
+//! their bytes and, from the stream header's chunk time, at their original times.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -116,15 +118,46 @@ struct AudioState {
     bytes: usize,
 }
 
+/// Packet table of a PCM stream, filled at open from the chunk sizes.
+struct PcmIndex {
+    pieces: Vec<Piece>,
+    first: Vec<usize>,
+    starts: Vec<i64>,
+}
+
 struct AviAudio {
     stream: usize,
     codec: ACodec,
-    /// The pieces of packet `k` are `pieces[first[k]..first[k + 1]]`.
-    pieces: Vec<Piece>,
-    first: Vec<usize>,
-    /// Packet start positions in sample frames.
-    starts: Vec<i64>,
+    pcm: Option<PcmIndex>,
+    /// Framed streams keep the scan so a chunk still loading at open can be added later.
+    framed: Option<Mutex<FramedScan>>,
+    /// `dwStart` in sample frames.
+    delay: i64,
     state: Mutex<AudioState>,
+}
+
+impl AviAudio {
+    fn starts(&self) -> Vec<i64> {
+        if let Some(pcm) = &self.pcm {
+            return pcm.starts.clone();
+        }
+        if let Some(framed) = &self.framed {
+            let scan = framed.lock().unwrap_or_else(|e| e.into_inner());
+            return scan.starts.iter().map(|&s| s.saturating_add(self.delay)).collect();
+        }
+        Vec::new()
+    }
+
+    fn packet_table(&self) -> (Vec<Piece>, Vec<usize>) {
+        if let Some(pcm) = &self.pcm {
+            return (pcm.pieces.clone(), pcm.first.clone());
+        }
+        if let Some(framed) = &self.framed {
+            let scan = framed.lock().unwrap_or_else(|e| e.into_inner());
+            return (scan.pieces.clone(), scan.first.clone());
+        }
+        (Vec::new(), Vec::new())
+    }
 }
 
 pub struct AviSource {
@@ -160,75 +193,238 @@ fn random_access(data: &[u8], hevc: bool) -> bool {
 /// the samples each frame decodes to. Bytes that start no frame are skipped (resynchronisation).
 const MAX_FRAMED_AUDIO_SCAN_BYTES: u64 = 256 << 20;
 
-fn split_frames(
-    file: &AviFile,
-    bytes: &crate::Src,
-    s: usize,
-    ts: &craft_media::mpegts::Codec,
-) -> (Vec<Piece>, Vec<usize>, Vec<u32>, Option<craft_media::mpegts::FrameInfo>) {
-    let Some(st) = file.streams.get(s) else { return Default::default() };
-    // AVI indexes can reference the same physical chunk repeatedly. Keep header scanning bounded
-    // by both the source itself and a practical absolute limit before issuing those repeated reads.
-    let budget = bytes.0.len().saturating_mul(4).min(MAX_FRAMED_AUDIO_SCAN_BYTES);
-    // chunk start positions in the concatenated stream
-    let mut at = Vec::with_capacity(st.chunks.len());
-    let mut total = 0usize;
-    for c in &st.chunks {
-        at.push(total);
-        total = total.saturating_add(c.size as usize);
-        if total as u64 > budget {
-            return Default::default();
-        }
+fn avi_would_block(e: &craft_media::avi::Error) -> bool {
+    matches!(e, craft_media::avi::Error::Io(err) if err.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+/// Samples the stream header times one audio chunk as (`rate / scale` chunks a second).
+fn chunk_samples(sample_rate: u32, scale: u32, rate: u32) -> i64 {
+    if rate == 0 {
+        return 0;
     }
-    let locate = |pos: usize| -> Option<(usize, usize)> {
-        let k = at.partition_point(|&a| a <= pos).checked_sub(1)?;
-        Some((k, pos - at.get(k)?))
-    };
-    let (mut pieces, mut first, mut samples) = (Vec::new(), Vec::new(), Vec::new());
-    let mut info = None;
-    // a sliding window over the chunks: `win` holds the stream from `base`
-    let (mut win, mut base, mut next) = (Vec::<u8>::new(), 0usize, 0usize);
-    let mut pos = 0usize;
-    while pos < total {
-        // keep at least a header's worth (and the frame, when we know its length) in the window
-        while win.len() < (pos - base) + 4096 && next < st.chunks.len() {
-            win.extend(file.read_chunk(&bytes, s, next).unwrap_or_default());
-            next += 1;
-        }
-        let Some(here) = win.get(pos - base..) else { break };
-        match craft_media::mpegts::frame_bytes(ts, here) {
-            Some(n) if pos + n <= total => {
-                let fi = craft_media::mpegts::frame_info(ts, here);
-                if info.is_none() {
-                    info = fi;
-                }
-                let k = fi.map_or(0, |f| f.samples);
-                first.push(pieces.len());
-                let mut p = pos;
-                while p < pos + n {
-                    let Some((c, off)) = locate(p) else { break };
-                    let len = (st.chunks.get(c).map_or(0, |ch| ch.size as usize) - off).min(pos + n - p);
-                    if len == 0 {
-                        break;
-                    }
-                    pieces.push((c, off, len));
-                    p += len;
-                }
-                samples.push(k);
-                pos += n;
+    i64::try_from(i128::from(sample_rate).saturating_mul(i128::from(scale)) / i128::from(rate)).unwrap_or(0)
+}
+
+fn stream_duration(st: &craft_media::avi::Stream) -> Tick {
+    if st.rate == 0 { Tick::ZERO } else { Tick::from_rational(i64::from(st.length), i64::from(st.scale), i64::from(st.rate)) }
+}
+
+/// Incremental scan of MPEG audio or AC-3 frames across an AVI stream's chunks.
+///
+/// A chunk still being fetched stops the scan without dropping later frames: the next audio
+/// read continues from here. A chunk that cannot be read keeps its size as zeros, so frames
+/// wholly in later readable chunks stay at their byte offsets, and the stream header's chunk
+/// timing keeps those frames at their original times.
+struct FramedScan {
+    stream: usize,
+    ts: craft_media::mpegts::Codec,
+    at: Vec<usize>,
+    sizes: Vec<usize>,
+    total: usize,
+    win: Vec<u8>,
+    base: usize,
+    next: usize,
+    pos: usize,
+    pieces: Vec<Piece>,
+    first: Vec<usize>,
+    starts: Vec<i64>,
+    info: Option<craft_media::mpegts::FrameInfo>,
+    clock: i64,
+    missing: Vec<bool>,
+    gap_accounted: usize,
+    chunk_samples: i64,
+    done: bool,
+    over_budget: bool,
+}
+
+impl FramedScan {
+    fn new(file: &AviFile, bytes: &crate::Src, s: usize, ts: craft_media::mpegts::Codec, sample_rate: u32) -> Self {
+        let empty = Self {
+            stream: s,
+            ts: ts.clone(),
+            at: Vec::new(),
+            sizes: Vec::new(),
+            total: 0,
+            win: Vec::new(),
+            base: 0,
+            next: 0,
+            pos: 0,
+            pieces: Vec::new(),
+            first: Vec::new(),
+            starts: Vec::new(),
+            info: None,
+            clock: 0,
+            missing: Vec::new(),
+            gap_accounted: 0,
+            chunk_samples: 0,
+            done: true,
+            over_budget: false,
+        };
+        let Some(st) = file.streams.get(s) else { return empty };
+        // AVI indexes can reference the same physical chunk repeatedly. Keep header scanning bounded
+        // by both the source itself and a practical absolute limit before issuing those repeated reads.
+        let budget = bytes.0.len().saturating_mul(4).min(MAX_FRAMED_AUDIO_SCAN_BYTES);
+        let mut at = Vec::with_capacity(st.chunks.len());
+        let mut sizes = Vec::with_capacity(st.chunks.len());
+        let mut total = 0usize;
+        for c in &st.chunks {
+            at.push(total);
+            sizes.push(c.size as usize);
+            total = total.saturating_add(c.size as usize);
+            if total as u64 > budget {
+                return Self { over_budget: true, ..empty };
             }
-            _ if here.len() < 8 && next >= st.chunks.len() => break,
-            _ => pos += 1,
         }
-        // Drop what is behind, once it is at least half the window: draining a few KiB at a time
-        // from one huge chunk would move the rest of it again every time.
-        if pos - base > 1 << 16 && (pos - base) * 2 >= win.len() {
-            let cut = pos - base;
-            win.drain(..cut.min(win.len()));
-            base += cut;
+        Self {
+            stream: s,
+            ts,
+            missing: vec![false; st.chunks.len()],
+            chunk_samples: chunk_samples(sample_rate, st.scale, st.rate),
+            at,
+            sizes,
+            total,
+            done: total == 0,
+            over_budget: false,
+            ..empty
         }
     }
-    (pieces, first, samples, info)
+
+    fn locate(&self, pos: usize) -> Option<(usize, usize)> {
+        let k = self.at.partition_point(|&a| a <= pos).checked_sub(1)?;
+        Some((k, pos - self.at.get(k)?))
+    }
+
+    fn account_gaps(&mut self, new_pos: usize) {
+        while self.gap_accounted < self.missing.len() {
+            let k = self.gap_accounted;
+            let end = self.at.get(k).copied().unwrap_or(0).saturating_add(self.sizes.get(k).copied().unwrap_or(0));
+            if new_pos < end {
+                break;
+            }
+            if self.missing.get(k).copied().unwrap_or(false) {
+                self.clock = self.clock.saturating_add(self.chunk_samples);
+            }
+            self.gap_accounted += 1;
+        }
+    }
+
+    fn overlaps_missing(&self, from: usize, to: usize) -> bool {
+        let Some((mut c, _)) = self.locate(from) else { return true };
+        while c < self.sizes.len() {
+            let start = self.at.get(c).copied().unwrap_or(0);
+            if start >= to {
+                break;
+            }
+            if self.missing.get(c).copied().unwrap_or(false) {
+                return true;
+            }
+            c += 1;
+        }
+        false
+    }
+
+    fn header_matches(&self, here: &[u8]) -> bool {
+        let Some(known) = self.info else { return true };
+        craft_media::mpegts::frame_info(&self.ts, here).is_some_and(|f| f.sample_rate == known.sample_rate && f.channels == known.channels)
+    }
+
+    /// Fill the window, stopping at a chunk that is still loading. `Ok(false)` means pending.
+    fn fill(&mut self, file: &AviFile, bytes: &crate::Src) -> crate::Result<bool> {
+        while self.win.len() < (self.pos.saturating_sub(self.base)) + 4096 && self.next < self.sizes.len() {
+            match file.read_chunk(bytes, self.stream, self.next) {
+                Ok(data) => {
+                    if let Some(m) = self.missing.get_mut(self.next) {
+                        *m = false;
+                    }
+                    self.win.extend(data);
+                    self.next += 1;
+                }
+                Err(e) if avi_would_block(&e) => return Ok(false),
+                Err(_) => {
+                    if let Some(m) = self.missing.get_mut(self.next) {
+                        *m = true;
+                    }
+                    let n = self.sizes.get(self.next).copied().unwrap_or(0);
+                    self.win.resize(self.win.len().saturating_add(n), 0);
+                    self.next += 1;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn push_frame(&mut self, pos: usize, n: usize, samples: u32) {
+        self.account_gaps(pos);
+        self.first.push(self.pieces.len());
+        let mut p = pos;
+        let end = pos.saturating_add(n);
+        while p < end {
+            let Some((c, off)) = self.locate(p) else { break };
+            let len = (self.sizes.get(c).copied().unwrap_or(0).saturating_sub(off)).min(end - p);
+            if len == 0 {
+                break;
+            }
+            self.pieces.push((c, off, len));
+            p += len;
+        }
+        self.starts.push(self.clock);
+        self.clock = self.clock.saturating_add(i64::from(samples));
+    }
+
+    /// Scan until the stream ends or a chunk is still loading. `Ok(false)` means pending.
+    fn advance(&mut self, file: &AviFile, bytes: &crate::Src) -> crate::Result<bool> {
+        if self.done || self.over_budget {
+            self.done = true;
+            return Ok(true);
+        }
+        while self.pos < self.total {
+            let filled = self.fill(file, bytes)?;
+            let Some(here) = self.win.get(self.pos.saturating_sub(self.base)..) else {
+                if !filled || self.next < self.sizes.len() {
+                    return Ok(false);
+                }
+                break;
+            };
+            if here.len() < 8 && self.next < self.sizes.len() {
+                return Ok(false);
+            }
+            if !filled && here.len() < 8 {
+                return Ok(false);
+            }
+            match craft_media::mpegts::frame_bytes(&self.ts, here) {
+                Some(n) if !filled && here.len() < n => return Ok(false),
+                Some(n) if n > 0 && self.pos + n <= self.total && !self.overlaps_missing(self.pos, self.pos + n) && self.header_matches(here) => {
+                    let fi = craft_media::mpegts::frame_info(&self.ts, here);
+                    if self.info.is_none() {
+                        self.info = fi;
+                        if let Some(f) = fi
+                            && f.sample_rate > 0
+                            && self.chunk_samples == 0
+                        {
+                            // Header gave no chunk time: one typical frame is the fallback gap.
+                            self.chunk_samples = i64::from(f.samples);
+                        }
+                    }
+                    let k = fi.map_or(0, |f| f.samples);
+                    self.push_frame(self.pos, n, k);
+                    self.pos += n;
+                }
+                _ if here.len() < 8 && self.next >= self.sizes.len() => break,
+                _ => {
+                    self.pos += 1;
+                    self.account_gaps(self.pos);
+                }
+            }
+            if self.pos.saturating_sub(self.base) > 1 << 16 && (self.pos.saturating_sub(self.base)) * 2 >= self.win.len() {
+                let cut = self.pos.saturating_sub(self.base);
+                self.win.drain(..cut.min(self.win.len()));
+                self.base += cut;
+            }
+        }
+        self.account_gaps(self.total);
+        self.done = true;
+        Ok(true)
+    }
 }
 
 impl AviSource {
@@ -348,6 +544,7 @@ impl AviSource {
         // audio: packets and their start positions
         let mut audios = Vec::new();
         let mut audio_streams = Vec::new();
+        let mut framed_header_adur = Tick::ZERO;
         for &s in &astreams {
             let Some(st) = file.streams.get(s) else { continue };
             let mut w = st.audio.clone().unwrap_or_default();
@@ -362,41 +559,34 @@ impl AviSource {
             w.channels = u16::try_from(channels).unwrap_or(u16::MAX);
             let (codec, label) = audio_codec(&w);
             let (mut sample_rate, mut channels) = (sample_rate, channels);
-            let (pieces, first, starts) = match &codec {
+            let delay = (i128::from(st.start) * i128::from(st.scale) * i128::from(sample_rate) / i128::from(st.rate.max(1))) as i64;
+            let (pcm, framed, header_adur) = match &codec {
                 ACodec::Pcm(cfg) => {
                     let block = usize::from(w.block_align.max(1)).max((usize::from(cfg.bits).div_ceil(8)) * channels as usize);
                     let mut t = 0i64;
                     let mut starts = Vec::with_capacity(st.chunks.len());
                     for c in &st.chunks {
-                        starts.push(t);
+                        starts.push(t.saturating_add(delay));
                         t = t.saturating_add((c.size as usize / block) as i64);
                     }
                     let pieces: Vec<Piece> = st.chunks.iter().enumerate().map(|(k, c)| (k, 0, c.size as usize)).collect();
                     let first = (0..pieces.len()).collect();
-                    (pieces, first, starts)
+                    (Some(PcmIndex { pieces, first, starts }), None, None)
                 }
                 ACodec::Framed { ts, .. } => {
-                    let (pieces, first, samples, info) = split_frames(&file, &bytes, s, ts);
-                    if let Some(i) = info {
+                    let mut scan = FramedScan::new(&file, &bytes, s, ts.clone(), sample_rate);
+                    // A pending chunk stops the scan: opening must not wait for every audio chunk.
+                    let _ = scan.advance(&file, &bytes);
+                    if let Some(i) = scan.info {
                         sample_rate = i.sample_rate.max(1);
                         channels = i.channels.max(1);
                     }
-                    let mut t = 0i64;
-                    let starts = samples
-                        .iter()
-                        .map(|&k| {
-                            let s = t;
-                            t = t.saturating_add(i64::from(k));
-                            s
-                        })
-                        .collect();
-                    (pieces, first, starts)
+                    let header = (!scan.done).then(|| stream_duration(st));
+                    (None, Some(Mutex::new(scan)), header)
                 }
-                ACodec::Unsupported(_) => (Vec::new(), Vec::new(), Vec::new()),
+                ACodec::Unsupported(_) => (None, None, None),
             };
-            // a stream that starts late (dwStart, in scale / rate units)
             let delay = (i128::from(st.start) * i128::from(st.scale) * i128::from(sample_rate) / i128::from(st.rate.max(1))) as i64;
-            let starts: Vec<i64> = starts.into_iter().map(|s: i64| s.saturating_add(delay)).collect();
             audio_streams.push(AudioStreamInfo {
                 sample_rate,
                 channels,
@@ -404,7 +594,10 @@ impl AviSource {
                 bits_per_sample: (w.bits_per_sample > 0).then_some(u32::from(w.bits_per_sample)),
             });
             let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
-            audios.push(AviAudio { stream: s, codec, pieces, first, starts, state });
+            audios.push(AviAudio { stream: s, codec, pcm, framed, delay, state });
+            if let Some(d) = header_adur {
+                framed_header_adur = framed_header_adur.max(d);
+            }
         }
         // the longer of the picture and the sound
         let vdur = if vslots > 0 { rate.tick_of(vslots) } else { Tick::ZERO };
@@ -412,12 +605,14 @@ impl AviSource {
             .iter()
             .zip(&audio_streams)
             .filter_map(|(a, i)| {
-                let last = a.starts.last()?;
-                let tail = a.starts.len().checked_sub(2).and_then(|k| a.starts.get(k)).map_or(0, |p| last - p);
+                let starts = a.starts();
+                let last = starts.last()?;
+                let tail = starts.len().checked_sub(2).and_then(|k| starts.get(k)).map_or(0, |p| last - p);
                 Some(Tick::from_rational(last + tail, 1, i64::from(i.sample_rate)))
             })
             .max()
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .max(framed_header_adur);
         let info = MediaInfo {
             name: name.to_string(),
             kind: if video.is_some() { MediaKind::Movie } else { MediaKind::AudioOnly },
@@ -439,19 +634,34 @@ impl AviSource {
         self.file.read_chunk(&self.bytes, stream, chunk).map_err(|e| CodecError::Container(e.to_string()))
     }
 
+    /// Continue a framed scan until it finishes, a chunk is still loading, or `need` packets exist
+    /// past `sample`.
+    fn ensure_framed(&self, a: &AviAudio, sample: i64) -> crate::Result<()> {
+        let Some(framed) = &a.framed else { return Ok(()) };
+        let mut scan = framed.lock().unwrap_or_else(|e| e.into_inner());
+        let need = sample.saturating_sub(a.delay);
+        if scan.done || scan.clock > need {
+            return Ok(());
+        }
+        if !scan.advance(&self.file, &self.bytes)? && scan.clock <= need {
+            return Err(CodecError::Container("media data is still loading".into()));
+        }
+        Ok(())
+    }
+
     /// The bytes of audio packet `k`.
     fn packet(&self, a: &AviAudio, k: usize) -> crate::Result<Vec<u8>> {
+        let (pieces, first) = a.packet_table();
         let (from, to) = (
-            a.first.get(k).copied().ok_or_else(|| CodecError::Container("audio packet out of range".into()))?,
-            a.first.get(k + 1).copied().unwrap_or(a.pieces.len()),
+            first.get(k).copied().ok_or_else(|| CodecError::Container("audio packet out of range".into()))?,
+            first.get(k + 1).copied().unwrap_or(pieces.len()),
         );
         let mut out = Vec::new();
-        for &(c, off, len) in a.pieces.get(from..to).unwrap_or_default() {
+        for &(c, off, len) in pieces.get(from..to).unwrap_or_default() {
             // only the piece: a packet that is a small part of one big chunk must not read the whole chunk
-            let piece = self
-                .file
-                .read_chunk_range(&self.bytes, a.stream, c, off, len)
-                .map_err(|_| CodecError::Container("audio chunk shorter than its index".into()))?;
+            let piece = self.file.read_chunk_range(&self.bytes, a.stream, c, off, len).map_err(|e| {
+                if avi_would_block(&e) { CodecError::Container(e.to_string()) } else { CodecError::Container("audio chunk shorter than its index".into()) }
+            })?;
             out.extend_from_slice(&piece);
         }
         Ok(out)
@@ -494,7 +704,7 @@ impl AviSource {
                         }
                     }
                 }
-                let start = a.starts.get(i).copied().unwrap_or(0).max(0) as u64;
+                let start = a.starts().get(i).copied().unwrap_or(0).max(0) as u64;
                 let r = d.decode(&data, start);
                 st.last_decoded = primed.then_some(i);
                 r.unwrap_or_default()
@@ -596,9 +806,11 @@ impl MediaSource for AviSource {
         let s0 = (start as f64 * ratio).floor() as i64;
         let need_i64 = i64::try_from(need).unwrap_or(i64::MAX);
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need]; ch];
+        self.ensure_framed(a, s0.saturating_add(need_i64))?;
+        let starts = a.starts();
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut i = a.starts.partition_point(|&x| x <= s0).saturating_sub(1);
-        while let Some(&pk_start) = a.starts.get(i) {
+        let mut i = starts.partition_point(|&x| x <= s0).saturating_sub(1);
+        while let Some(&pk_start) = starts.get(i) {
             if pk_start >= s0.saturating_add(need_i64) {
                 break;
             }

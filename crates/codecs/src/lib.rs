@@ -248,6 +248,8 @@ mod aac_pce_tests;
 #[cfg(test)]
 mod audio_timing_tests;
 #[cfg(test)]
+mod avi_framed_audio_tests;
+#[cfg(test)]
 mod avi_tests;
 #[cfg(test)]
 mod mjpeg_tests;
