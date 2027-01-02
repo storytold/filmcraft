@@ -8,6 +8,7 @@ use craft::ui::primitives::ContentPainterCx;
 use egui::{Align2, Color32, FontId, Rect, Shape, pos2, vec2};
 
 use filmcraft_project::TrackItem;
+use filmcraft_project::multicam::MulticamAudio;
 use filmcraft_time::Tick;
 
 use super::{FilmcraftApp, ItemId, PeakKey};
@@ -157,8 +158,8 @@ fn scan_identity(app: &FilmcraftApp, item: ItemId, audio: String) -> ScanIdentit
 #[derive(Default)]
 pub struct PeakCache {
     shown: HashMap<PeakKey, Peaks>,
-    /// The content key each nested sequence's shown peaks were mixed from.
-    made_from: HashMap<ItemId, u64>,
+    /// The content key each nested sequence's shown list was mixed from.
+    made_from: HashMap<PeakKey, u64>,
     /// The content key of each nested sequence's sound, with the session revision it was worked out for: working it
     /// out walks the whole sequence, so it is kept until the revision changes.
     seen: Mutex<HashMap<ItemId, (u64, u64)>>,
@@ -202,7 +203,7 @@ impl PeakCache {
             }
         }
         shown.retain(|key, _| key.0 != item);
-        made_from.remove(&item);
+        made_from.retain(|key, _| key.0 != item);
         seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
         // Jobs drained above may have recorded failures for other items; this item's own
         // failure settles are dropped so Generate Audio Waveform retries it.
@@ -215,16 +216,17 @@ impl PeakCache {
         *self = PeakCache::default();
     }
 
-    /// The peaks of audio stream `stream` of `item`, submitting the job that makes them when none shows or runs. `ctx`
-    /// is what a finished job wakes.
+    /// The peaks of audio stream `stream` of `item` ([`stream_of`] a clip), submitting the job that makes them when
+    /// none shows or runs. `ctx` is what a finished job wakes.
     pub(super) fn request(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
         self.peaks_for(app, ctx, item, stream).map(|p| p.list.clone())
     }
 
     /// [`request`](Self::request) with the list's largest peak, for the painter.
     pub(super) fn peaks_for(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<&Peaks> {
-        if app.session.project.sequence(item).is_some() {
-            return self.request_sequence(app, ctx, item);
+        if let Some(sequence) = app.session.project.sequence(item) {
+            // only a multi-camera source can be heard in more ways than one
+            return self.request_sequence(app, ctx, item, if sequence.multicam.is_some() { stream } else { 0 });
         }
         let key = (item, stream);
         // The source and the identity of the file supplying its audio, from one lookup: shown
@@ -263,9 +265,11 @@ impl PeakCache {
         None
     }
 
-    /// Peaks of a nested sequence's mix, in the same form as a media item's. They are mixed in the background, and again
-    /// whenever the sequence's sound changes; until the new ones are ready the old ones stay on show.
-    fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId) -> Option<&Peaks> {
+    /// Peaks of a nested sequence's mix as [`heard`] in the way `stream` names, in the same form as a media item's. They
+    /// are mixed in the background, and again whenever the sequence's sound changes; until the new ones are ready the old
+    /// ones stay on show, and until a camera not heard before has its own, those of another list of the source. Stream 0,
+    /// the whole source as the monitors play it, is never stood in for.
+    fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<&Peaks> {
         let revision = app.session.revision;
         let content = {
             let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -278,11 +282,13 @@ impl PeakCache {
                 }
             }
         };
-        let key = (item, 0);
-        let have = self.shown.get(&key);
-        if have.is_some() && self.made_from.get(&item) == Some(&content) {
-            return have;
+        let key = (item, stream);
+        let own = self.shown.get(&key);
+        if own.is_some() && self.made_from.get(&key) == Some(&content) {
+            return own;
         }
+        let other = || self.shown.iter().filter(|(other, _)| other.0 == item).min_by_key(|(other, _)| other.1).map(|(_, peaks)| peaks);
+        let have = own.or_else(|| if stream == 0 { None } else { other() });
         let Some(queue) = self.lane.existing() else { return have };
         if queue.contains(&key) {
             return have;
@@ -293,6 +299,7 @@ impl PeakCache {
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             let Some(seq) = project.sequence(item) else { return PeakJobResult::Failed { identity: None } };
+            let seq = &*heard(seq, stream);
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
             let list = grid_peaks(sr, samples, |start, n| {
@@ -305,6 +312,30 @@ impl PeakCache {
             }
         });
         have
+    }
+}
+
+/// Which list of peaks stands for the sound of `it`, as the stream [`PeakCache::peaks_for`] takes: the clip's audio
+/// stream, and for a clip of a multi-camera source one number for each way the source can be heard by it. Only a source
+/// that switches audio is heard by the clip's angle; one that plays its first camera or all of them sounds the same in
+/// every clip.
+pub(super) fn stream_of(project: &filmcraft_project::Project, it: &TrackItem) -> usize {
+    let Some(source) = project.sequence(it.item) else { return it.audio_stream };
+    let Some(cameras) = &source.multicam else { return 0 };
+    if cameras.audio != MulticamAudio::SwitchAudio {
+        return 1;
+    }
+    // an angle that is no camera plays the audio-only sources alone: one number for all of those
+    it.multicam_angle(source).or_else(|| cameras.first_video_angle()).map_or(1, |angle| angle.min(cameras.cameras.len()) + 2)
+}
+
+/// The nested sequence `source` as a clip whose [`stream_of`] is `stream` hears it: a multi-camera source plays the
+/// cameras of its audio setting, as the mixer does. Stream 0 is the sequence as it is.
+fn heard(source: &filmcraft_project::Sequence, stream: usize) -> std::borrow::Cow<'_, filmcraft_project::Sequence> {
+    if stream == 0 || source.multicam.is_none() {
+        std::borrow::Cow::Borrowed(source)
+    } else {
+        std::borrow::Cow::Owned(source.with_angle_audio(stream.checked_sub(2)))
     }
 }
 
@@ -349,7 +380,7 @@ fn retained_resume(
 /// for the item validates it against the current source and rescans rather than showing it.
 fn take(
     shown: &mut HashMap<PeakKey, Peaks>,
-    made_from: &mut HashMap<ItemId, u64>,
+    made_from: &mut HashMap<PeakKey, u64>,
     failed: &mut HashMap<PeakKey, Option<ScanIdentity>>,
     partial: &mut HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
     key: PeakKey,
@@ -372,7 +403,7 @@ fn take(
     let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
     shown.insert(key, Peaks { list: Arc::new(made.list), max, identity: made.identity });
     if let Some(from) = made.from {
-        made_from.insert(key.0, from);
+        made_from.insert(key, from);
     }
 }
 
@@ -500,7 +531,8 @@ fn waveform_height_fraction(level: f32, dynamic: bool) -> f32 {
 }
 
 /// A key that changes when the sound of sequence `item` does: its audio segments (clips,
-/// transitions, mixer state; see `filmcraft_render::preview::audio_segments`) and its length.
+/// transitions, mixer state; see `filmcraft_render::preview::audio_segments`), its length and, for a
+/// multi-camera source, its audio setting and the tracks of its cameras.
 fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -508,6 +540,11 @@ fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64
         (seg.first_sample, seg.samples, seg.hash).hash(&mut h);
     }
     project.sequence(item).map(|q| (q.duration().0, q.settings.sample_rate)).hash(&mut h);
+    // which cameras of a multi-camera source are heard is no part of its segments
+    if let Some(cameras) = project.sequence(item).and_then(|q| q.multicam.as_ref()) {
+        (cameras.audio as u8).hash(&mut h);
+        cameras.cameras.iter().for_each(|c| (c.video_track.map(|t| t.0), c.audio_tracks.iter().map(|t| t.0).collect::<Vec<_>>()).hash(&mut h));
+    }
     h.finish()
 }
 
@@ -1194,6 +1231,34 @@ mod tests {
         let clip = project.sequence_mut(seq_id).and_then(|q| q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).next()).expect("the demo has an audio clip");
         clip.start += Tick(TICKS_PER_SECOND);
         assert_ne!(sequence_audio_key(&project, seq_id), before, "moving a sound is a new sound");
+    }
+
+    /// The first ask for a camera not heard before is answered with the list of another: the clip is not blank while
+    /// its own is mixed.
+    #[test]
+    fn a_camera_not_heard_before_shows_another_ones_list_until_its_own_is_made() {
+        use filmcraft_project::multicam::{MulticamAudio, MulticamSource};
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let project = Arc::make_mut(&mut session.project);
+        let source = project.new_sequence("cameras", Default::default(), 0, 2, None);
+        project.sequence_mut(source).unwrap().multicam = Some(MulticamSource { cameras: Vec::new(), audio: MulticamAudio::SwitchAudio, sync: String::new() });
+        let mut app = FilmcraftApp::new(session, &ctx);
+        pump_peaks(&mut app, &ctx);
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 2).is_none(), "the first ask submits the mix");
+        pump_peaks(&mut app, &ctx);
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 2).is_some(), "the premise: camera 1's list is made");
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 3).is_some(), "shown while camera 2's is mixed");
+        pump_peaks(&mut app, &ctx);
+        assert!(app.tl.peaks.shown.contains_key(&(source, 3)), "camera 2's own list is made");
+        // the monitors play the source with all its tracks: no camera's list is that
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 0).is_none(), "one camera is not the whole source");
+        pump_peaks(&mut app, &ctx);
+        assert!(app.tl.peaks.request(&app, Some(&ctx), source, 0).is_some(), "the whole source's own list");
     }
 
     /// An item relinked to an unavailable source (a subclip whose parent is gone) hides the
