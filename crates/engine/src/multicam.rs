@@ -613,7 +613,8 @@ fn merge_clips(s: &mut Session, p: &Value) -> Result<Value> {
 struct Recording {
     item: ItemId,
     range: TimeRange,
-    source: Option<(ItemId, filmcraft_project::MediaRef, u64)>,
+    // A same-path relink can replace the recording without advancing the watcher revision.
+    source: Option<(ItemId, filmcraft_project::MediaRef, Option<filmcraft_project::MediaIdentity>, u64)>,
 }
 
 fn recordings(s: &Session, clips: &[SyncClip]) -> Vec<Recording> {
@@ -622,7 +623,10 @@ fn recordings(s: &Session, clips: &[SyncClip]) -> Vec<Recording> {
         .map(|c| Recording {
             item: c.item,
             range: c.range,
-            source: s.project.resolve_media(c.item).map(|(root, m, _)| (root, m.media.clone(), s.media_revisions.get(&root).copied().unwrap_or_default())),
+            source: s
+                .project
+                .resolve_media(c.item)
+                .map(|(root, m, _)| (root, m.media.clone(), m.identity, s.media_revisions.get(&root).copied().unwrap_or_default())),
         })
         .collect()
 }

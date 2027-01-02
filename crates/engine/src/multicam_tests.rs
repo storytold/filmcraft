@@ -335,6 +335,23 @@ fn background_camera_sync_checks_recordings_instead_of_project_identity() {
 }
 
 #[test]
+fn background_camera_sync_notices_a_file_linked_again_under_its_own_name() {
+    let Some((a, _, _)) = fixtures() else { return };
+    let mut s = Session::default();
+    let wav = tmp_dir("multicam-same-name").join("b.wav");
+    let write = |seed| std::fs::write(&wav, filmcraft_media::wav::write_wav16(&noise(5 * SR as usize, seed), 1, SR as u32)).unwrap();
+    write(1);
+    let items = import(&mut s, &[&a, &wav]);
+    on_items(&mut s, "clip.createMulticam", &items, json!({"method":"audio","wait":false})).unwrap();
+    wait_for_sync_answer(&s);
+    write(2);
+    // not through `execute`, which would collect the finished sync first
+    crate::relink::relink(&mut s, &json!({"item":items[1].0,"path":wav,"force":true})).unwrap();
+    s.poll_persistence();
+    assert!(s.jobs.last().unwrap().progress.error.lock().unwrap().is_some());
+}
+
+#[test]
 fn background_camera_sync_stops_when_the_document_changes() {
     let Some((a, b, _)) = fixtures() else { return };
     let mut s = Session::default();
