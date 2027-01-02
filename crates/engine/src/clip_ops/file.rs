@@ -140,8 +140,15 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("file.newOfflineFile", "an offline file needs video or audio"));
     }
     let rate = f64_p(p, "fps").map(FrameRate::from_f64).unwrap_or(st.frame_rate);
-    let width = u64_p(p, "width").map(|v| v as u32).unwrap_or(st.width);
-    let height = u64_p(p, "height").map(|v| v as u32).unwrap_or(st.height);
+    // A size the project file refuses to open would make the saved project unopenable.
+    let side = |key: &str, default: u32| match u64_p(p, key) {
+        Some(v) => u32::try_from(v).map_err(|_| bad("file.newOfflineFile", format!("`{key}` is too large"))),
+        None => Ok(default),
+    };
+    let (width, height) = (side("width", st.width)?, side("height", st.height)?);
+    if has_v {
+        filmcraft_project::validate_frame_size(width, height).map_err(|e| bad("file.newOfflineFile", e))?;
+    }
     let secs = f64_p(p, "seconds").unwrap_or(10.0).max(rate.frame_duration().seconds());
     let duration = rate.snap_nearest(Tick::from_seconds_f64(secs)).max(rate.frame_duration());
     // a `;` label counts drop-frame, at the rates that have it, and the file keeps that count
