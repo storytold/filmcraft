@@ -316,6 +316,10 @@ impl VideoDecoder for HybridDecoder {
         self.info.is_random_access(sample)
     }
 
+    fn replaced_hardware(&self) -> bool {
+        self.hw.is_none()
+    }
+
     fn is_disposable(&self, sample: &[u8]) -> bool {
         self.info.is_disposable(sample)
     }
@@ -423,6 +427,8 @@ mod tests {
         let _ = started.decode(&KEYFRAME, 0);
         let after = filmcraft_codecs::hw::hw_stats();
         assert!(!started.is_hardware(), "a started failure switches to software");
+        started.reset();
+        assert!(started.replaced_hardware(), "and stays there: the caches keep such a decoder");
         assert!(after.fallbacks > before.fallbacks, "started failure is a fallback: {before:?} -> {after:?}");
         assert_eq!(after.declined, before.declined, "not a decline");
     }

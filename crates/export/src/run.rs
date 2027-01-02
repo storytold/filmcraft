@@ -276,6 +276,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     }
                 }
                 progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
+                sources.rendered(pipe.rate.tick_of(end) - pipe.rate.tick_of(f));
                 f = end;
             }
             if let Some(enc) = gif {

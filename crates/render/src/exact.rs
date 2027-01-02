@@ -2,6 +2,7 @@
 
 use filmcraft_media::SharedSource;
 use filmcraft_project::ItemId;
+use filmcraft_time::Tick;
 
 use crate::SourceProvider;
 
@@ -14,5 +15,8 @@ pub struct ExactSources<'a>(pub &'a dyn SourceProvider);
 impl SourceProvider for ExactSources<'_> {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self.0.source(item).map(filmcraft_media::exact_source)
+    }
+    fn rendered(&self, span: Tick) {
+        self.0.rendered(span)
     }
 }

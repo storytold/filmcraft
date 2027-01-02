@@ -566,6 +566,10 @@ impl MediaSource for AviSource {
         &self.info
     }
 
+    fn rendered(&self, span: Tick) {
+        self.video.rendered(span)
+    }
+
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
         let s = self.vstream.ok_or(MediaError::NoStream("video"))?;
         if self.vframes.is_empty() {

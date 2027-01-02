@@ -851,6 +851,10 @@ impl MediaSource for MkvSource {
         &self.info
     }
 
+    fn rendered(&self, span: Tick) {
+        self.video.rendered(span)
+    }
+
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
         let ti = self.vtrack.ok_or(MediaError::NoStream("video"))?;
         let t = req.time.max(Tick::ZERO);
