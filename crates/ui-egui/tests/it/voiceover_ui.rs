@@ -94,6 +94,7 @@ fn settings_dialog_from_the_track_header_persists_on_ok() {
         "voiceover.source",
         "voiceover.input",
         "voiceover.countdown",
+        "voiceover.muteRecordTrack",
         "voiceover.preroll",
         "voiceover.postroll",
         "voiceover.ok",
@@ -105,8 +106,9 @@ fn settings_dialog_from_the_track_header_persists_on_ok() {
     d.click("voiceover.source");
     assert!(d.ids("voiceover.source.").iter().any(|id| id == "voiceover.source.0"), "{:?}", d.ids("voiceover.source."));
     d.click("voiceover.source.0");
-    // edit: countdown off, name appended, input channel 2 from the dropdown
+    // edit: countdown off, mute record track on, name appended, input channel 2 from the dropdown
     d.click("voiceover.countdown");
+    d.click("voiceover.muteRecordTrack");
     d.click("voiceover.name");
     d.ok("ui.type", json!({"text": " Take"}));
     d.frames(2);
@@ -116,6 +118,7 @@ fn settings_dialog_from_the_track_header_persists_on_ok() {
     assert!(d.ids("voiceover.ok").is_empty(), "the dialog closed");
     let s = d.settings();
     assert_eq!(s["countdownSoundCues"], false);
+    assert_eq!(s["muteRecordTrack"], true);
     assert_eq!(s["name"], "Voice-over Take");
     assert_eq!(s["inputChannel"], 1);
     assert_eq!(s["source"], "", "Default Input");
@@ -126,6 +129,7 @@ fn settings_dialog_from_the_track_header_persists_on_ok() {
     d.click("voiceover.cancel");
     assert!(d.ids("voiceover.ok").is_empty());
     assert_eq!(d.settings()["countdownSoundCues"], false);
+    assert_eq!(d.settings()["muteRecordTrack"], true, "Cancel discards only the reopened edits");
 }
 
 #[test]

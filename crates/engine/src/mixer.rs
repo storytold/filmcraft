@@ -758,6 +758,9 @@ fn set_strip(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     };
+    if let Some(v) = bool_p(p, "muted") {
+        crate::voiceover::note_explicit_record_mute(s, id, v);
+    }
     let p = p.clone();
     s.edit_sequence("Track Mixer Settings", move |q, _, _| {
         q.with_strip_mut(id, |t| {

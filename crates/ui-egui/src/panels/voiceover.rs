@@ -189,6 +189,7 @@ impl FormOwner for SettingsOwner {
             "inputChannel": fields.text("input").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
             "name": fields.text("name").unwrap_or(""),
             "countdownSoundCues": fields.bool("countdown").unwrap_or(false),
+            "muteRecordTrack": fields.bool("muteRecordTrack").unwrap_or(false),
             "prerollSeconds": fields.number("preroll").unwrap_or(0.0),
             "postrollSeconds": fields.number("postroll").unwrap_or(0.0),
         });
@@ -243,6 +244,7 @@ pub(crate) fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) -> Resu
                 Param::new("source", tl!("Source"), ParamKind::choice(sources, Some("0".into()))),
                 Param::new("input", tl!("Input"), ParamKind::choice(inputs, Some("0".into()))),
                 Param::new("countdown", tl!("Countdown Sound Cues"), ParamKind::bool(prefs.countdown_sound_cues)),
+                Param::new("muteRecordTrack", tl!("Mute Record Track While Recording"), ParamKind::bool(prefs.mute_record_track)),
                 Param::number("preroll", tl!("Pre-roll"), prefs.preroll_seconds, 0.1, 1).bounds(Some(0.0), Some(60.0)).unit(UnitKind::Seconds),
                 Param::number("postroll", tl!("Post-roll"), prefs.postroll_seconds, 0.1, 1).bounds(Some(0.0), Some(60.0)).unit(UnitKind::Seconds),
                 Param::read_only_text(

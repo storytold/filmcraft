@@ -75,11 +75,25 @@ impl Session {
     pub(crate) fn save_folder(&mut self, path: &str) -> Result<Value> {
         let start = web_time::Instant::now();
         let view = self.project_view();
+        // As in `write_project`: a save during a voice-over take carries the pre-take mute (#6502).
+        let prior = crate::voiceover::record_mute_prior(self);
         let folder = self.folder.as_mut().ok_or_else(|| EngineError::Other("Open the project folder before saving it".into()))?;
         let doc = std::path::absolute(path).map_err(|e| EngineError::Other(e.to_string()))?;
-        let stored = folder.for_save(&self.project, &doc, &self.media);
+        let mut stored = folder.for_save(&self.project, &doc, &self.media);
+        if let Some((seq_id, track, prev)) = prior {
+            crate::voiceover::restore_prior_mute(stored.to_mut(), seq_id, track, prev);
+        }
         let saved = folder.snapshot.save(&folder.project, &folder.view, &stored, &view).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-        folder.project = self.project.clone();
+        // The retained baseline must describe what was actually published: after a save
+        // during a take it carries the pre-take mute (as `stored` did), not the live
+        // temporary mute, or a later deliberate mute edit would compare equal to the
+        // baseline and be omitted from the next save. Clone the live project (keeping its
+        // resolved media paths) and restore the prior mute on the clone.
+        let mut baseline = self.project.clone();
+        if let Some((seq_id, track, prev)) = prior {
+            crate::voiceover::restore_prior_mute(std::sync::Arc::make_mut(&mut baseline), seq_id, track, prev);
+        }
+        folder.project = baseline;
         folder.view = view;
         self.saved_revision = self.revision;
         self.loaded_schema = filmcraft_format::SCHEMA_VERSION;

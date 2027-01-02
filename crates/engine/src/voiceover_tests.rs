@@ -308,3 +308,264 @@ fn the_input_meter_follows_the_input_while_recording() {
     assert!(s.previews.live.take_input_meter().is_empty(), "stopped: the meter stays idle");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn track_muted(s: &Session, ti: usize) -> bool {
+    s.active_sequence().unwrap().audio_tracks[ti].muted
+}
+
+/// With Mute Record Track on, the record track is muted while recording and its previous
+/// mute is restored when the take stops — with no undo step of its own (#6418).
+#[test]
+fn mute_record_track_mutes_during_recording_and_restores_after() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    assert!(s.prefs.voice_over.mute_record_track);
+    let undo_before = s.history.undo.len();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti), "record track muted while recording");
+    assert_eq!(s.history.undo.len(), undo_before, "muting adds no undo step");
+    let v = s.execute("audio.voiceover.stop", json!({"time": sec(1.0)})).unwrap();
+    assert_eq!(v["placed"], true);
+    assert!(!track_muted(&s, ti), "mute restored after the take");
+    assert_eq!(s.history.undo.len(), undo_before + 1, "only the take placement is undoable");
+    s.undo();
+    assert!(!track_muted(&s, ti), "undoing the take does not re-mute the track");
+}
+
+/// A record track muted before recording stays muted afterwards (#6418).
+#[test]
+fn mute_record_track_keeps_a_previously_muted_track_muted() {
+    let (mut s, rt, ti) = demo();
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": true})).unwrap();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(track_muted(&s, ti), "a track muted before recording stays muted");
+}
+
+/// Toggling the option mid-take applies/restores immediately (#6418).
+#[test]
+fn mute_record_track_toggles_mid_take() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(!track_muted(&s, ti));
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    assert!(track_muted(&s, ti), "turning it on mid-take mutes now");
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": false})).unwrap();
+    assert!(!track_muted(&s, ti), "turning it off mid-take restores now");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(!track_muted(&s, ti));
+}
+
+/// An unrelated edit made during a take does not resurrect the temporary mute when it is
+/// undone after the take, and undoing it during the take keeps the record track muted
+/// while recording continues (#6502).
+#[test]
+fn undo_around_a_take_never_resurrects_or_loses_the_temporary_mute() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti), "muted while recording");
+    // The demo setup mutes every audio track but the record track, so A1 starts muted:
+    // unmuting it is the unrelated mid-take edit.
+    s.execute("mixer.setStrip", json!({"strip": "A1", "muted": false})).unwrap();
+    assert!(!track_muted(&s, 0), "the mid-take edit landed");
+    assert!(s.undo().is_some());
+    assert!(track_muted(&s, ti), "undo during the take keeps the record track muted");
+    assert!(track_muted(&s, 0), "undo during the take still undoes the edit");
+    assert!(s.redo().is_some());
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(!track_muted(&s, ti), "mute restored on discard");
+    assert!(s.undo().is_some());
+    assert!(!track_muted(&s, ti), "undoing a mid-take edit after the take does not re-mute");
+    assert!(track_muted(&s, 0), "undoing a mid-take edit after the take still undoes it");
+}
+
+/// Saving during a take writes the record track's pre-take mute, not the temporary one;
+/// a track muted before recording is saved muted (#6502).
+#[test]
+fn a_save_during_a_take_writes_the_pre_take_mute() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti));
+    let dir = tmp("save-mute");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = format!("{dir}/project.fcproj");
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let rec = s.voiceover.rec.clone().unwrap();
+    let saved = filmcraft_format::decode(&std::fs::read(&path).unwrap()).unwrap().project;
+    let seq = saved.sequence(rec.seq).unwrap();
+    assert!(!seq.audio_tracks.iter().find(|t| t.id == rec.track).unwrap().muted, "the saved project carries the pre-take mute");
+    assert!(track_muted(&s, ti), "the live track stays muted while recording");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    let path2 = format!("{dir}/project2.fcproj");
+    s.execute("file.saveAs", json!({"path": path2})).unwrap();
+    let rec = s.voiceover.rec.clone().unwrap();
+    let saved = filmcraft_format::decode(&std::fs::read(&path2).unwrap()).unwrap().project;
+    let seq = saved.sequence(rec.seq).unwrap();
+    assert!(seq.audio_tracks.iter().find(|t| t.id == rec.track).unwrap().muted, "a previously muted track is saved muted");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A failed save of the stopped take restores the mute at capture stop, before the fallible
+/// write, and the take stays retryable (#6502).
+#[test]
+fn a_failed_save_restores_the_mute_and_keeps_the_take_for_retry() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti));
+    let dir = tmp("save-mute-retry");
+    std::fs::write(&dir, b"not a directory").unwrap();
+    assert!(s.execute("audio.voiceover.stop", json!({"time": sec(1.0), "dir": dir})).is_err());
+    assert!(!track_muted(&s, ti), "mute restored although the save failed");
+    assert!(s.voiceover.recording(), "the stopped take is retained for retry");
+    std::fs::remove_file(&dir).unwrap();
+    let v = s.execute("audio.voiceover.stop", json!({"time": sec(2.0), "dir": dir})).unwrap();
+    assert_eq!(v["placed"], true);
+    assert!(!track_muted(&s, ti));
+    assert_eq!(track_clips(&s, ti).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A take of a replaced project does not write its mute into the new project, on the
+/// settings toggle or on discard (#6502).
+#[test]
+fn a_stale_take_does_not_write_the_replacement_projects_mute() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti));
+    s.document_epoch = s.document_epoch.wrapping_add(1);
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": false})).unwrap();
+    assert!(track_muted(&s, ti), "the stale take leaves the replacement track's mute alone");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(!s.voiceover.recording());
+    assert!(track_muted(&s, ti), "discard of the stale take also leaves it alone");
+}
+
+/// A failed preference save mid-take rolls the in-memory setting back, so resubmitting the
+/// same setting retries the save and applies the mute (#6502).
+#[test]
+fn a_failed_preference_save_rolls_the_mute_setting_back_for_retry() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    let dir = tmp("prefs-blocked");
+    std::fs::create_dir_all(&dir).unwrap();
+    let blocker = format!("{dir}/blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    s.prefs_path = Some(std::path::PathBuf::from(format!("{blocker}/prefs.json")));
+    assert!(s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).is_err());
+    assert!(!s.prefs.voice_over.mute_record_track, "the setting was rolled back");
+    assert!(!track_muted(&s, ti), "the mute was not applied");
+    s.prefs_path = None;
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    assert!(s.prefs.voice_over.mute_record_track);
+    assert!(track_muted(&s, ti), "the retry applies the mute mid-take");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(!track_muted(&s, ti));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Undoing a pre-take durable mute during the take changes the restore target: discard
+/// restores the undo's choice, not the mute cached when recording started (#6502).
+#[test]
+fn undoing_a_pre_take_mute_during_the_take_is_the_durable_choice_on_discard() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": true})).unwrap();
+    assert!(track_muted(&s, ti), "muted before the take");
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti));
+    assert!(s.undo().is_some(), "undo the durable pre-take mute");
+    assert!(track_muted(&s, ti), "still muted while recording continues");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(!track_muted(&s, ti), "discard restores the undo's durable choice (unmuted)");
+}
+
+/// A Mixer unmute of the record track during a take is the editor's durable choice: the
+/// temporary mute goes back on while recording, and discard restores unmuted (#6502).
+#[test]
+fn a_mid_take_mixer_unmute_is_the_durable_choice_on_discard() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti));
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": false})).unwrap();
+    assert!(track_muted(&s, ti), "the temporary mute is put back over the edit while recording");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(!track_muted(&s, ti), "discard restores the Mixer's durable choice (unmuted)");
+}
+
+/// An explicit Mixer mute of the record track during a take is the editor's durable
+/// choice too: the live value is already the temporary `true`, so only the requested
+/// value tells the hook — discard must stay muted, not restore the pre-take `false`.
+#[test]
+fn a_mid_take_mixer_mute_is_the_durable_choice_on_discard() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti), "temporarily muted while recording, unmuted before");
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": true})).unwrap();
+    assert!(track_muted(&s, ti), "still muted while recording");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(track_muted(&s, ti), "discard keeps the Mixer's explicit mute");
+}
+
+/// Same for `timeline.setTrack`: an explicit `muted: true` during a take is durable.
+#[test]
+fn a_mid_take_set_track_mute_is_the_durable_choice_on_discard() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti));
+    s.execute("timeline.setTrack", json!({"track": rt, "muted": true})).unwrap();
+    assert!(track_muted(&s, ti), "still muted while recording");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(track_muted(&s, ti), "discard keeps the explicit mute");
+}
+
+/// A failed `edit_group` rolls its edits back whole, including a durable mute adopted
+/// mid-group: discard afterwards still restores the pre-group durable choice.
+#[test]
+fn a_failed_edit_group_rolls_back_the_adopted_durable_mute() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti), "muted before and during the take");
+    let view = rt.clone();
+    let r = s.edit_group("group", |s| {
+        s.execute("mixer.setStrip", json!({"strip": view, "muted": false}))?;
+        s.execute("no.such.command", json!({}))
+    });
+    assert!(r.is_err(), "the group fails on its last step");
+    assert!(track_muted(&s, ti), "the rollback restores the live temporary mute");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(track_muted(&s, ti), "discard restores the pre-group durable mute, not the failed group's unmute");
+}
+
+/// A settings change while a stopped take waits for a save retry must not reacquire the
+/// temporary mute: capture has stopped and the mute was already released (#6502).
+#[test]
+fn settings_do_not_reacquire_the_mute_for_a_stopped_take() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti));
+    let dir = tmp("stopped-settings");
+    std::fs::write(&dir, b"not a directory").unwrap();
+    assert!(s.execute("audio.voiceover.stop", json!({"time": sec(1.0), "dir": dir})).is_err());
+    assert!(!track_muted(&s, ti), "mute released at capture stop although the save failed");
+    assert!(s.voiceover.recording(), "the stopped take is retained for retry");
+    s.execute("audio.voiceover.settings", json!({"name": "Renamed"})).unwrap();
+    assert!(!track_muted(&s, ti), "a settings change does not reacquire the mute for a stopped take");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(!track_muted(&s, ti));
+    let _ = std::fs::remove_file(&dir);
+}
