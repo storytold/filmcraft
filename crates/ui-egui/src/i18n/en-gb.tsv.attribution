@@ -1,0 +1,8 @@
+asset:        en-gb.tsv
+title:        English (UK) interface catalogue
+author:       FilmCraft contributors
+source:       original work
+license:      MIT OR Apache-2.0
+license-file: LICENSE-MIT and LICENSE-APACHE
+added:        2026-12-31 by thecyberbutler
+notes:        UK spellings of FilmCraft's own English labels and messages.

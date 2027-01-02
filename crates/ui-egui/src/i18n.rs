@@ -30,6 +30,7 @@ use craft::ui::fonts::I18nScripts;
 /// list this table.
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
+    ("en-gb", "English (UK)"),
     ("id", "Bahasa Indonesia"),
     ("bs", "Bosanski"),
     ("cs", "Čeština"),
@@ -57,6 +58,7 @@ pub static EMBEDDED: &Embedded = &[
     ("bs", "", include_str!("i18n/bs.tsv")),
     ("cs", "", include_str!("i18n/cs.tsv")),
     ("de", "", include_str!("i18n/de.tsv")),
+    ("en-gb", "", include_str!("i18n/en-gb.tsv")),
     ("es", "", include_str!("i18n/es.tsv")),
     ("fr", "", include_str!("i18n/fr.tsv")),
     ("hi", "", include_str!("i18n/hi.tsv")),

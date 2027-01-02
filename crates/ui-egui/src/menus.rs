@@ -42,6 +42,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("timeline.audioNames", "Show Audio Names", [], None),
     uic!("window.restoreWorkspace", "Restore Workspace", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
+    uic!("app.language.britishEnglish", "English (UK)", ["Edit", "Language"], None),
     // Alphabetical by the language's own name after English. Settings ▸ General ▸ Interface
     // Language lists them in the same order (Latin, Cyrillic, Devanagari, then CJK).
     uic!("app.language.indonesian", "Bahasa Indonesia", ["Edit", "Language"], None),
@@ -231,6 +232,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
 pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.english", "en"),
+    ("app.language.britishEnglish", "en-gb"),
     ("app.language.japanese", "ja"),
     ("app.language.spanish", "es"),
     ("app.language.portuguese", "pt-br"),
