@@ -53,6 +53,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.italian", "Italiano", ["Edit", "Language"], None),
     uic!("app.language.polish", "Polski", ["Edit", "Language"], None),
     uic!("app.language.portuguese", "Português (Brasil)", ["Edit", "Language"], None),
+    uic!("app.language.slovak", "Slovenčina", ["Edit", "Language"], None),
     uic!("app.language.swedish", "Svenska", ["Edit", "Language"], None),
     uic!("app.language.turkish", "Türkçe", ["Edit", "Language"], None),
     uic!("app.language.russian", "Русский", ["Edit", "Language"], None),
@@ -248,6 +249,7 @@ pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.hindi", "hi"),
     ("app.language.czech", "cs"),
     ("app.language.polish", "pl"),
+    ("app.language.slovak", "sk"),
     ("app.language.swedish", "sv"),
     ("app.language.turkish", "tr"),
 ];
