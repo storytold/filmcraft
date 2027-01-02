@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, clip_p, has_seq, str_p};
+use crate::user_files::{self, Read, UnreadFile};
 use crate::{EngineError, Result, Session};
 
 pub const FILE_FORMAT: &str = "filmcraft.effect-presets";
@@ -152,7 +153,10 @@ pub struct PresetLibrary {
     dir: Option<PathBuf>,
     /// Files under `<data dir>/Effect Presets` and the presets each contributed.
     library: BTreeMap<String, LibraryFile>,
-    user_load_failed: bool,
+    /// The user file, when it could not be read whole (see [`user_files`]).
+    pub unread: Option<UnreadFile>,
+    /// The library's index, likewise.
+    pub unread_index: Option<UnreadFile>,
 }
 
 impl PresetLibrary {
@@ -161,32 +165,15 @@ impl PresetLibrary {
     pub fn set_dir(&mut self, data_dir: &Path) {
         self.dir = Some(data_dir.to_path_buf());
         let path = data_dir.join(LIBRARY_FILE);
-        if let Ok(bytes) = std::fs::read(&path) {
-            match parse_file(&bytes) {
-                Ok(p) => self.user = p,
-                Err(e) => {
-                    log::warn!("{}: {e}", path.display());
-                    let mut backup = path.with_extension("json.unreadable");
-                    let mut n = 1u32;
-                    while backup.exists() {
-                        backup = path.with_extension(format!("json.unreadable.{n}"));
-                        n += 1;
-                    }
-                    if let Err(e) = std::fs::rename(&path, &backup) {
-                        log::warn!("{}: {e}", backup.display());
-                        self.user_load_failed = true;
-                    }
+        (self.user, self.unread) = user_files::load(&path, u64::MAX, read_library);
+        (self.library, self.unread_index) =
+            user_files::load(&data_dir.join(LIBRARY_INDEX), u64::MAX, |bytes| match serde_json::from_slice::<LibraryIndexFile>(bytes) {
+                Ok(f) if f.format == LIBRARY_INDEX_FORMAT && f.version <= 1 => {
+                    user_files::whole(serde_json::from_slice(bytes).ok().as_ref(), f).map(|f| f.files)
                 }
-            }
-        }
-        let index_path = data_dir.join(LIBRARY_INDEX);
-        if let Ok(bytes) = std::fs::read(&index_path) {
-            match serde_json::from_slice::<LibraryIndexFile>(&bytes) {
-                Ok(f) if f.format == LIBRARY_INDEX_FORMAT && f.version <= 1 => self.library = f.files,
-                Ok(_) => log::warn!("{}: unsupported preset library index", index_path.display()),
-                Err(e) => log::warn!("{}: {e}", index_path.display()),
-            }
-        }
+                Ok(_) => Read::Failed("unsupported preset library index".into()),
+                Err(e) => Read::Failed(e.to_string()),
+            });
         let report = self.scan_library();
         // Only rewrite the (possibly multi-megabyte) user file when the library actually
         // contributed or removed presets; a plain start-up must not touch it.
@@ -224,10 +211,8 @@ impl PresetLibrary {
     }
 
     fn persist(&self) -> std::result::Result<(), String> {
-        if self.user_load_failed {
-            return Err("refusing to persist presets while user file failed to load (preserved on disk)".into());
-        }
         let Some(d) = &self.dir else { return Ok(()) };
+        self.unread.as_ref().map_or(Ok(()), UnreadFile::guard)?;
         let _ = std::fs::create_dir_all(d);
         let bytes = file_bytes(&self.user);
         filmcraft_format::atomic_write(&d.join(LIBRARY_FILE), &bytes).map_err(|e| e.to_string())
@@ -235,6 +220,7 @@ impl PresetLibrary {
 
     fn persist_index(&self) -> std::result::Result<(), String> {
         let Some(d) = &self.dir else { return Ok(()) };
+        self.unread_index.as_ref().map_or(Ok(()), UnreadFile::guard)?;
         let _ = std::fs::create_dir_all(d);
         let f = LibraryIndexFile { format: LIBRARY_INDEX_FORMAT.into(), version: 1, files: self.library.clone() };
         let bytes = serde_json::to_vec_pretty(&f).map_err(|e| e.to_string())?;
@@ -263,6 +249,11 @@ impl PresetLibrary {
     fn scan_library(&mut self) -> ScanReport {
         let mut report = ScanReport::default();
         let Some(dir) = self.library_dir() else { return report };
+        // with an index that is not saved, every start would import the same files under new names
+        if let Some(Err(e)) = self.unread_index.as_ref().map(UnreadFile::guard) {
+            report.errors.push(e);
+            return report;
+        }
         let mut files = Vec::new();
         let mut unreadable = Vec::new();
         collect_preset_files(&dir, 0, &mut files, &mut unreadable);
@@ -563,6 +554,25 @@ pub fn parse_file_detailed(bytes: &[u8]) -> std::result::Result<crate::prfpset::
         }
     }
     Ok(crate::prfpset::PrfpsetImport { presets: f.presets, skipped: Vec::new(), warnings: Vec::new() })
+}
+
+/// The user file: what [`parse_file`] reads, or else each preset that reads by itself.
+fn read_library(bytes: &[u8]) -> Read<Vec<EffectPreset>> {
+    let document = serde_json::from_slice::<Value>(bytes);
+    let why = match parse_file(bytes) {
+        Ok(presets) => {
+            let file = PresetFile { format: FILE_FORMAT.into(), version: 1, presets };
+            return user_files::whole(document.ok().as_ref(), file).map(|file| file.presets);
+        }
+        Err(e) => e,
+    };
+    let Ok(document) = document else { return Read::Failed(why) };
+    if document["format"] != FILE_FORMAT || document["version"].as_u64().is_none_or(|version| version > 1) {
+        return Read::Failed(why);
+    }
+    let mut presets: Vec<EffectPreset> = user_files::entries(&document, "presets");
+    presets.retain(|p| p.effects.iter().all(|e| e.def().is_some()));
+    Read::Part(presets, why)
 }
 
 /// Backwards-compatible form of [`parse_file_detailed`] for callers that only need the presets.
@@ -1291,6 +1301,13 @@ pub fn import_bytes(s: &mut Session, path: &str, bytes: &[u8]) -> std::result::R
         let suffix = if detail.is_empty() { String::new() } else { format!(": {detail}{more}") };
         return Err(format!("{path}: no supported effects in this preset file{suffix}"));
     }
+    // without the index a preset of the folder looks like one of the user's own, which an import replaces
+    if let Some(index) = s.presets.unread_index.as_ref().filter(|index| index.guard().is_err())
+        && let Some(taken) = parsed.presets.iter().find(|new| s.presets.user.iter().any(|own| own.name == new.name))
+    {
+        let index = index.path.display();
+        return Err(format!("{path}: nothing is imported: there is a preset `{}` already, and none is replaced while {index} cannot be read", taken.name));
+    }
     let mut names = Vec::new();
     let mut incoming = Vec::with_capacity(parsed.presets.len());
     for mut pr in parsed.presets {
@@ -1329,7 +1346,10 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let parsed = parse_file_detailed(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let indexable =
         std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("prfpset") || e.eq_ignore_ascii_case("json"));
+    // the folder is not scanned while its index is left as it is: the presets go to the user's own then
+    let scanned = s.presets.unread_index.as_ref().is_none_or(|index| index.guard().is_ok());
     if indexable
+        && scanned
         && !parsed.presets.is_empty()
         && let Some(lib_dir) = s.presets.library_dir()
         && let Some(fname) = std::path::Path::new(path).file_name()
