@@ -663,6 +663,30 @@ fn paragraph_text_wraps_in_its_box_and_hides_what_does_not_fit() {
 }
 
 #[test]
+fn aligning_a_paragraph_moves_the_lines_inside_the_box_and_converting_keeps_them_there() {
+    let mut s = demo();
+    let r = s.execute("graphics.newText", json!({"text":"First\nSecond", "box":[450,400],"size":48, "position":[200,100]})).unwrap();
+    let clip = ClipId(r["clip"].as_u64().unwrap());
+    let top = line_starts(&s, clip, 0);
+    let list = |s: &mut Session| s.execute("graphics.list", json!({"clip":clip.0})).unwrap()["layers"][0]["quad"].clone();
+    let quad = list(&mut s);
+    for mode in ["Middle", "Bottom"] {
+        s.execute("graphics.set", json!({"clip":clip.0,"props":{"verticalAlign":mode}})).unwrap();
+        assert_eq!(list(&mut s), quad);
+        let aligned = line_starts(&s, clip, 0);
+        assert!(aligned[0].2 > top[0].2);
+        for kind in ["point", "paragraph"] {
+            s.execute("graphics.setTextType", json!({"clip":clip.0,"type":kind})).unwrap();
+            same_places(&aligned, &line_starts(&s, clip, 0));
+        }
+        for _ in 0..3 {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        same_places(&top, &line_starts(&s, clip, 0));
+    }
+}
+
+#[test]
 fn text_type_converts_both_ways_and_keeps_the_text_in_place() {
     for align in ["left", "center", "right"] {
         let mut s = demo();

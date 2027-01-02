@@ -693,6 +693,26 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                             cx.edit("align", event.map(Value::from), json!(align));
                                         }
                                     });
+                                    if !cx.flag("vertical") && ["box_width", "box_height"].iter().all(|id| pv(e, id, mt).as_f64().is_some_and(|v| v > 0.0)) {
+                                        let current = match pv(e, "vertical_align", mt) {
+                                            ParamValue::Choice(c) => c,
+                                            _ => 0,
+                                        };
+                                        let positions = [
+                                            Entry::new(0_u32, tl!("Align Text to Top")).icon(IconId::new("align_edge_top")).key("0"),
+                                            Entry::new(1_u32, tl!("Align Text to Middle")).icon(IconId::new("align_edge_vcenter")).key("1"),
+                                            Entry::new(2_u32, tl!("Align Text to Bottom")).icon(IconId::new("align_edge_bottom")).key("2"),
+                                        ];
+                                        Field::new(tl!("Vertical Alignment")).show(ui, |ui, _| {
+                                            let out = Segmented::new(tl!("Vertical Alignment"), Bind::given(current), &positions)
+                                                .size(ControlSize::Sm)
+                                                .automation_key("graphics.prop.vertical_align")
+                                                .show(ui);
+                                            for event in out.events {
+                                                cx.edit("vertical_align", event.map(Value::from), json!(current));
+                                            }
+                                        });
+                                    }
                                     cx.number(
                                         ui,
                                         tl!("Tracking"),

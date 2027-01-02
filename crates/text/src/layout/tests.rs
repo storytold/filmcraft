@@ -26,6 +26,35 @@ fn point_text_alignment() {
 }
 
 #[test]
+fn vertical_alignment_moves_the_text_and_editing_geometry_together() {
+    let style = TextStyle { underline: true, strikethrough: true, ..st(32.) };
+    let at = |vertical_align, height| {
+        layout("First\nNext", &style, &ParagraphStyle { width: Some(300.), height: Some(height), vertical_align, ..Default::default() })
+    };
+    let top = at(VerticalAlign::Top, 320.);
+    let last = top.lines.last().unwrap();
+    let spare = top.bounds[3] - last.baseline - last.descent;
+    assert!(spare > 0.);
+    for (alignment, dy) in [(VerticalAlign::Middle, spare / 2.), (VerticalAlign::Bottom, spare)] {
+        let shifted = at(alignment, 320.);
+        assert_eq!(shifted.bounds, top.bounds);
+        for (old, new) in top.glyphs.iter().zip(&shifted.glyphs) {
+            assert!((old.y + dy - new.y).abs() < 0.001);
+        }
+        for (old, new) in top.underlines.iter().zip(&shifted.underlines) {
+            assert!((old[1] + dy - new[1]).abs() < 0.001 && (old[3] + dy - new[3]).abs() < 0.001);
+        }
+        let (x, y, _) = top.caret(2);
+        assert_eq!(shifted.hit(x, y + dy), 2);
+        let selection = |lay: &Layout| lay.selection_rects(6, 9)[0][1];
+        assert!((selection(&top) + dy - selection(&shifted)).abs() < 0.001);
+    }
+    let short = at(VerticalAlign::Top, last.baseline - 1.);
+    assert!(short.overflow);
+    assert_eq!(at(VerticalAlign::Bottom, short.bounds[3]), short);
+}
+
+#[test]
 fn wraps_area_text_and_justifies() {
     let p = ParagraphStyle { width: Some(300.0), align: Align::Justify, ..Default::default() };
     let l = layout("the quick brown fox jumps over the lazy dog again and again", &st(40.0), &p);
