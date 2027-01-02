@@ -57,6 +57,7 @@ id, name, range, default, `Unit`, log-scale hint and choice labels so UIs can be
 | `delay` | feedback delay, ms or tempo-synced divisions, mix |
 | `reverb` | 8×8 Householder FDN, pre-delay, RT60 decay, HF damping, size, mix |
 | `amplify`, `channel_volume`, `balance` | gain, per-channel gain, balance / constant-power pan |
+| `bleep` | a 1 kHz tone at `level` in place of the input (centre only in 5.1). `process_at` keeps its phase on the timeline after a seek |
 | `invert`, `swap_channels`, `fill_left`, `fill_right` | polarity and routing |
 | `dehum` | 50/60 Hz notch comb with up to 10 harmonics |
 | `denoise` | STFT spectral gating, minimum-statistics noise floor (latency = FFT size) |

@@ -429,13 +429,18 @@ To bleep a word, cut the audio on a frame at or before the word starts and anoth
 after it ends. `timeline.razor` rounds to the nearest frame, so cutting at the exact word
 times can leave part of the word audible. Run `effects.apply` with
 `{"effect":"bleep","clips":[42]}` using the middle audio clip's ID in place of 42.
-Bleep replaces all its channels with a 1 kHz tone. Adjust `level` with `effects.setParam`
-(default −18 dB, −96 dB for silence). The source stays intact.
+Bleep replaces the input with a 1 kHz tone. In 5.1 the tone plays only in the centre
+and the other channels are silent. Adjust `level` with `effects.setParam` (default −18 dB,
+−96 dB for silence). If the tone clicks, ramp clip Volume over a few milliseconds at each cut.
 
 Before exporting, remove or shorten any audio fade or crossfade that overlaps the word.
 A transition can play audio beyond a neighboring clip’s cut and bring the word back.
 Check for other copies on the timeline and make sure Bleep is enabled. Listen to the
 export across both cuts to confirm that the whole word is covered.
+
+The source stays intact. By default, `file.exportAaf` and `file.exportOmf` can include the
+original word. Enable `renderAudioEffects` and set `handles` to 0. Handles on neighboring
+clips can include the word even when effects are rendered. OMF defaults to 30 handle frames.
 
 `key=value` values are parsed as JSON when they can be (`3.5`, `true`, `[1,2]`), otherwise taken as
 strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command

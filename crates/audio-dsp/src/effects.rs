@@ -192,6 +192,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bleep_in_51_sounds_in_the_centre_only() {
+        let mut tone = create_effect("bleep", 48_000.0, 6).unwrap();
+        let mut buf = vec![vec![0.5f32; 480]; 6];
+        let mut channels: Vec<&mut [f32]> = buf.iter_mut().map(|c| &mut c[..]).collect();
+        tone.process_at(0, &mut channels);
+        for (c, samples) in buf.iter().enumerate() {
+            let peak = samples.iter().fold(0f32, |m, v| m.max(v.abs()));
+            let want = if c == 2 { crate::db_to_gain(-18.0) } else { 0.0 };
+            assert!((peak - want).abs() < 1e-6, "channel {c}: {peak}");
+        }
+    }
+
     const SR: f32 = 48000.0;
 
     fn noise(seed: u64, n: usize, amp: f32) -> Vec<f32> {

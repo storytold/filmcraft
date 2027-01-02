@@ -44,7 +44,8 @@ impl AudioEffect for Amplify {
     }
 }
 
-/// Replace every input channel with the same 1 kHz tone.
+/// Replace the input with a 1 kHz tone. Use only the centre in 5.1 to keep the tone out of the LFE
+/// channel and prevent multiple copies adding together in a stereo downmix.
 pub struct Bleep {
     pv: ParamValues,
     gain: Smoothed,
@@ -82,11 +83,12 @@ impl AudioEffect for Bleep {
         self.process(channels);
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
+        let surround = channels.len() == 6;
         for i in 0..block_len(channels) {
             let phase = (self.position * 1000 % self.rate) as f64 / self.rate as f64;
             let value = self.gain.tick() * (std::f64::consts::TAU * phase).sin() as f32;
-            for ch in channels.iter_mut() {
-                ch[i] = value;
+            for (c, ch) in channels.iter_mut().enumerate() {
+                ch[i] = if surround && c != 2 { 0.0 } else { value };
             }
             self.position = (self.position + 1) % self.rate;
         }
