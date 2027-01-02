@@ -343,11 +343,17 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
     out
 }
 
+/// How much time a filler recognised without a length may take up to the next word. Nobody says "um"
+/// for longer: a longer gap is a pause, which can hold a demonstration, applause or a shot without
+/// speech, and Remove Pauses is there for those.
+const LONGEST_FILLER: Tick = Tick(2 * TICKS_PER_SECOND);
+
 /// Timeline ranges removing the filler words `hits`: each word range snapped to the nearest frames
 /// (never into the neighbouring words' frames). A filler that spans no frame once snapped (a
 /// zero-length word, as speech recognition often gives one, or one shorter than half a frame)
 /// takes the time from the frame it starts in up to the next word's start in the same clip, as a
-/// filler with real length takes its own span; with no later word in its clip, one frame (#4622).
+/// filler with real length takes its own span; with no later word in its clip, or none within
+/// [`LONGEST_FILLER`], one frame (#4622).
 /// That time stays inside its clip on whole frames, so the ripple keeps every later clip on the
 /// frame grid. One the word before it ends inside the frame of, whose next word starts in that
 /// frame, or whose clip has no whole frame around it (a clip edge inside the frame: a recorded take
@@ -390,7 +396,7 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
                 continue;
             }
             e = match next {
-                Some(n) if n.clip == words[b].clip => rate.snap(n.start),
+                Some(n) if n.clip == words[b].clip && n.start - words[a].start <= LONGEST_FILLER => rate.snap(n.start),
                 _ => s + rate.frame_duration(),
             }
             // Through the frame that holds its midpoint, so the filler leaves the sequence.

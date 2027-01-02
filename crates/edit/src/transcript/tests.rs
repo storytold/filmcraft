@@ -285,6 +285,27 @@ fn a_filler_too_short_for_a_frame_takes_the_time_to_the_next_word() {
     assert!(filler_ranges(&v, &um, R).is_empty());
 }
 
+/// A gap of more than two seconds after a filler too short for a frame is a pause, not the filler:
+/// one frame goes, whatever is in the gap stays (#4633 review).
+#[test]
+fn a_filler_too_short_for_a_frame_leaves_a_long_pause() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let um = find_fillers(&w, &["um".to_string()]);
+    let mut v = w.clone();
+    silent(&mut v[4]);
+    let (at, frame) = (v[4].start, R.frame_duration());
+    for (gap, want) in [(s(1.04), R.snap(at + s(1.04)) - R.snap(at)), (s(2.0), R.snap(at + s(2.0)) - R.snap(at)), (s(2.0) + frame, frame), (s(30.0), frame)] {
+        v[5].start = at + gap;
+        v[5].end = v[5].start + s(0.3);
+        // the clip goes on past the word, however late it is
+        for w in &mut v {
+            w.clip_range = TimeRange::from_bounds(w.clip_range.start, at + s(60.0));
+        }
+        let ranges = filler_ranges(&v, &um, R);
+        assert_eq!(ranges.iter().map(|r| (r.start, r.duration)).collect::<Vec<_>>(), vec![(R.snap(at), want)], "a gap of {gap:?}");
+    }
+}
+
 /// The time a filler too short for a frame takes never cuts into a word still being said: one
 /// begun earlier on another track that runs past the filler leaves the filler where it is.
 #[test]
