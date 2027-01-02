@@ -336,6 +336,8 @@ fn main() -> eframe::Result {
     }
     // The GPU export renderer creates its own wgpu instance with every backend; after a start
     // fell back, that would load the driver that failed. Exports then composite on the CPU.
+    // The factory re-checks GPU_EXPORT_ENABLED at export time, so an in-process step-down
+    // after this registration declines GPU export too instead of loading the failed adapter.
     if graphics.mode() == Mode::Default {
         register_gpu_frame_renderer();
     }
@@ -417,6 +419,7 @@ fn main() -> eframe::Result {
             // wgpu reported the failure (no adapter, device creation failed) before the app
             // existed: try the next mode in this process.
             Err(e) if !app_created && startup::is_graphics_failure(e) && lock_graphics(&graphics).step_down(&e.to_string()) => {
+                GPU_EXPORT_ENABLED.store(false, Ordering::SeqCst);
                 log::warn!("graphics start failed: {e}");
                 continue;
             }
@@ -486,6 +489,60 @@ fn lock_graphics(graphics: &Mutex<Start>) -> MutexGuard<'_, Start> {
 /// test creates the device the window will.
 fn apply_graphics(setup: &mut eframe::egui_wgpu::WgpuSetupCreateNew, mode: Mode) {
     startup::apply(setup, mode);
+    if mode == Mode::Default {
+        // FilmCraft composites and runs effects on the window device, so the window follows the
+        // export renderer's choice (high performance unless WGPU_POWER_PREF says otherwise)
+        // instead of the shared start-up policy's panel GPU, which on a hybrid laptop is the
+        // integrated GPU. A named adapter (WGPU_ADAPTER_NAME) still wins; when the discrete
+        // adapter cannot present, the ladder's saved low-power mode remains the fallback (#2553).
+        let power = eframe::egui_wgpu::wgpu::PowerPreference::from_env().unwrap_or(eframe::egui_wgpu::wgpu::PowerPreference::HighPerformance);
+        setup.power_preference = power;
+        let name = std::env::var("WGPU_ADAPTER_NAME").ok().filter(|n| !n.is_empty());
+        // On Windows the shared policy's Default selector already ranks hardware adapters by
+        // the requested limits and DX12 first; keep it for automatic selection and compose it
+        // with an explicitly named adapter (a deliberate software ask falls through to
+        // pick_named, whose automatic choice skips software adapters while hardware draws).
+        let base_selector = setup.native_adapter_selector.clone();
+        if !(cfg!(windows) && name.is_none()) {
+            setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
+                if cfg!(windows)
+                    && let Some(asked) = name.as_deref()
+                {
+                    let want = asked.to_lowercase();
+                    let named: Vec<_> = adapters.iter().filter(|a| a.get_info().name.to_lowercase().contains(&want)).cloned().collect();
+                    if named.is_empty() {
+                        // No adapter matches the name: the shared policy decides over the full
+                        // list, as it did before this override (its limits screening included).
+                        if let Some(base) = &base_selector {
+                            return base(adapters, surface);
+                        }
+                    } else if let Some(base) = &base_selector {
+                        match base(&named, surface) {
+                            Ok(adapter) => return Ok(adapter),
+                            Err(error)
+                                if named.iter().any(|a| {
+                                    let info = a.get_info();
+                                    matches!(
+                                        info.device_type,
+                                        eframe::egui_wgpu::wgpu::DeviceType::DiscreteGpu | eframe::egui_wgpu::wgpu::DeviceType::IntegratedGpu
+                                    ) && surface.is_none_or(|s| a.is_surface_supported(s))
+                                }) =>
+                            {
+                                // The shared policy declined a presenting hardware adapter (its
+                                // required-limits screening): reselecting it through pick_named
+                                // would only fail device creation with the same limits. A
+                                // software ask still falls through, as does a name whose
+                                // adapters cannot present or are not plainly hardware.
+                                return Err(error);
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+                filmcraft_gpu::adapter::pick_named(adapters, surface, power, name.as_deref())
+            }));
+        }
+    }
     let device_descriptor = setup.device_descriptor.clone();
     setup.device_descriptor = Arc::new(move |adapter| {
         let mut descriptor = device_descriptor(adapter);
@@ -858,14 +915,25 @@ impl filmcraft_export::GpuRgba8Frame for NvencFrame {
     }
 }
 
+/// Cleared when the start-up ladder steps down from Default in this process, so GPU export
+/// follows the mode that actually brought up the window (the factory is a plain `fn` pointer
+/// and cannot capture state).
+static GPU_EXPORT_ENABLED: AtomicBool = AtomicBool::new(false);
+
+fn gpu_frame_renderer() -> Option<Box<dyn filmcraft_export::FrameRenderer>> {
+    if !GPU_EXPORT_ENABLED.load(Ordering::SeqCst) {
+        return None;
+    }
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    let renderer = filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?;
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    let renderer = filmcraft_gpu::ExportRenderer::new()?;
+    Some(Box::new(GpuFrameRenderer(renderer)))
+}
+
 fn register_gpu_frame_renderer() {
-    filmcraft_export::register_frame_renderer(|| {
-        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        let renderer = filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?;
-        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-        let renderer = filmcraft_gpu::ExportRenderer::new()?;
-        Some(Box::new(GpuFrameRenderer(renderer)))
-    });
+    GPU_EXPORT_ENABLED.store(true, Ordering::SeqCst);
+    filmcraft_export::register_frame_renderer(gpu_frame_renderer);
 }
 
 /// Put the OS hardware video decoders in front of our own. Registered in a statement of its own:
@@ -1052,6 +1120,38 @@ mod tests {
         let expected = cfg!(any(target_os = "macos", target_os = "windows"))
             || (cfg!(target_os = "linux") && matches!(hardware, filmcraft_platform::Availability::Available(_)));
         assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
+    }
+
+    /// Default mode installs the discrete-first window selector and asks wgpu for the
+    /// high-performance adapter; the fallback modes keep the start-up policy's own setup
+    /// (low power asks wgpu for the integrated adapter itself).
+    #[test]
+    fn only_default_graphics_mode_installs_the_discrete_first_window_selector() {
+        use eframe::egui_wgpu::wgpu::PowerPreference;
+        let apply = |mode: super::Mode, power: PowerPreference| {
+            let mut options = super::native_options(false);
+            let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup else {
+                panic!("native options create a fresh wgpu setup");
+            };
+            setup.power_preference = power;
+            super::apply_graphics(setup, mode);
+            (setup.native_adapter_selector.is_some(), setup.power_preference)
+        };
+        // Neither the selector's presence (the shared start-up policy installs its own
+        // in Default mode) nor the power value (eframe's default is already the asked
+        // one) proves the Default override ran, so seed a sentinel preference only the
+        // override overwrites.
+        let expected = PowerPreference::from_env().unwrap_or(PowerPreference::HighPerformance);
+        let sentinel = if expected == PowerPreference::LowPower { PowerPreference::None } else { PowerPreference::LowPower };
+        let (default_selector, default_power) = apply(super::Mode::Default, sentinel);
+        assert_eq!(default_power, expected);
+        // 32-bit Windows installs no shared selector and the guard above keeps it that way.
+        if !cfg!(all(windows, target_arch = "x86")) {
+            assert!(default_selector);
+        }
+        let (low_selector, low_power) = apply(super::Mode::LowPower, PowerPreference::None);
+        assert!(!low_selector);
+        assert_eq!(low_power, PowerPreference::LowPower);
     }
 }
 
