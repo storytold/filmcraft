@@ -991,12 +991,41 @@ fn graph_editor_edits_spatial_tangents_time_remap_markers_and_work_area() {
     let layer = d.exec("compositing.status", json!({}))["layers"][0]["id"].as_u64().unwrap();
     d.exec("compositing.key.add", json!({"layer": layer, "path": "transform/position", "time": 0.0, "value": [10.0, 10.0]}));
     d.exec("compositing.key.add", json!({"layer": layer, "path": "transform/position", "time": 0.5, "value": [50.0, 10.0]}));
+    d.exec("compositing.key.add", json!({"layer": layer, "path": "transform/position", "time": 1.0, "value": [50.0, 50.0]}));
     d.frames(4);
     let props = d.exec("compositing.properties", json!({"layer": layer}));
     let position = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/position").unwrap().clone();
     let pos_uid = position["uid"].as_u64().unwrap();
     assert_eq!(position["spatial"], json!(true));
     assert!(d.has("compositing.graph.path"), "spatial properties show their motion path");
+    for id in [
+        "compositing.key.autoBezier",
+        "compositing.key.continuous",
+        "compositing.key.roving",
+        "compositing.key.spatialInX",
+        "compositing.key.spatialInY",
+        "compositing.key.spatialOutX",
+        "compositing.key.spatialOutY",
+    ] {
+        assert!(d.has(id), "the selected spatial keyframe exposes keyboard field {id}");
+    }
+    d.click("compositing.key.spatialOutX");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "18.5"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(4);
+    let keyboard = d.exec("compositing.properties", json!({"layer": layer}));
+    let key0 = keyboard["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(pos_uid)).unwrap()["keyframes"][0].clone();
+    assert!((key0["spatialOut"][0].as_f64().unwrap() - 18.5).abs() < 1e-6, "the keyboard field edits the spatial tangent: {key0}");
+    assert_eq!(key0["spatialAuto"], json!(false));
+    d.click("compositing.key.autoBezier");
+    d.frames(3);
+    d.click("compositing.key.continuous");
+    d.frames(3);
+    let options = d.exec("compositing.properties", json!({"layer": layer}));
+    let key0 = options["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(pos_uid)).unwrap()["keyframes"][0].clone();
+    assert_eq!(key0["autoBezier"], json!(true), "the Auto Bezier checkbox toggles the key option: {key0}");
+    assert_eq!(key0["continuous"], json!(true), "the Continuous checkbox toggles the key option: {key0}");
     let spatial_handle = format!("compositing.graph.spatial.out.{pos_uid}.0");
     assert!(d.has(&spatial_handle), "the selected spatial key exposes its tangent handles");
     let rect = d.element(&spatial_handle).expect("spatial handle rect");
@@ -1051,6 +1080,12 @@ fn graph_editor_edits_spatial_tangents_time_remap_markers_and_work_area() {
     let layers = d.exec("compositing.status", json!({}))["layers"].clone();
     let markers = layers.as_array().unwrap().iter().find(|l| l["id"] == json!(layer)).unwrap()["markers"].as_array().unwrap().clone();
     assert!(markers.is_empty(), "Remove marker deletes the selected layer marker: {markers:?}");
+    d.click("compositing.compMarker.add");
+    d.frames(4);
+    assert!(d.has("compositing.graph.compMarker.0"), "composition markers are drawn separately in the graph editor");
+    d.click("compositing.compMarker.remove");
+    d.frames(4);
+    assert!(!d.has("compositing.graph.compMarker.0"), "Remove comp marker deletes the selected composition marker");
 
     d.exec("playhead.set", json!({"seconds": 0.25}));
     d.frames(2);
@@ -1107,6 +1142,11 @@ fn expression_field_validates_live_and_saves_project_presets() {
     let error = status_label(&mut d).to_lowercase();
     assert!(error.contains("error") || error.contains("erreur"), "typing an invalid expression shows a live error: {error}");
     d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "value + time * 100"}));
+    d.frames(3);
+    let richer = status_label(&mut d);
+    assert!(richer.contains("…") && richer.contains("300"), "the live preview reports the evaluated range over the clip: {richer}");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.ok("ui.type", json!({"text": "value * 2"}));
     d.frames(3);
     let preview = status_label(&mut d);
@@ -1132,6 +1172,8 @@ fn expression_field_validates_live_and_saves_project_presets() {
     d.frames(4);
     let props = d.exec("compositing.properties", json!({"layer": layer}));
     assert!(props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(uid)).unwrap()["expression"].is_null());
+    d.exec("compositing.expressionPreset.add", json!({"layer": layer, "uid": uid, "name": "Second", "expression": "value + 10"}));
+    d.frames(4);
     d.click(&format!("{key}.preset"));
     d.click(&format!("{key}.preset.option.custom.0"));
     d.frames(4);
@@ -1143,10 +1185,50 @@ fn expression_field_validates_live_and_saves_project_presets() {
     );
     d.click(&name_key);
     d.ok("ui.key", json!({"key": "Cmd+A"}));
-    d.ok("ui.type", json!({"text": "Double"}));
+    d.ok("ui.type", json!({"text": "Renamed"}));
+    d.click(&format!("{key}.preset.rename"));
+    d.frames(4);
+    assert_eq!(
+        d.app().session.project.expression_presets.iter().map(|preset| preset.name.clone()).collect::<Vec<_>>(),
+        vec!["Renamed", "Second"],
+        "Rename preset renames the selected project preset"
+    );
+    d.click(&format!("{key}.preset.down"));
+    d.frames(4);
+    assert_eq!(
+        d.app().session.project.expression_presets.iter().map(|preset| preset.name.clone()).collect::<Vec<_>>(),
+        vec!["Second", "Renamed"],
+        "Preset down reorders the project presets"
+    );
+    d.click(&format!("{key}.preset.up"));
+    d.frames(4);
+    assert_eq!(
+        d.app().session.project.expression_presets.iter().map(|preset| preset.name.clone()).collect::<Vec<_>>(),
+        vec!["Renamed", "Second"],
+        "Preset up reorders the project presets"
+    );
+    d.click(&format!("{key}.preset.copy"));
+    d.frames(2);
     d.click(&format!("{key}.preset.remove"));
     d.frames(4);
-    assert!(d.app().session.project.expression_presets.is_empty(), "Remove preset deletes the project preset");
+    assert_eq!(
+        d.app().session.project.expression_presets.iter().map(|preset| preset.name.clone()).collect::<Vec<_>>(),
+        vec!["Second"],
+        "Remove preset deletes the selected project preset"
+    );
+    d.click(&format!("{key}.preset.paste"));
+    d.frames(4);
+    assert_eq!(
+        d.app().session.project.expression_presets.iter().map(|preset| preset.name.clone()).collect::<Vec<_>>(),
+        vec!["Second", "Renamed"],
+        "Paste presets imports the copied preset"
+    );
+    d.click(&name_key);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Second"}));
+    d.click(&format!("{key}.preset.remove"));
+    d.frames(4);
+    assert_eq!(d.app().session.project.expression_presets.iter().map(|preset| preset.name.clone()).collect::<Vec<_>>(), vec!["Renamed"]);
 }
 
 #[test]

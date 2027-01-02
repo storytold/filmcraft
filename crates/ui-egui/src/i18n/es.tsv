@@ -4156,3 +4156,20 @@
 	Motion path	Trayectoria de movimiento
 	In spatial handle	Tirador espacial entrante
 	Out spatial handle	Tirador espacial saliente
+	Roving	Desplazamiento regular
+	Spatial tangent	Tangente espacial
+	In tangent X	Tangente entrante X
+	In tangent Y	Tangente entrante Y
+	Out tangent X	Tangente saliente X
+	Out tangent Y	Tangente saliente Y
+	Add comp marker	Añadir marcador de composición
+	Remove comp marker	Eliminar marcador de composición
+	Rename preset	Renombrar ajuste preestablecido
+	Preset up	Ajuste preestablecido hacia arriba
+	Preset down	Ajuste preestablecido hacia abajo
+	Copy preset	Copiar ajuste preestablecido
+	Paste presets	Pegar ajustes preestablecidos
+	Preset copied: {name}	Ajuste preestablecido copiado: {name}
+	Renamed expression preset to {name}	Ajuste preestablecido de expresión renombrado a {name}
+	Moved expression preset {name}	Ajuste preestablecido de expresión movido: {name}
+	Presets pasted	Ajustes preestablecidos pegados

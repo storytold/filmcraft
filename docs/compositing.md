@@ -340,11 +340,13 @@ Timeline selection, or `composition`/`item` to target a standalone composition):
 | `compositing.tracker.list` / `.add` / `.track` / `.apply` / `.stabilize` | list, create (`rotation`/`scale` options for Transform/Stabilize), track preview frames into feature-center/confidence keys, apply the solved motion to a target layer (Position/Rotation/Scale for Transform/Stabilize, or a keyed Corner Pin effect for Affine/Perspective), or add the stabilization effect |
 | `compositing.properties` | flattened editable properties of a layer with paths, values, UI hints, key counts |
 | `compositing.expression.presets` | the built-in expression preset catalogue (`presets`: `id`, `label`, `expression`, `colorOnly`) and the project's saved presets (`custom`: `name`, `expression`, `colorOnly`) |
-| `compositing.expression.validate` | validate and evaluate expression text for a property without storing it (`layer`, `uid?`|`path?`, `expression`, `time?`/`timeTicks?`), returning `{valid, value, error}` for live field feedback |
-| `compositing.expressionPreset.add` / `.remove` | save or update a project expression preset (`layer`, `uid?`|`path?`, `name`, `expression`, `colorOnly?`, validated in the property's context) or remove one by `name`; stored in the project's optional `expression_presets` field |
+| `compositing.expression.validate` | validate and evaluate expression text for a property without storing it (`layer`, `uid?`|`path?`, `expression`, `time?`/`timeTicks?`), returning `{valid, value, error, time, durationSeconds, samples}` (five samples across the composition duration) for live field feedback |
+| `compositing.expressionPreset.add` / `.remove` / `.rename` / `.move` | save or update a project expression preset (`layer`, `uid?`|`path?`, `name`, `expression`, `colorOnly?`, validated in the property's context), remove one by `name`, rename (`name`, `newName`), or reorder (`name`, `to` 0-based); stored in the project's optional `expression_presets` field |
+| `compositing.expressionPreset.export` / `.import` | export all or `names` presets as `{presets:[...]}` and import them into another project (`presets`, `replace?`, syntax-checked; reports `imported`/`updated`/`skipped`) |
 | `compositing.key.spatial` | edit a spatial motion-path keyframe tangent (`layer`, `uid?`|`path?`, `time`, `side`: `in`/`out`/`both`, `vector` or `x`/`y`/`z` relative to the key value, `continuous?`, `auto?`) |
 | `compositing.timeRemap` | enable, disable, freeze or animate a layer's Time Remap (`layer`, `enabled?`, `freeze?`, `animate?`, `seconds?`, `time?`) |
-| `compositing.marker.add` / `.set` / `.remove` | add, edit (time, duration, comment, protected; reorders by time) or remove a layer marker in the compositing document (`layer`, `index`, `time?`/`timeTicks?`, `durationSeconds?`, `comment?`, `protected?`) |
+| `compositing.marker.add` / `.set` / `.remove` | add, edit (time, duration, comment, protected; reorders by time) or remove a layer marker (`layer`, `index`) or, when `layer` is omitted, a composition marker (`index`); `time?`/`timeTicks?`, `durationSeconds?`, `comment?`, `protected?`; `composition.settings` lists composition `markers` |
+| `compositing.key.options` | set keyframe options `autoBezier?`, `continuous?` and `roving?` (re-times roving keys along the motion path) |
 | `compositing.workArea` | read (`startSeconds`, `endSeconds`) or set the compositing document's work area (`startSeconds?`, `endSeconds?`) |
 | `compositing.prop.set` | set `path` or `uid`; with `time` and `key: true` keys it; animated properties key at `time`; `expression` sets or clears (`null`/empty) a simple expression, validated against the property including recursive references and cycles |
 | `compositing.key.add` / `.remove` / `.move` / `.interp` / `.ease` | add or replace, remove, retime, set interpolation (`linear`, `hold`, `bezier`, `ease`, optional `side`: `both`, `in`, `out`) or edit separate in/out Bezier easing handles (`side`, `speed`, `influence`, optional `dimension`) |
@@ -531,8 +533,13 @@ Current limits (stated rather than hidden):
   `compositing.timeRemap`), adds/removes a layer marker at the playhead and shows draggable layer
   markers (`compositing.graph.marker.<n>`, `compositing.marker.add|set|remove`); **Work area
   start**/**Work area end** set the document's work area at the playhead and its edge handles
-  (`compositing.graph.workArea.start|end`) drag it (`compositing.workArea`). Keyboard easing value
-  fields remain in the strip. Timeline zoom/pan uses Zoom buttons and a scrollbar rather than
+  (`compositing.graph.workArea.start|end`) drag it (`compositing.workArea`); composition markers
+  are drawn separately at the top (`compositing.graph.compMarker.<n>`, **Add comp marker**/
+  **Remove comp marker**). The composition timeline's keyframe interpolation header exposes
+  keyboard-accessible **Auto Bezier**, **Continuous** and **Roving** checkboxes
+  (`compositing.key.options`) and, for spatial keys, numeric In/Out tangent X/Y fields
+  (`compositing.key.spatialInX|Y`, `compositing.key.spatialOutX|Y`) in addition to keyboard
+  easing value fields. Timeline zoom/pan uses Zoom buttons and a scrollbar rather than
   pinch/wheel gestures, and the timeline does not yet have the full native keyboard shortcut set.
 - **Export composition…** opens FilmCraft's Export workspace and render queue for the active
   composition sequence; EffectCraft's own `render_queue` output-module settings are not wired.
@@ -571,15 +578,19 @@ Current limits (stated rather than hidden):
   names and property paths inside `layer("…","…")`, and exposed control names inside
   `exposed("…")`; Tab or Enter accepts the highlighted suggestion. While the field is focused,
   `compositing.expression.validate` checks the draft and shows a live error or evaluated
-  **Preview** (`compositing.expr.<uid>.status`). Built-in presets
+  **Preview** (`compositing.expr.<uid>.status`) with the scalar range across the clip/composition
+  duration and a hex value for colors. Built-in presets
   (`compositing.expression.presets`) are **Oscillate** (`value + sin(time * 2) * 10`),
   **Fade In** (`value * clamp(time, 0, 1)`), **Fade Out**
   (`value * clamp(compDuration - time, 0, 1)`), **Pulse** (`value * (0.5 + 0.5 * sin(time * 6))`),
   **Time ramp** (`value + time * 10`) and, on color properties, **Hue cycle**
-  (`hsv(time * 60, 1, 1)`). The **Preset name** field with **Save preset**/**Remove preset**
-  (`compositing.expr.<uid>.preset.name|save|remove`, `compositing.expressionPreset.add|remove`)
-  keeps user presets in the project (`expression_presets`, an optional field ignored by older
-  builds) and adds them to the picker. Expressions are validated on set in the property's project context
+  (`hsv(time * 60, 1, 1)`). The **Preset name** field with **Save preset**/**Remove preset**/
+  **Rename preset**/**Preset up**/**Preset down**/**Copy preset**/**Paste presets**
+  (`compositing.expr.<uid>.preset.name|save|remove|rename|up|down|copy|paste`,
+  `compositing.expressionPreset.add|remove|rename|move|import`; `compositing.expressionPreset.export`
+  for automation) keeps user presets in the project (`expression_presets`, an optional field
+  ignored by older builds), lets them be reordered/renamed and copied between projects through
+  the preset clipboard, and adds them to the picker. Expressions are validated on set in the property's project context
   (syntax, unknown names, missing layers/controls, recursive references, result dimension and
   finiteness) and rendered through the host; empty or `null` clears one. Strings as results,
   footage, loops, random values and the rest of the EffectCraft expression language are not

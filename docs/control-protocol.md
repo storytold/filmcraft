@@ -200,9 +200,11 @@ job with `wait` and progress/cancel),
 interpolation, ease and spatial tangent fields), `compositing.expression.presets` (built-in
 `presets`: `id`, `label`, `expression`, `colorOnly`; project-saved `custom`: `name`,
 `expression`, `colorOnly`), `compositing.expression.validate {layer, uid?|path?, expression,
-time?}` (`{valid, value, error}` without storing), `compositing.expressionPreset.add {layer,
-uid?|path?, name, expression, colorOnly?}` / `.remove {name}` (project presets stored in the
-optional project field `expression_presets`), `compositing.prop.set {layer, path?|uid?, value?, time?, key?, expression?}` (`expression`
+time?}` (`{valid, value, error, samples}` without storing), `compositing.expressionPreset.add {layer,
+uid?|path?, name, expression, colorOnly?}` / `.remove {name}` / `.rename {name, newName}` /
+`.move {name, to}` / `.import {presets, replace?}` and `.export {names?}` (project presets stored
+in the optional project field `expression_presets`, transferable between projects),
+`compositing.prop.set {layer, path?|uid?, value?, time?, key?, expression?}` (`expression`
 sets/clears a validated expression on numeric properties: `value`, `time`, `layerTime`,
 `compWidth`, `compHeight`, `compDuration`, `frameRate`, `pi`, `e`, strings, `layer("Layer","path")`,
 `exposed("Control")`, `+ - * / % ^`, `value[i]`, and functions `abs sin cos tan sqrt floor ceil
@@ -212,7 +214,7 @@ recursively and cycles or chains deeper than 32 levels are refused), `compositin
 inInterp?, outInterp?, inEase?, outEase?}]}`, `compositing.key.moveMany {layer,
 moves:[{uid, fromTicks, toTicks}]}` and `compositing.key.removeMany {layer, keys:[{uid,
 timeTicks}]}` (batch edits in one undo step),
-`compositing.key.add` / `.remove` / `.move` / `.interp` (linear, hold, bezier, ease; `side` both/in/out) / `.ease` (`side`, `speed`, `influence`, optional `dimension`) / `.spatial` (`side`, `vector` or `x`/`y`/`z`, `continuous`, `auto`), `compositing.timeRemap {layer, enabled?, freeze?, animate?, seconds?, time?}`, `compositing.marker.add` / `.set` / `.remove` (layer markers at `time`/`timeTicks` with duration, comment, protected; sorted by time), `compositing.workArea {startSeconds?, endSeconds?}` (read when both omitted),
+`compositing.key.add` / `.remove` / `.move` / `.interp` (linear, hold, bezier, ease; `side` both/in/out) / `.ease` (`side`, `speed`, `influence`, optional `dimension`) / `.spatial` (`side`, `vector` or `x`/`y`/`z`, `continuous`, `auto`) / `.options` (`autoBezier`, `continuous`, `roving`), `compositing.timeRemap {layer, enabled?, freeze?, animate?, seconds?, time?}`, `compositing.marker.add` / `.set` / `.remove` (layer markers with `layer`, or composition markers when `layer` is omitted; `time`/`timeTicks`, duration, comment, protected; sorted by time), `compositing.workArea {startSeconds?, endSeconds?}` (read when both omitted),
 `compositing.layer.transform {x?, y?, scaleX?,
 scaleY?, rotation?, opacity?}` and `compositing.layer.box {time?}`. `clip` defaults to the
 Timeline selection; times are clip-local seconds. `composition` (or `item`) targets a standalone

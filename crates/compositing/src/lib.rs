@@ -26,6 +26,7 @@ use filmcraft_color::{linear_to_srgb, srgb_to_linear};
 mod expression;
 pub use expression::{
     EXPRESSION_PRESETS, ExpressionCompletion, ExpressionPreset, MAX_EXPRESSION_CHARS, complete_expression, preset_expression, validate_expression,
+    validate_expression_syntax,
 };
 use serde_json::{Value, json};
 
@@ -436,6 +437,9 @@ pub fn properties(doc: &Value, layer_id: u64) -> Result<Vec<Value>, String> {
                     "spatialHandleOut": handle_out,
                     "spatialAuto": k.spatial_auto,
                     "spatialContinuous": k.spatial_continuous,
+                    "autoBezier": k.auto_bezier,
+                    "continuous": k.continuous,
+                    "roving": k.roving,
                     "muted": k.muted,
                 })
             })
@@ -1442,6 +1446,141 @@ pub fn set_key_spatial(doc: &mut Value, layer_id: u64, params: &Value) -> Result
     Ok(out)
 }
 
+/// Composition markers of a compositing document, sorted by time.
+pub fn comp_markers(doc: &Value) -> Result<Vec<Value>, String> {
+    let project = parse_doc(doc)?;
+    let comp = project.comp(COMP_ITEM).ok_or_else(|| "compositing comp is missing".to_string())?;
+    Ok(layer_markers_json(&comp.markers))
+}
+
+/// Add a composition marker (`time` seconds or `timeTicks`, optional `durationSeconds`,
+/// `comment`, `protected`). Returns its sorted index and the composition's markers.
+pub fn add_comp_marker(doc: &mut Value, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let time = marker_time_of(params)?.unwrap_or(Tick::ZERO);
+    let duration = match params.get("durationSeconds").and_then(Value::as_f64) {
+        Some(value) if !value.is_finite() || value < 0.0 => return Err("`durationSeconds` must be finite and 0 or more".into()),
+        Some(value) => Tick::from_seconds_f64(value),
+        None => Tick::ZERO,
+    };
+    let marker = effectcraft_project::Marker {
+        time,
+        duration,
+        comment: params.get("comment").and_then(Value::as_str).unwrap_or("").to_string(),
+        protected: params.get("protected").and_then(Value::as_bool).unwrap_or(false),
+        ..Default::default()
+    };
+    let comp = project.comp_mut(COMP_ITEM).ok_or_else(|| "compositing comp is missing".to_string())?;
+    let index = comp.markers.partition_point(|existing| existing.time < time);
+    comp.markers.insert(index, marker);
+    let markers = layer_markers_json(&comp.markers);
+    let added = markers.get(index).cloned().unwrap_or(Value::Null);
+    *doc = store_doc(&project)?;
+    Ok(json!({"index": index, "marker": added, "markers": markers}))
+}
+
+/// Edit a composition marker by sorted index (`time`/`timeTicks`, `durationSeconds`, `comment`,
+/// `protected`). Reorders markers when the time changes and returns the new index.
+pub fn set_comp_marker(doc: &mut Value, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let index = params.get("index").and_then(Value::as_u64).map(|value| value as usize).ok_or_else(|| "need `index`".to_string())?;
+    let time = marker_time_of(params)?;
+    let duration = match params.get("durationSeconds").and_then(Value::as_f64) {
+        Some(value) if !value.is_finite() || value < 0.0 => return Err("`durationSeconds` must be finite and 0 or more".into()),
+        Some(value) => Some(Tick::from_seconds_f64(value)),
+        None => None,
+    };
+    let comp = project.comp_mut(COMP_ITEM).ok_or_else(|| "compositing comp is missing".to_string())?;
+    let mut marker = comp.markers.get(index).cloned().ok_or_else(|| format!("no composition marker {index}"))?;
+    let old_time = marker.time;
+    if let Some(time) = time {
+        marker.time = time;
+    }
+    if let Some(duration) = duration {
+        marker.duration = duration;
+    }
+    if let Some(comment) = params.get("comment").and_then(Value::as_str) {
+        marker.comment = comment.to_string();
+    }
+    if let Some(protected) = params.get("protected").and_then(Value::as_bool) {
+        marker.protected = protected;
+    }
+    let new_index = if marker.time != old_time {
+        comp.markers.remove(index);
+        let at = comp.markers.partition_point(|existing| existing.time < marker.time);
+        comp.markers.insert(at, marker);
+        at
+    } else {
+        let marker = marker.clone();
+        comp.markers[index] = marker;
+        index
+    };
+    let markers = layer_markers_json(&comp.markers);
+    let current = markers.get(new_index).cloned().unwrap_or(Value::Null);
+    *doc = store_doc(&project)?;
+    Ok(json!({"index": new_index, "marker": current, "markers": markers}))
+}
+
+/// Remove a composition marker by sorted index.
+pub fn remove_comp_marker(doc: &mut Value, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let index = params.get("index").and_then(Value::as_u64).map(|value| value as usize).ok_or_else(|| "need `index`".to_string())?;
+    let comp = project.comp_mut(COMP_ITEM).ok_or_else(|| "compositing comp is missing".to_string())?;
+    if index >= comp.markers.len() {
+        return Err(format!("no composition marker {index}"));
+    }
+    comp.markers.remove(index);
+    let markers = layer_markers_json(&comp.markers);
+    *doc = store_doc(&project)?;
+    Ok(json!({"removed": index, "markers": markers}))
+}
+
+/// Edit auto-Bezier, continuous and roving flags of a keyframe (`autoBezier`, `continuous`,
+/// `roving` booleans on params). Roving keys are re-timed evenly along their motion path.
+pub fn set_key_options(doc: &mut Value, layer_id: u64, params: &Value) -> Result<Value, String> {
+    let mut project = parse_doc(doc)?;
+    let target = prop_target(params)?;
+    let t = time_of(params)?.ok_or_else(|| "missing `time`".to_string())?;
+    let layer = find_layer_mut(&mut project, layer_id)?;
+    let prop = layer.props.prop_mut(&target).ok_or_else(|| format!("no property `{target}` on layer {layer_id}"))?;
+    let key = prop.keys.iter_mut().find(|key| key.time == t).ok_or_else(|| format!("no keyframe at that time on `{target}`"))?;
+    if let Some(auto) = params.get("autoBezier").and_then(Value::as_bool) {
+        key.auto_bezier = auto;
+        if auto {
+            key.in_interp = Interp::Bezier;
+            key.out_interp = Interp::Bezier;
+            let n = key.value.dims().max(1);
+            if key.in_ease.len() != n {
+                key.in_ease = vec![Ease::EASY; n];
+            }
+            if key.out_ease.len() != n {
+                key.out_ease = vec![Ease::EASY; n];
+            }
+        }
+    }
+    if let Some(continuous) = params.get("continuous").and_then(Value::as_bool) {
+        key.continuous = continuous;
+    }
+    let mut retime = false;
+    if let Some(roving) = params.get("roving").and_then(Value::as_bool) {
+        key.roving = roving;
+        retime = true;
+    }
+    let out = json!({
+        "time": t.0,
+        "autoBezier": key.auto_bezier,
+        "continuous": key.continuous,
+        "roving": key.roving,
+        "inInterp": key.in_interp.label(),
+        "outInterp": key.out_interp.label(),
+    });
+    if retime {
+        effectcraft_keyframe::retime_roving(&mut prop.keys, prop.spatial);
+    }
+    *doc = store_doc(&project)?;
+    Ok(out)
+}
+
 fn time_remap_prop_json(prop: &effectcraft_project::Property) -> Value {
     json!({
         "uid": prop.uid,
@@ -1832,6 +1971,7 @@ pub fn comp_settings(doc: &Value) -> Result<Value, String> {
         "workAreaEndSeconds": comp.work_area.1.seconds(),
         "resolution": comp.resolution.label(),
         "guides": comp.guides.iter().map(|g| json!({"vertical": g.vertical, "position": g.position, "percent": g.percent})).collect::<Vec<_>>(),
+        "markers": layer_markers_json(&comp.markers),
     }))
 }
 

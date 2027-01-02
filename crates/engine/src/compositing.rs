@@ -511,10 +511,35 @@ fn expression_validate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"valid": true, "value": Value::Null, "error": Value::Null}));
     }
     let at = expression_time(p)?;
-    Ok(match filmcraft_compositing::evaluate_expression_text(doc, layer, p, at, text) {
-        Ok(value) => json!({"valid": true, "value": value, "error": Value::Null}),
-        Err(error) => json!({"valid": false, "value": Value::Null, "error": error}),
-    })
+    match filmcraft_compositing::evaluate_expression_text(doc, layer, p, at, text) {
+        Ok(value) => {
+            let duration = match target {
+                CompTarget::Clip { seq, clip } => {
+                    s.project.sequence(seq).and_then(|sequence| sequence.find_item(clip)).map(|(_, item)| item.duration).unwrap_or(at)
+                }
+                CompTarget::Sequence(item) => {
+                    s.project.sequence(item).map(|sequence| sequence.duration().max(sequence.settings.frame_rate.frame_duration())).unwrap_or(at)
+                }
+            };
+            let mut samples = Vec::new();
+            for step in 0..5 {
+                let time = duration.seconds() * step as f64 / 4.0;
+                let tick = Tick::from_seconds_f64(time);
+                if let Ok(value) = filmcraft_compositing::evaluate_expression_text(doc, layer, p, tick, text) {
+                    samples.push(json!({"time": time, "value": value}));
+                }
+            }
+            Ok(json!({
+                "valid": true,
+                "value": value,
+                "error": Value::Null,
+                "time": at.seconds(),
+                "durationSeconds": duration.seconds(),
+                "samples": samples,
+            }))
+        }
+        Err(error) => Ok(json!({"valid": false, "value": Value::Null, "error": error, "samples": []})),
+    }
 }
 
 fn expression_preset_add_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -561,6 +586,119 @@ fn expression_preset_remove_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"removed": name}))
+}
+
+fn expression_preset_rename_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "compositing.expressionPreset.rename";
+    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(CMD, "need `name`"))?.to_string();
+    let new_name =
+        p.get("newName").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(CMD, "need `newName`"))?.to_string();
+    if new_name.chars().count() > 64 {
+        return Err(bad(CMD, "`newName` is longer than 64 characters"));
+    }
+    if !s.project.expression_presets.iter().any(|preset| preset.name == name) {
+        return Err(bad(CMD, format!("no saved expression preset named `{name}`")));
+    }
+    if new_name != name && s.project.expression_presets.iter().any(|preset| preset.name == new_name) {
+        return Err(bad(CMD, format!("a saved expression preset named `{new_name}` already exists")));
+    }
+    let (old, new) = (name.clone(), new_name.clone());
+    s.edit("Rename Expression Preset", move |project, _| -> Result<()> {
+        if let Some(preset) = project.expression_presets.iter_mut().find(|preset| preset.name == old) {
+            preset.name = new;
+        }
+        Ok(())
+    })?;
+    Ok(json!({"renamed": name, "name": new_name}))
+}
+
+fn expression_preset_move_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "compositing.expressionPreset.move";
+    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(CMD, "need `name`"))?.to_string();
+    let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "need `to` (0-based index)"))? as usize;
+    let from = s
+        .project
+        .expression_presets
+        .iter()
+        .position(|preset| preset.name == name)
+        .ok_or_else(|| bad(CMD, format!("no saved expression preset named `{name}`")))?;
+    let key = name.clone();
+    let moved = s.edit("Move Expression Preset", move |project, _| -> Result<usize> {
+        let Some(from) = project.expression_presets.iter().position(|preset| preset.name == key) else { return Ok(0) };
+        let preset = project.expression_presets.remove(from);
+        let to = to.min(project.expression_presets.len());
+        project.expression_presets.insert(to, preset);
+        Ok(to)
+    })?;
+    Ok(json!({"name": name, "from": from, "to": moved}))
+}
+
+fn expression_preset_export_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let names: Option<Vec<&str>> = p.get("names").and_then(Value::as_array).map(|values| values.iter().filter_map(Value::as_str).collect());
+    let presets: Vec<Value> = s
+        .project
+        .expression_presets
+        .iter()
+        .filter(|preset| names.as_ref().is_none_or(|names| names.contains(&preset.name.as_str())))
+        .map(|preset| json!({"name": preset.name, "expression": preset.expression, "colorOnly": preset.color_only}))
+        .collect();
+    Ok(json!({"presets": presets}))
+}
+
+fn expression_preset_import_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "compositing.expressionPreset.import";
+    let incoming = p.get("presets").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `presets` array"))?;
+    let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
+    let mut cleaned: Vec<ProjectExpressionPreset> = Vec::new();
+    for (index, entry) in incoming.iter().enumerate() {
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| bad(CMD, format!("preset {index}: need `name`")))?;
+        if name.chars().count() > 64 {
+            return Err(bad(CMD, format!("preset {index}: `name` is longer than 64 characters")));
+        }
+        let expression = entry
+            .get("expression")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| bad(CMD, format!("preset {index}: need `expression`")))?;
+        filmcraft_compositing::validate_expression_syntax(expression).map_err(|error| bad(CMD, format!("preset {index} (`{name}`): {error}")))?;
+        cleaned.push(ProjectExpressionPreset {
+            name: name.to_string(),
+            expression: expression.to_string(),
+            color_only: entry.get("colorOnly").and_then(Value::as_bool).unwrap_or(false),
+        });
+    }
+    let report = s.edit("Import Expression Presets", move |project, _| -> Result<Value> {
+        let (mut imported, mut updated, mut skipped) = (0usize, 0usize, 0usize);
+        for preset in cleaned {
+            if let Some(existing) = project.expression_presets.iter_mut().find(|item| item.name == preset.name) {
+                if replace {
+                    existing.expression = preset.expression;
+                    existing.color_only = preset.color_only;
+                    updated += 1;
+                } else {
+                    skipped += 1;
+                }
+            } else if project.expression_presets.len() >= 64 {
+                skipped += 1;
+            } else {
+                project.expression_presets.push(preset);
+                imported += 1;
+            }
+        }
+        Ok(json!({
+            "imported": imported,
+            "updated": updated,
+            "skipped": skipped,
+            "custom": project.expression_presets.iter().map(|preset| json!({"name": preset.name, "expression": preset.expression, "colorOnly": preset.color_only})).collect::<Vec<_>>(),
+        }))
+    })?;
+    Ok(report)
 }
 
 fn prop_set_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -646,18 +784,32 @@ fn time_remap_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn marker_add_cmd(s: &mut Session, p: &Value) -> Result<Value> {
-    let layer = layer_id(p)?;
-    edit_doc(s, "Add Compositing Layer Marker", p, |doc| filmcraft_compositing::add_marker(doc, layer, p))
+    let layer = if p.get("layer").is_some() { Some(layer_id(p)?) } else { None };
+    edit_doc(s, "Add Compositing Marker", p, |doc| match layer {
+        Some(layer) => filmcraft_compositing::add_marker(doc, layer, p),
+        None => filmcraft_compositing::add_comp_marker(doc, p),
+    })
 }
 
 fn marker_set_cmd(s: &mut Session, p: &Value) -> Result<Value> {
-    let layer = layer_id(p)?;
-    edit_doc(s, "Edit Compositing Layer Marker", p, |doc| filmcraft_compositing::set_marker(doc, layer, p))
+    let layer = if p.get("layer").is_some() { Some(layer_id(p)?) } else { None };
+    edit_doc(s, "Edit Compositing Marker", p, |doc| match layer {
+        Some(layer) => filmcraft_compositing::set_marker(doc, layer, p),
+        None => filmcraft_compositing::set_comp_marker(doc, p),
+    })
 }
 
 fn marker_remove_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let layer = if p.get("layer").is_some() { Some(layer_id(p)?) } else { None };
+    edit_doc(s, "Remove Compositing Marker", p, |doc| match layer {
+        Some(layer) => filmcraft_compositing::remove_marker(doc, layer, p),
+        None => filmcraft_compositing::remove_comp_marker(doc, p),
+    })
+}
+
+fn key_options_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = layer_id(p)?;
-    edit_doc(s, "Remove Compositing Layer Marker", p, |doc| filmcraft_compositing::remove_marker(doc, layer, p))
+    edit_doc(s, "Edit Compositing Keyframe Options", p, |doc| filmcraft_compositing::set_key_options(doc, layer, p))
 }
 
 fn work_area_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -3243,6 +3395,31 @@ pub fn commands() -> Vec<CommandSpec> {
         ),
         spec("compositing.expressionPreset.remove", "Remove Compositing Expression Preset", r#"{"name":str}"#, always, expression_preset_remove_cmd, true),
         spec(
+            "compositing.expressionPreset.rename",
+            "Rename Compositing Expression Preset",
+            r#"{"name":str,"newName":str}"#,
+            always,
+            expression_preset_rename_cmd,
+            true,
+        ),
+        spec("compositing.expressionPreset.move", "Move Compositing Expression Preset", r#"{"name":str,"to":n}"#, always, expression_preset_move_cmd, true),
+        spec(
+            "compositing.expressionPreset.export",
+            "Export Compositing Expression Presets",
+            r#"{"names":[str]?}"#,
+            always,
+            expression_preset_export_cmd,
+            false,
+        ),
+        spec(
+            "compositing.expressionPreset.import",
+            "Import Compositing Expression Presets",
+            r#"{"presets":[{"name":str,"expression":str,"colorOnly":bool?}],"replace":bool?}"#,
+            always,
+            expression_preset_import_cmd,
+            true,
+        ),
+        spec(
             "compositing.prop.set",
             "Set Compositing Property",
             r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"path":str?,"uid":n?,"value":any,"time":f?,"key":bool?}"#,
@@ -3308,26 +3485,34 @@ pub fn commands() -> Vec<CommandSpec> {
         ),
         spec(
             "compositing.marker.add",
-            "Add Compositing Layer Marker",
-            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"time":f?,"timeTicks":i?,"durationSeconds":f?,"comment":str?,"protected":bool?}"#,
+            "Add Compositing Marker",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n?,"time":f?,"timeTicks":i?,"durationSeconds":f?,"comment":str?,"protected":bool?}"#,
             always,
             marker_add_cmd,
             true,
         ),
         spec(
             "compositing.marker.set",
-            "Edit Compositing Layer Marker",
-            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"index":n,"time":f?,"timeTicks":i?,"durationSeconds":f?,"comment":str?,"protected":bool?}"#,
+            "Edit Compositing Marker",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n?,"index":n,"time":f?,"timeTicks":i?,"durationSeconds":f?,"comment":str?,"protected":bool?}"#,
             always,
             marker_set_cmd,
             true,
         ),
         spec(
             "compositing.marker.remove",
-            "Remove Compositing Layer Marker",
-            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"index":n}"#,
+            "Remove Compositing Marker",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n?,"index":n}"#,
             always,
             marker_remove_cmd,
+            true,
+        ),
+        spec(
+            "compositing.key.options",
+            "Edit Compositing Keyframe Options",
+            r#"{"clip":id?,"composition":id?,"item":id?,"layer":n,"uid":n?,"path":str?,"time":f,"autoBezier":bool?,"continuous":bool?,"roving":bool?}"#,
+            always,
+            key_options_cmd,
             true,
         ),
         spec(
@@ -5013,6 +5198,19 @@ mod tests {
         assert_eq!(opacity["expression"], json!("value + time * 200"));
         let evaluated = preview_composition_rgba8(&s, comp, at, 64, 36).unwrap();
         assert_eq!(evaluated, expected, "the expression renders like the static value at the same time");
+        let validation = s
+            .execute(
+                "compositing.expression.validate",
+                json!({"composition": comp.0, "layer": solid, "uid": uid, "expression": "value + time * 200", "time": 0.25}),
+            )
+            .unwrap();
+        assert_eq!(validation["valid"], json!(true));
+        assert_eq!(validation["value"], json!(50.0));
+        let samples = validation["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), 5);
+        assert_eq!(validation["durationSeconds"], json!(0.5));
+        assert_eq!(samples[0]["value"], json!(0.0));
+        assert_eq!(samples[4]["value"], json!(100.0));
         let presets = s.execute("compositing.expression.presets", json!({})).unwrap();
         let oscillate = presets["presets"].as_array().unwrap().iter().find(|preset| preset["id"] == json!("oscillate")).unwrap().clone();
         assert_eq!(oscillate["expression"], json!("value + sin(time * 2) * 10"));
@@ -5096,8 +5294,7 @@ mod tests {
         assert_eq!(other_expr["expression"], json!("value * 2"), "a refused cycle keeps the previous expression");
     }
 
-    #[test]
-    fn compositing_graph_spatial_remap_markers_and_work_area_commands() {
+    fn graph_extras_fixture() -> (Session, ItemId, u64, u64, u64) {
         let mut s = Session::default();
         let created = s
             .execute(
@@ -5115,8 +5312,15 @@ mod tests {
         assert_eq!(position["spatial"], json!(true));
         let pos_uid = position["uid"].as_u64().unwrap();
         let opacity_uid = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap();
-        s.execute("compositing.key.add", json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": 0.0, "value": [10.0, 10.0]})).unwrap();
-        s.execute("compositing.key.add", json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": 0.5, "value": [50.0, 10.0]})).unwrap();
+        for (time, value) in [(0.0, [10.0, 10.0]), (0.5, [50.0, 10.0]), (1.0, [50.0, 50.0])] {
+            s.execute("compositing.key.add", json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": time, "value": value})).unwrap();
+        }
+        (s, comp, layer, pos_uid, opacity_uid)
+    }
+
+    #[test]
+    fn compositing_spatial_tangents_and_keyframe_options() {
+        let (mut s, comp, layer, pos_uid, opacity_uid) = graph_extras_fixture();
         let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
         let key0 = props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(pos_uid)).unwrap()["keyframes"][0].clone();
         assert_eq!(key0["spatialAuto"], json!(true));
@@ -5143,7 +5347,27 @@ mod tests {
         s.execute("compositing.key.spatial", json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": 0.0, "auto": true})).unwrap();
         let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
         assert_eq!(props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(pos_uid)).unwrap()["keyframes"][0]["spatialAuto"], json!(true));
+        let options = s
+            .execute(
+                "compositing.key.options",
+                json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": 0.0, "autoBezier": true, "continuous": true}),
+            )
+            .unwrap();
+        assert_eq!(options["autoBezier"], json!(true));
+        assert_eq!(options["continuous"], json!(true));
+        s.execute("compositing.key.options", json!({"composition": comp.0, "layer": layer, "uid": pos_uid, "time": 0.5, "roving": true})).unwrap();
+        let props = s.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+        let keys = props["properties"].as_array().unwrap().iter().find(|p| p["uid"] == json!(pos_uid)).unwrap()["keyframes"].as_array().unwrap().clone();
+        assert_eq!(keys[0]["autoBezier"], json!(true));
+        assert_eq!(keys[0]["continuous"], json!(true));
+        assert_eq!(keys[1]["roving"], json!(true), "an interior key can rove");
+        assert_eq!(keys[0]["roving"], json!(false));
+        assert_eq!(keys[2]["roving"], json!(false));
+    }
 
+    #[test]
+    fn compositing_time_remap_markers_and_work_area_commands() {
+        let (mut s, comp, layer, _, _) = graph_extras_fixture();
         let animated =
             s.execute("compositing.timeRemap", json!({"composition": comp.0, "layer": layer, "enabled": true, "animate": true, "seconds": 0.0})).unwrap();
         assert_eq!(animated["keys"], json!(2));
@@ -5183,6 +5407,81 @@ mod tests {
         let status = s.execute("compositing.status", json!({"composition": comp.0})).unwrap();
         assert_eq!(status["workAreaStartSeconds"], json!(0.25));
         assert_eq!(status["workAreaEndSeconds"], json!(0.75));
+
+        let added = s.execute("compositing.marker.add", json!({"composition": comp.0, "time": 0.25, "comment": "Comp Beat"})).unwrap();
+        assert_eq!(added["index"], json!(0), "omitting `layer` edits composition markers");
+        let edited = s.execute("compositing.marker.set", json!({"composition": comp.0, "index": 0, "time": 0.6, "comment": "Edited"})).unwrap();
+        assert_eq!(edited["marker"]["comment"], json!("Edited"));
+        let settings = s.execute("composition.settings", json!({"item": comp.0})).unwrap();
+        let markers = settings["settings"]["markers"].as_array().unwrap().clone();
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0]["comment"], json!("Edited"));
+        assert_eq!(markers[0]["time"], json!(TICKS_PER_SECOND * 3 / 5));
+        s.execute("compositing.marker.remove", json!({"composition": comp.0, "index": 0})).unwrap();
+        let settings = s.execute("composition.settings", json!({"item": comp.0})).unwrap();
+        assert!(settings["settings"]["markers"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn compositing_project_expression_presets_rename_move_and_transfer() {
+        let mut first = Session::default();
+        let created = first
+            .execute(
+                "composition.create",
+                json!({"name": "Preset Source", "width": 64, "height": 36, "durationSeconds": 1.0, "fps": 24, "background": "#000000"}),
+            )
+            .unwrap();
+        let comp = ItemId(created["item"].as_u64().unwrap());
+        let layer =
+            first.execute("compositing.layer.add", json!({"composition": comp.0, "kind": "solid", "color": [1.0, 0.0, 0.0, 1.0], "size": 0.5})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let props = first.execute("compositing.properties", json!({"composition": comp.0, "layer": layer})).unwrap();
+        let uid = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap();
+        for (name, expression) in [("One", "value + 1"), ("Two", "value + time * 10")] {
+            first
+                .execute("compositing.expressionPreset.add", json!({"composition": comp.0, "layer": layer, "uid": uid, "name": name, "expression": expression}))
+                .unwrap();
+        }
+        first.execute("compositing.expressionPreset.rename", json!({"name": "One", "newName": "Three"})).unwrap();
+        assert!(first.execute("compositing.expressionPreset.rename", json!({"name": "Three", "newName": "Two"})).is_err(), "rename refuses a duplicate name");
+        let moved = first.execute("compositing.expressionPreset.move", json!({"name": "Two", "to": 0})).unwrap();
+        assert_eq!(moved["to"], json!(0));
+        let exported = first.execute("compositing.expressionPreset.export", json!({})).unwrap();
+        let presets = exported["presets"].as_array().unwrap().clone();
+        assert_eq!(presets.iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["Two", "Three"]);
+        let one = first.execute("compositing.expressionPreset.export", json!({"names": ["Three"]})).unwrap();
+        assert_eq!(one["presets"].as_array().map(Vec::len), Some(1));
+
+        let mut second = Session::default();
+        let created = second
+            .execute(
+                "composition.create",
+                json!({"name": "Preset Target", "width": 64, "height": 36, "durationSeconds": 1.0, "fps": 24, "background": "#000000"}),
+            )
+            .unwrap();
+        let target_comp = ItemId(created["item"].as_u64().unwrap());
+        let imported = second.execute("compositing.expressionPreset.import", json!({"presets": presets})).unwrap();
+        assert_eq!(imported["imported"], json!(2));
+        assert!(second.execute("compositing.expressionPreset.import", json!({"presets": [{"name": "Bad", "expression": "value +"}]})).is_err());
+        let skipped = second.execute("compositing.expressionPreset.import", json!({"presets": presets, "replace": false})).unwrap();
+        assert_eq!((skipped["skipped"].as_u64(), skipped["updated"].as_u64()), (Some(2), Some(0)));
+        let listed = second.execute("compositing.expression.presets", json!({})).unwrap();
+        assert_eq!(listed["custom"].as_array().map(Vec::len), Some(2));
+        let target_layer = second
+            .execute("compositing.layer.add", json!({"composition": target_comp.0, "kind": "solid", "color": [1.0, 0.0, 0.0, 1.0], "size": 0.5}))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let props = second.execute("compositing.properties", json!({"composition": target_comp.0, "layer": target_layer})).unwrap();
+        let target_uid = props["properties"].as_array().unwrap().iter().find(|p| p["path"] == "transform/opacity").unwrap()["uid"].as_u64().unwrap();
+        second
+            .execute(
+                "compositing.prop.set",
+                json!({"composition": target_comp.0, "layer": target_layer, "uid": target_uid, "expression": listed["custom"][0]["expression"]}),
+            )
+            .unwrap();
+        assert_eq!(listed["custom"][0]["name"], json!("Two"));
     }
 
     #[test]

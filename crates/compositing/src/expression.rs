@@ -138,6 +138,14 @@ impl ExprHost for SimpleExpressions {
     }
 }
 
+/// Validate expression syntax and length without resolving references or evaluating it.
+pub fn validate_expression_syntax(text: &str) -> Result<(), String> {
+    if text.chars().count() > MAX_EXPRESSION_CHARS {
+        return Err(format!("expression is longer than {MAX_EXPRESSION_CHARS} characters"));
+    }
+    parse(text).map(|_| ())
+}
+
 /// Validate an expression against the property's base value at `time_seconds` (without a project
 /// context: references to other layers, exposed controls and composition metrics are unavailable).
 pub fn validate_expression(text: &str, time_seconds: f64, layer_time_seconds: f64, base: &Value) -> Result<(), String> {

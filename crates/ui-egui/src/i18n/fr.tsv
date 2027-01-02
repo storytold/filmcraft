@@ -4157,3 +4157,20 @@
 	Motion path	Trajectoire
 	In spatial handle	Poignée spatiale entrante
 	Out spatial handle	Poignée spatiale sortante
+	Roving	Déplacement régulier
+	Spatial tangent	Tangente spatiale
+	In tangent X	Tangente entrante X
+	In tangent Y	Tangente entrante Y
+	Out tangent X	Tangente sortante X
+	Out tangent Y	Tangente sortante Y
+	Add comp marker	Ajouter un marqueur de composition
+	Remove comp marker	Supprimer le marqueur de composition
+	Rename preset	Renommer le préréglage
+	Preset up	Préréglage vers le haut
+	Preset down	Préréglage vers le bas
+	Copy preset	Copier le préréglage
+	Paste presets	Coller les préréglages
+	Preset copied: {name}	Préréglage copié : {name}
+	Renamed expression preset to {name}	Préréglage d’expression renommé en {name}
+	Moved expression preset {name}	Préréglage d’expression déplacé : {name}
+	Presets pasted	Préréglages collés
