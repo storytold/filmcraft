@@ -408,33 +408,6 @@ fn a_sequence_too_long_to_fingerprint_is_still_known_by_its_first_frame() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A take from before sequences had an identity of their own keeps the first frame's. When its
-/// source was deleted and the frames imported again, the marks can be kept after a review.
-#[test]
-fn a_take_with_a_first_frame_identity_keeps_its_marks_once_confirmed() {
-    let root = tmp_dir("imgseq-rebind-legacy-id");
-    let paths = write_frames(&root, "shot_", &[1, 2, 3], "png");
-    let mut s = Session::default();
-    let import = |s: &mut Session| item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
-    let old = import(&mut s);
-    let legacy = crate::relink::identity_of(&*s.services, &paths[0]).unwrap();
-    Arc::make_mut(&mut s.project).item_mut(old).unwrap().as_media_mut().unwrap().identity = Some(legacy);
-    add_script_mark(&mut s, old);
-    s.execute("project.delete", json!({"items": [old.0]})).unwrap();
-    let new = import(&mut s);
-    let (script, take) = s.project.items.values().find_map(|i| Some((i.id, i.as_script()?.slates[0].takes[0].clone()))).unwrap();
-
-    let mut params = json!({"item": script.0, "take": take.id.0, "source": new.0});
-    let err = s.execute("script.rebindTake", params.clone()).unwrap_err().to_string();
-    assert!(err.contains("confirmSameFootage"), "{err}");
-    params["confirmSameFootage"] = json!(true);
-    s.execute("script.rebindTake", params).unwrap();
-    let rebound = s.project.item(script).unwrap().as_script().unwrap().take(take.id).unwrap();
-    assert_eq!((rebound.source, &rebound.marks), (Some(new), &take.marks));
-    assert_eq!(rebound.source_identity, s.project.item(new).unwrap().as_media().unwrap().identity);
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 #[derive(Default)]
 struct CountingDirectoryReads(AtomicUsize);
 

@@ -676,7 +676,6 @@ fn rebind_take(s: &mut Session, p: &Value) -> Result<Value> {
     let take_id = ScriptTakeId(id(p, "take", cmd)?);
     let source = ItemId(id(p, "source", cmd)?);
     let discard = p.get("discardMarks").and_then(Value::as_bool).unwrap_or(false);
-    let confirmed = p.get("confirmSameFootage").and_then(Value::as_bool).unwrap_or(false);
     let (source_name, identity) = allowed_source(&s.project, source, cmd)?;
     let stable_without_fingerprint = match s.project.item(source).map(|item| &item.kind) {
         Some(ItemKind::Sequence(sequence)) => sequence.multicam.is_some(),
@@ -710,8 +709,7 @@ fn rebind_take(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let confirming = identity.filter(|id| s.project.resolve_media(source).is_some_and(|(_, media, _)| crate::relink::confirms_footage(media.info.kind, *id)));
     let same_footage = |take: &ScriptTake| {
-        confirmed
-            || (take.source_identity.is_some() && take.source_identity == confirming)
+        (take.source_identity.is_some() && take.source_identity == confirming)
             || (take.source == Some(source) && take.source_identity.is_none() && identity.is_none() && stable_without_fingerprint)
     };
     // Validate the whole recovery before changing any candle, including hidden marks.
@@ -720,7 +718,7 @@ fn rebind_take(s: &mut Session, p: &Value) -> Result<Value> {
         if !same_footage(take) && !take.marks.is_empty() && !discard {
             return Err(bad(
                 cmd,
-                "replacement is not identity-confirmed as the same footage; review it, then retry with `confirmSameFootage:true` to keep the marks or `discardMarks:true` to clear them",
+                "replacement is not identity-confirmed as the same footage; review it, then retry with `discardMarks:true` to clear old marks",
             ));
         }
         if !discard && take.marks.iter().any(|mark| mark.source_time < source_view.start || mark.source_time >= source_view.end) {
@@ -1057,13 +1055,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("script.deleteTake", "Delete Script Take", r#"{"item":id,"take":id}"#, delete_take, true),
         spec("script.moveTake", "Reorder Script Take", r#"{"item":id,"take":id,"direction":-1|1}"#, move_take, true),
         spec("script.setThumbnailTime", "Set Script Thumbnail Frame", r#"{"item":id,"take":id,"time":ticks}"#, set_thumbnail_time, true),
-        spec(
-            "script.rebindTake",
-            "Rebind Script Take",
-            r#"{"item":id,"take":id,"source":id,"confirmSameFootage":bool?,"discardMarks":bool?,"allMatching":bool?}"#,
-            rebind_take,
-            true,
-        ),
+        spec("script.rebindTake", "Rebind Script Take", r#"{"item":id,"take":id,"source":id,"discardMarks":bool?,"allMatching":bool?}"#, rebind_take, true),
         spec("script.setCoverage", "Set Script Take Coverage", r#"{"item":id,"take":id,"startLine":id,"endLine":id}"#, set_coverage, true),
         spec(
             "script.setTakeStyle",

@@ -694,21 +694,12 @@ fn rebind_confirmation(app: &mut FilmcraftApp, ctx: &egui::Context) {
     egui::Window::new(tl!("Replace take?")).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.label(tl!("This replacement could be different footage. Old script marks would point to the wrong frames."));
         ui.label(tl!("This updates every matching candle in all scripts."));
-        ui.label(tl!("If you have checked that it is the same footage, the marks can stay. Otherwise they are cleared."));
+        ui.label(tl!("Replace matching candles and clear their marks?"));
         ui.horizontal(|ui| {
             let cancel = ui.button(tl!("Cancel"));
             app.auto.add("script.rebind.cancel", cancel.rect, "Cancel take replacement");
             if cancel.clicked() {
                 app.ui.script.pending_rebind = None;
-            }
-            let keep = ui.button(tl!("Same Footage: Keep Marks"));
-            app.auto.add("script.rebind.sameFootage", keep.rect, "Confirm same footage and keep marks");
-            if keep.clicked() {
-                let item = app.ui.script.item;
-                let params = json!({"item": item, "take": take, "source": source, "confirmSameFootage": true, "allMatching": true});
-                if command(app, "script.rebindTake", params).is_some() {
-                    app.ui.script.pending_rebind = None;
-                }
             }
             let replace = ui.button(tl!("Replace and Clear Marks"));
             app.auto.add("script.rebind.confirm", replace.rect, "Replace take and clear marks");
