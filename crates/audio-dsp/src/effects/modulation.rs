@@ -22,6 +22,8 @@ pub struct ChorusFlanger {
     width: Smoothed,
     intensity: Smoothed,
     speed: f32,
+    flanger: bool,
+    transience: f32,
 }
 
 impl ChorusFlanger {
@@ -49,6 +51,8 @@ impl ChorusFlanger {
             width: Smoothed::with_ms(0.0, sample_rate, SM),
             intensity: Smoothed::with_ms(0.0, sample_rate, SM),
             speed: 1.0,
+            flanger: false,
+            transience: 0.0,
         };
         s.apply_params(true);
         s
@@ -59,6 +63,8 @@ impl ChorusFlanger {
         self.width.set(self.pv.v("width") / 100.0);
         self.intensity.set(self.pv.v("intensity") / 100.0);
         self.speed = self.pv.v("speed");
+        self.flanger = self.pv.idx("mode") == 1;
+        self.transience = self.pv.v("transience") / 100.0;
         if snap {
             self.mix.snap();
             self.width.snap();
@@ -82,8 +88,6 @@ impl AudioEffect for ChorusFlanger {
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
         let nch = channels.len().min(self.lines.len());
-        let flanger = self.pv.idx("mode") == 1;
-        let trans = self.pv.v("transience") / 100.0;
         let ms = self.sr * 0.001;
         let (fa, fr, sa, sr_) = (coef(0.5, self.sr), coef(20.0, self.sr), coef(30.0, self.sr), coef(200.0, self.sr));
         for i in 0..n {
@@ -94,7 +98,7 @@ impl AudioEffect for ChorusFlanger {
                 let x = channels[ch][i];
                 let off = ch as f64 * 0.25;
                 let line = &mut self.lines[ch];
-                let wet = if flanger {
+                let wet = if self.flanger {
                     let d = (0.3 + 4.7 * width * uni_tri(self.lfo.phase(off))) * ms;
                     let y = line.read(d);
                     self.fb[ch] = y;
@@ -109,15 +113,15 @@ impl AudioEffect for ChorusFlanger {
                     self.fb[ch] = y;
                     y
                 };
-                let g = if flanger { 0.95 * inten } else { 0.6 * inten };
+                let g = if self.flanger { 0.95 * inten } else { 0.6 * inten };
                 line.push(x + g * self.fb[ch]);
                 let mut w = wet;
-                if trans > 0.0 {
+                if self.transience > 0.0 {
                     let a = x.abs();
                     let f = self.fast[ch].tick(fa, fr, a);
                     let s = self.slow[ch].tick(sa, sr_, a);
                     let boost = if s > 1e-9 { ((f - s) / s).clamp(0.0, 2.0) } else { 0.0 };
-                    w *= 1.0 + trans * boost;
+                    w *= 1.0 + self.transience * boost;
                 }
                 channels[ch][i] = x + mix * (w - x);
             }
@@ -140,6 +144,11 @@ pub struct Flanger {
     d1: Smoothed,
     fb: Smoothed,
     mix: Smoothed,
+    sine: bool,
+    polarity: f32,
+    special: bool,
+    phasing: f64,
+    rate: f32,
 }
 
 impl Flanger {
@@ -167,6 +176,11 @@ impl Flanger {
             d1: sm(0.0),
             fb: sm(0.0),
             mix: sm(0.0),
+            sine: false,
+            polarity: 1.0,
+            special: false,
+            phasing: 0.0,
+            rate: 0.0,
         };
         s.apply_params(true);
         s
@@ -178,6 +192,11 @@ impl Flanger {
         self.d1.set(self.pv.v("final_delay") * ms);
         self.fb.set(0.95 * self.pv.v("feedback") / 100.0);
         self.mix.set(self.pv.v("mix") / 100.0);
+        self.sine = self.pv.on("sinusoidal");
+        self.polarity = if self.pv.on("inverted") { -1.0 } else { 1.0 };
+        self.special = self.pv.on("special");
+        self.phasing = self.pv.v("stereo_phasing") as f64 / 360.0;
+        self.rate = self.pv.v("rate");
         if snap {
             for s in [&mut self.d0, &mut self.d1, &mut self.fb, &mut self.mix] {
                 s.snap();
@@ -198,29 +217,24 @@ impl AudioEffect for Flanger {
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
         let nch = channels.len().min(self.lines.len());
-        let sine = self.pv.on("sinusoidal");
-        let inv = if self.pv.on("inverted") { -1.0 } else { 1.0 };
-        let special = self.pv.on("special");
-        let phasing = self.pv.v("stereo_phasing") as f64 / 360.0;
-        let rate = self.pv.v("rate");
-        let shape = |p: f64| if sine { uni_sine(p) } else { uni_tri(p) };
+        let shape = |p: f64| if self.sine { uni_sine(p) } else { uni_tri(p) };
         for i in 0..n {
             let (d0, d1, fb, mix) = (self.d0.tick(), self.d1.tick(), self.fb.tick(), self.mix.tick());
             for ch in 0..nch {
                 let x = channels[ch][i];
-                let p = self.lfo.phase(if ch == 1 { phasing } else { 0.0 });
+                let p = self.lfo.phase(if ch == 1 { self.phasing } else { 0.0 });
                 let line = &mut self.lines[ch];
                 let y = line.read(d0 + (d1 - d0) * shape(p));
-                let wet = if special {
+                let wet = if self.special {
                     let y2 = line.read(d0 + (d1 - d0) * shape(wrap_phase(p + 0.5)));
                     0.5 * (y - y2) + 0.5 * y
                 } else {
                     y
                 };
                 line.push(x + fb * y);
-                channels[ch][i] = x + mix * (inv * wet - x);
+                channels[ch][i] = x + mix * (self.polarity * wet - x);
             }
-            self.lfo.advance(rate, self.sr);
+            self.lfo.advance(self.rate, self.sr);
         }
     }
 }
@@ -242,6 +256,11 @@ pub struct Phaser {
     mix: Smoothed,
     fb: Smoothed,
     out: Smoothed,
+    stages: usize,
+    depth: f32,
+    upper_freq: f32,
+    phase_diff: f64,
+    rate: f32,
 }
 
 impl Phaser {
@@ -272,6 +291,11 @@ impl Phaser {
             mix: sm(0.0),
             fb: sm(0.0),
             out: sm(1.0),
+            stages: 0,
+            depth: 0.0,
+            upper_freq: 0.0,
+            phase_diff: 0.0,
+            rate: 0.0,
         };
         s.apply_params(true);
         s
@@ -282,6 +306,11 @@ impl Phaser {
         self.mix.set(self.pv.v("mix") / 100.0);
         self.fb.set(0.9 * self.pv.v("feedback") / 100.0);
         self.out.set(db_to_gain(self.pv.v("output")));
+        self.stages = ((self.pv.v("stages").round() as usize / 2) * 2).clamp(2, MAX_STAGES);
+        self.depth = self.pv.v("depth") / 100.0;
+        self.upper_freq = self.pv.v("upper_freq");
+        self.phase_diff = self.pv.v("phase_diff") as f64 / 360.0;
+        self.rate = self.pv.v("rate");
         if snap {
             for s in [&mut self.intensity, &mut self.mix, &mut self.fb, &mut self.out] {
                 s.snap();
@@ -304,17 +333,12 @@ impl AudioEffect for Phaser {
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
         let nch = channels.len().min(self.ap.len());
-        let stages = ((self.pv.v("stages").round() as usize / 2) * 2).clamp(2, MAX_STAGES);
-        let depth = self.pv.v("depth") / 100.0;
-        let upper = self.pv.v("upper_freq");
-        let diff = self.pv.v("phase_diff") as f64 / 360.0;
-        let rate = self.pv.v("rate");
         for i in 0..n {
             if self.counter == 0 {
                 for ch in 0..nch {
-                    let p = self.lfo.phase(if ch == 1 { diff } else { 0.0 });
+                    let p = self.lfo.phase(if ch == 1 { self.phase_diff } else { 0.0 });
                     // Sweep down from the upper frequency by up to 6 octaves.
-                    let f = upper * 2f32.powf(-6.0 * depth * uni_sine(p));
+                    let f = self.upper_freq * 2f32.powf(-6.0 * self.depth * uni_sine(p));
                     self.coefs[ch] = AllPass1::coef(f, self.sr);
                 }
             }
@@ -324,14 +348,14 @@ impl AudioEffect for Phaser {
                 let x = channels[ch][i];
                 let a = self.coefs[ch];
                 let mut y = x as f64 + fb * self.fbs[ch];
-                for st in self.ap[ch].iter_mut().take(stages) {
+                for st in self.ap[ch].iter_mut().take(self.stages) {
                     y = st.tick(a, y);
                 }
                 self.fbs[ch] = if y.is_finite() { y } else { 0.0 };
                 let wet = x + inten * (y as f32 - x);
                 channels[ch][i] = (x + mix * (wet - x)) * out;
             }
-            self.lfo.advance(rate, self.sr);
+            self.lfo.advance(self.rate, self.sr);
         }
     }
 }
@@ -353,6 +377,8 @@ pub struct AnalogDelay {
     fb: Smoothed,
     drive: Smoothed,
     spread: Smoothed,
+    mode: usize,
+    filter_alpha: f64,
 }
 
 impl AnalogDelay {
@@ -382,6 +408,8 @@ impl AnalogDelay {
             fb: sm(0.0),
             drive: sm(1.0),
             spread: sm(0.0),
+            mode: 0,
+            filter_alpha: 0.0,
         };
         s.apply_params(true);
         s
@@ -394,6 +422,9 @@ impl AnalogDelay {
         self.fb.set(self.pv.v("feedback") / 100.0);
         self.drive.set(1.0 + 4.0 * self.pv.v("trash") / 100.0);
         self.spread.set(self.pv.v("spread") / 100.0);
+        self.mode = self.pv.idx("mode");
+        let cutoff = [6500.0, 5000.0, 3200.0][self.mode.min(2)];
+        self.filter_alpha = OnePole::alpha(cutoff, self.sr);
         if snap {
             for s in [&mut self.time, &mut self.dry, &mut self.wet, &mut self.fb, &mut self.drive, &mut self.spread] {
                 s.snap();
@@ -414,9 +445,6 @@ impl AudioEffect for AnalogDelay {
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
         let nch = channels.len().min(self.lines.len());
-        let mode = self.pv.idx("mode");
-        let cutoff = [6500.0, 5000.0, 3200.0][mode.min(2)];
-        let a = OnePole::alpha(cutoff, self.sr);
         for i in 0..n {
             let (t, dry, wet, fb, drive, spread) = (self.time.tick(), self.dry.tick(), self.wet.tick(), self.fb.tick(), self.drive.tick(), self.spread.tick());
             for ch in 0..nch {
@@ -429,8 +457,8 @@ impl AudioEffect for AnalogDelay {
                 let d = t * (1.0 + side * spread);
                 let line = &mut self.lines[ch];
                 let y = line.read(d - 1.0);
-                let c = self.lp[ch].lp(a, y) * drive;
-                let sat = match mode {
+                let c = self.lp[ch].lp(self.filter_alpha, y) * drive;
+                let sat = match self.mode {
                     0 => c.tanh(),
                     1 => (c + 0.2).tanh() - 0.2f32.tanh(),
                     _ => c / (1.0 + c.abs()),

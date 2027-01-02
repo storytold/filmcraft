@@ -48,6 +48,20 @@ pub fn soft_clip(x: f32, t: f32) -> f32 {
 
 // --------------------------------------------------------------------------------- dynamics
 
+/// The detector works in dB and the output clamp in linear amplitude.
+#[derive(Clone, Copy)]
+struct LimiterThreshold {
+    db: f32,
+    ceiling: f32,
+}
+
+fn limiter_threshold(p: &ParamValues) -> Option<LimiterThreshold> {
+    p.on("lim_on").then(|| {
+        let db = p.v("lim_threshold");
+        LimiterThreshold { db, ceiling: db_to_gain(db) }
+    })
+}
+
 /// Premiere-style Dynamics: Auto Gate, Expander, Compressor and Limiter sections in series,
 /// plus output gain, all stereo-linked. The gate and expander read a level envelope that rises
 /// to each peak at once and holds it for 25 ms (the loudest sample of the last 25 ms), so a tone
@@ -73,6 +87,12 @@ pub struct DynamicsRack {
     /// Cached coefficients.
     c: [f32; 8],
     hold: u32,
+    gate: Option<f32>,
+    // Enabled sections store their threshold (dB) and ratio.
+    expander: Option<(f32, f32)>,
+    compressor: Option<(f32, f32)>,
+    limiter: Option<LimiterThreshold>,
+    soft_clip: bool,
 }
 
 impl DynamicsRack {
@@ -117,6 +137,11 @@ impl DynamicsRack {
             out: Smoothed::with_ms(1.0, sample_rate, 20.0),
             c: [0.0; 8],
             hold: 0,
+            gate: None,
+            expander: None,
+            compressor: None,
+            limiter: None,
+            soft_clip: false,
         };
         s.apply_params(true);
         s
@@ -125,6 +150,11 @@ impl DynamicsRack {
     fn apply_params(&mut self, snap: bool) {
         let p = &self.pv;
         let sr = self.sr;
+        self.gate = p.on("gate_on").then(|| p.v("gate_threshold"));
+        self.expander = p.on("exp_on").then(|| (p.v("exp_threshold"), p.v("exp_ratio")));
+        self.compressor = p.on("comp_on").then(|| (p.v("comp_threshold"), p.v("comp_ratio")));
+        self.limiter = limiter_threshold(p);
+        self.soft_clip = p.on("soft_clip");
         self.c = [
             coef(p.v("gate_attack"), sr),
             coef(p.v("gate_release"), sr),
@@ -144,33 +174,25 @@ impl DynamicsRack {
 
     fn makeup_db(&self) -> f32 {
         let p = &self.pv;
-        if !p.on("comp_on") {
-            return 0.0;
-        }
-        let auto = if p.on("comp_auto") {
-            let (t, r) = (p.v("comp_threshold"), p.v("comp_ratio"));
-            -0.5 * t * (1.0 - 1.0 / r)
-        } else {
-            0.0
-        };
+        let Some((t, r)) = self.compressor else { return 0.0 };
+        let auto = if p.on("comp_auto") { -0.5 * t * (1.0 - 1.0 / r) } else { 0.0 };
         p.v("comp_makeup") + auto
     }
 
     /// Static gain (dB) of the enabled sections for a detector level, before make-up/output.
     fn static_gain(&self, level: f32) -> f32 {
-        let p = &self.pv;
         let mut l = level;
-        if p.on("gate_on") && l < p.v("gate_threshold") {
+        if self.gate.is_some_and(|threshold| l < threshold) {
             l -= GATE_RANGE;
         }
-        if p.on("exp_on") {
-            l = expander_curve(l, p.v("exp_threshold"), p.v("exp_ratio"), EXP_RANGE);
+        if let Some((threshold, ratio)) = self.expander {
+            l = expander_curve(l, threshold, ratio, EXP_RANGE);
         }
-        if p.on("comp_on") {
-            l = compressor_curve(l, p.v("comp_threshold"), p.v("comp_ratio"), 0.0);
+        if let Some((threshold, ratio)) = self.compressor {
+            l = compressor_curve(l, threshold, ratio, 0.0);
         }
-        if p.on("lim_on") {
-            l = l.min(p.v("lim_threshold"));
+        if let Some(limit) = self.limiter {
+            l = l.min(limit.db);
         }
         l - level
     }
@@ -194,13 +216,6 @@ impl AudioEffect for DynamicsRack {
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
-        let p = &self.pv;
-        let (gate_on, gt) = (p.on("gate_on"), p.v("gate_threshold"));
-        let (exp_on, et, er) = (p.on("exp_on"), p.v("exp_threshold"), p.v("exp_ratio"));
-        let (comp_on, ct, cr) = (p.on("comp_on"), p.v("comp_threshold"), p.v("comp_ratio"));
-        let (lim_on, lt) = (p.on("lim_on"), p.v("lim_threshold"));
-        let clip = p.on("soft_clip");
-        let ceiling = db_to_gain(lt);
         let c = self.c;
         for i in 0..n {
             let peak = channels.iter().fold(0.0f32, |a, ch| a.max(ch[i].abs()));
@@ -226,7 +241,7 @@ impl AudioEffect for DynamicsRack {
             // the compressor and limiter read the sample's own level, after the gate and expander
             let mut l_peak = lin_db(peak);
             let mut g = 0.0f32;
-            if gate_on {
+            if let Some(gt) = self.gate {
                 let target = if l < gt { -GATE_RANGE } else { 0.0 };
                 if target >= 0.0 {
                     self.gate_hold = self.hold;
@@ -240,20 +255,20 @@ impl AudioEffect for DynamicsRack {
                 l += self.gate_env;
                 l_peak += self.gate_env;
             }
-            if exp_on {
+            if let Some((et, er)) = self.expander {
                 let target = expander_curve(l, et, er, EXP_RANGE) - l;
                 smooth(&mut self.exp_env, target, c[2], c[3]);
                 g += self.exp_env;
                 l_peak += self.exp_env;
             }
-            if comp_on {
+            if let Some((ct, cr)) = self.compressor {
                 let target = compressor_curve(l_peak, ct, cr, 0.0) - l_peak;
                 smooth(&mut self.comp_env, target, c[4], c[5]);
                 g += self.comp_env;
                 l_peak += self.comp_env;
             }
-            if lim_on {
-                let target = (lt - l_peak).min(0.0);
+            if let Some(limit) = self.limiter {
+                let target = (limit.db - l_peak).min(0.0);
                 if target < self.lim_env {
                     self.lim_env = target;
                 } else {
@@ -265,8 +280,8 @@ impl AudioEffect for DynamicsRack {
             let o = self.out.tick();
             for ch in channels.iter_mut() {
                 let mut y = ch[i] * gain;
-                if lim_on {
-                    y = if clip { soft_clip(y, ceiling) } else { y.clamp(-ceiling, ceiling) };
+                if let Some(limit) = self.limiter {
+                    y = if self.soft_clip { soft_clip(y, limit.ceiling) } else { y.clamp(-limit.ceiling, limit.ceiling) };
                 }
                 ch[i] = y * o;
             }
@@ -377,6 +392,10 @@ pub struct MultibandCompressor {
     att: [f32; MB_BANDS],
     rel: [f32; MB_BANDS],
     lim_rel: f32,
+    limiter: Option<LimiterThreshold>,
+    linked: bool,
+    /// Threshold and ratio, or None for a bypassed band.
+    compression: [Option<(f32, f32)>; MB_BANDS],
     counter: u32,
 }
 
@@ -400,6 +419,9 @@ impl MultibandCompressor {
             att: [0.0; MB_BANDS],
             rel: [0.0; MB_BANDS],
             lim_rel: 0.0,
+            limiter: None,
+            linked: false,
+            compression: [None; MB_BANDS],
             counter: 0,
         };
         s.apply_params(true);
@@ -425,12 +447,15 @@ impl MultibandCompressor {
     }
 
     fn apply_params(&mut self, snap: bool) {
+        self.linked = self.pv.on("link");
+        self.limiter = limiter_threshold(&self.pv);
         let xo = self.crossovers();
         for k in 0..3 {
             self.xo[k].set(xo[k].log2());
         }
         for b in 0..MB_BANDS {
             let ids = MB_IDS[b];
+            self.compression[b] = (!self.pv.on(ids[6])).then(|| (self.pv.v(ids[0]), self.pv.v(ids[1])));
             self.att[b] = coef(self.pv.v(ids[2]), self.sr);
             self.rel[b] = coef(self.pv.v(ids[3]), self.sr);
             self.band_gain[b].set(self.band_level(b));
@@ -452,7 +477,7 @@ impl MultibandCompressor {
         if any_solo && !self.pv.on(ids[5]) {
             return 0.0;
         }
-        if self.pv.on(ids[6]) { 1.0 } else { db_to_gain(self.pv.v(ids[4])) }
+        if self.compression[b].is_none() { 1.0 } else { db_to_gain(self.pv.v(ids[4])) }
     }
 
     #[inline]
@@ -476,11 +501,8 @@ impl MultibandCompressor {
 impl AudioEffect for MultibandCompressor {
     param_plumbing!("multiband_compressor");
     fn transfer_db(&self, band: usize, input_db: f32) -> Option<f32> {
-        let ids = MB_IDS.get(band)?;
-        if self.pv.on(ids[6]) {
-            return Some(input_db);
-        }
-        Some(compressor_curve(input_db, self.pv.v(ids[0]), self.pv.v(ids[1]), 0.0) + self.pv.v(ids[4]))
+        let Some((threshold, ratio)) = *self.compression.get(band)? else { return Some(input_db) };
+        Some(compressor_curve(input_db, threshold, ratio, 0.0) + self.pv.v(MB_IDS[band][4]))
     }
     fn reset(&mut self) {
         self.xo.iter_mut().for_each(Smoothed::snap);
@@ -495,18 +517,6 @@ impl AudioEffect for MultibandCompressor {
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
         let nch = channels.len().min(self.state.len());
-        let link = self.pv.on("link");
-        let lim_on = self.pv.on("lim_on");
-        let lt = self.pv.v("lim_threshold");
-        let ceiling = db_to_gain(lt);
-        let mut thr = [0.0f32; MB_BANDS];
-        let mut ratio = [1.0f32; MB_BANDS];
-        let mut byp = [false; MB_BANDS];
-        for b in 0..MB_BANDS {
-            thr[b] = self.pv.v(MB_IDS[b][0]);
-            ratio[b] = self.pv.v(MB_IDS[b][1]);
-            byp[b] = self.pv.on(MB_IDS[b][6]);
-        }
         let mut bands = [[0.0f64; MB_BANDS]; 8];
         for i in 0..n {
             if self.counter == 0 && self.xo.iter().any(Smoothed::is_smoothing) {
@@ -527,13 +537,11 @@ impl AudioEffect for MultibandCompressor {
             // Detection (per band; linked = loudest channel drives all).
             let mut gains = [[1.0f32; MB_BANDS]; 8];
             for b in 0..MB_BANDS {
-                if byp[b] {
-                    continue;
-                }
-                if link {
+                let Some((threshold, ratio)) = self.compression[b] else { continue };
+                if self.linked {
                     let peak = (0..nch.min(8)).fold(0.0f32, |a, ch| a.max(bands[ch][b].abs() as f32));
                     let l = lin_db(peak);
-                    let target = compressor_curve(l, thr[b], ratio[b], 0.0) - l;
+                    let target = compressor_curve(l, threshold, ratio, 0.0) - l;
                     smooth(&mut self.env[0][b], target, self.att[b], self.rel[b]);
                     let g = db_to_gain(self.env[0][b]);
                     for gc in gains.iter_mut().take(nch.min(8)) {
@@ -542,7 +550,7 @@ impl AudioEffect for MultibandCompressor {
                 } else {
                     for ch in 0..nch.min(8) {
                         let l = lin_db(bands[ch][b].abs() as f32);
-                        let target = compressor_curve(l, thr[b], ratio[b], 0.0) - l;
+                        let target = compressor_curve(l, threshold, ratio, 0.0) - l;
                         smooth(&mut self.env[ch][b], target, self.att[b], self.rel[b]);
                         gains[ch][b] = db_to_gain(self.env[ch][b]);
                     }
@@ -556,9 +564,9 @@ impl AudioEffect for MultibandCompressor {
                 }
                 ys[ch] = y as f32 * o;
             }
-            if lim_on {
+            if let Some(limit) = self.limiter {
                 let peak = ys[..nch.min(8)].iter().fold(0.0f32, |a, v| a.max(v.abs()));
-                let target = (lt - lin_db(peak)).min(0.0);
+                let target = (limit.db - lin_db(peak)).min(0.0);
                 if target < self.lim_env {
                     self.lim_env = target;
                 } else {
@@ -566,7 +574,7 @@ impl AudioEffect for MultibandCompressor {
                 }
                 let g = db_to_gain(self.lim_env);
                 for y in ys.iter_mut().take(nch.min(8)) {
-                    *y = (*y * g).clamp(-ceiling, ceiling);
+                    *y = (*y * g).clamp(-limit.ceiling, limit.ceiling);
                 }
             }
             for ch in 0..nch.min(8) {
@@ -589,6 +597,8 @@ pub struct TubeCompressor {
     att: f32,
     rel: f32,
     rms_c: f32,
+    threshold: f32,
+    ratio: f32,
     out: Smoothed,
 }
 
@@ -614,6 +624,8 @@ impl TubeCompressor {
             att: 0.0,
             rel: 0.0,
             rms_c: coef(5.0, sample_rate),
+            threshold: 0.0,
+            ratio: 1.0,
             out: Smoothed::with_ms(1.0, sample_rate, 20.0),
         };
         s.apply_params(true);
@@ -621,6 +633,8 @@ impl TubeCompressor {
     }
 
     fn apply_params(&mut self, snap: bool) {
+        self.threshold = self.pv.v("threshold");
+        self.ratio = self.pv.v("ratio");
         self.att = coef(self.pv.v("attack"), self.sr);
         self.rel = coef(self.pv.v("release"), self.sr);
         self.out.set(db_to_gain(self.pv.v("output")));
@@ -633,7 +647,7 @@ impl TubeCompressor {
 impl AudioEffect for TubeCompressor {
     param_plumbing!("tube_compressor");
     fn transfer_db(&self, band: usize, input_db: f32) -> Option<f32> {
-        (band == 0).then(|| compressor_curve(input_db, self.pv.v("threshold"), self.pv.v("ratio"), TUBE_KNEE) + self.pv.v("output"))
+        (band == 0).then(|| compressor_curve(input_db, self.threshold, self.ratio, TUBE_KNEE) + self.pv.v("output"))
     }
     fn reset(&mut self) {
         self.ms = 0.0;
@@ -643,7 +657,6 @@ impl AudioEffect for TubeCompressor {
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
-        let (t, r) = (self.pv.v("threshold"), self.pv.v("ratio"));
         let slow_c = coef(1500.0, self.sr);
         for i in 0..n {
             let sq = channels.iter().fold(0.0f32, |a, ch| a.max(ch[i] * ch[i]));
@@ -652,7 +665,7 @@ impl AudioEffect for TubeCompressor {
                 self.ms = 0.0;
             }
             let l = 10.0 * self.ms.max(1e-20).log10();
-            let target = compressor_curve(l, t, r, TUBE_KNEE) - l;
+            let target = compressor_curve(l, self.threshold, self.ratio, TUBE_KNEE) - l;
             // Program-dependent release: long, sustained reduction releases more slowly.
             self.slow = slow_c * self.slow + (1.0 - slow_c) * self.env;
             if !(1e-7..=f32::MAX).contains(&self.slow.abs()) {
