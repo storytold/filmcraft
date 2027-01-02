@@ -1143,6 +1143,27 @@ fn full_volume_retries_slow_down_without_hiding_a_different_error() {
     assert!(retry.report(io::ErrorKind::StorageFull, now));
 }
 
+/// Fails when the auto-save folder `dir` is in the folder of the project file `project`, and neither that file nor an earlier
+/// auto-save of `name` is there. The project's folder was then most likely moved or renamed, or is on a drive that is not
+/// connected. Whether the folder exists does not tell: a recording or a render can have made it again. With earlier
+/// auto-saves there, new ones go on beside them, so renaming or deleting only the project file does not stop them.
+pub(crate) fn check_project_folder(dir: &Path, project: Option<&str>, name: &str) -> io::Result<()> {
+    // The project's path can be relative, or go through a link, while a chosen auto-save folder does not.
+    let real = |p: &Path| {
+        let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let there = p.ancestors().find_map(|a| Some(fs::canonicalize(a).ok()?.join(p.strip_prefix(a).ok()?)));
+        there.unwrap_or(p)
+    };
+    let Some(project) = project.map(Path::new) else { return Ok(()) };
+    let file = real(project);
+    let home = file.parent().filter(|home| !home.as_os_str().is_empty());
+    let in_home = home.is_some_and(|home| real(dir).starts_with(home));
+    if in_home && !project.exists() && names::list_auto_saves(dir, name).is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("the project file {} is not there", project.display())));
+    }
+    Ok(())
+}
+
 struct Worker {
     data_dir: PathBuf,
     session_dir: PathBuf,
@@ -1351,7 +1372,8 @@ impl Worker {
         let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
+        let r = check_project_folder(&dir, s.path.as_deref(), &name)
+            .and_then(|()| names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize));
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
         match r {
             Ok(path) => {
@@ -1556,6 +1578,77 @@ mod worker_failure_tests {
         let saved = s.execute("file.autoSaveNow", json!({})).unwrap();
         assert!(Path::new(saved["path"].as_str().unwrap()).is_file());
         assert!(s.is_dirty(), "auto-save should not mark the foreground project saved");
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn auto_save_does_not_make_the_project_folder_again() {
+        let (mut s, dir) = session("folder-away", |_| 0);
+        let home = dir.join("film");
+        fs::create_dir_all(&home).unwrap();
+        s.execute("file.saveAs", json!({"path": home.join("cut.fcproj").to_string_lossy()})).unwrap();
+        s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+        fs::rename(&home, dir.join("moved")).unwrap();
+        s.drain_events();
+        assert!(s.execute("file.autoSaveNow", json!({})).is_err());
+        s.poll_persistence();
+        assert!(!home.exists(), "the folder of the project was made again");
+        assert!(s.persistence.as_ref().unwrap().status.last_error.as_deref().unwrap().contains("auto-save to"));
+        assert_eq!(failure_toasts(&mut s), 1);
+        // a voice-over or a preview render makes the folder again, without the project
+        fs::create_dir(&home).unwrap();
+        assert!(s.execute("file.autoSaveNow", json!({})).is_err());
+        assert!(!home.join("Auto-Save").exists(), "a version was written where the project no longer is");
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn auto_save_goes_on_beside_its_earlier_versions_without_the_project_file() {
+        let (mut s, dir) = session("file-away", |_| 0);
+        let file = dir.join("cut.fcproj");
+        s.execute("file.saveAs", json!({"path": file.to_string_lossy()})).unwrap();
+        s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+        s.execute("file.autoSaveNow", json!({})).unwrap();
+        let versions = || names::list_auto_saves(&dir.join("Auto-Save"), "cut").len();
+        let before = versions();
+        fs::rename(&file, dir.join("renamed.fcproj")).unwrap();
+        s.execute("file.autoSaveNow", json!({})).unwrap();
+        assert!(versions() > before, "no version was added");
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_chosen_folder_in_the_missing_folder_of_a_relative_project_path_is_refused() {
+        let versions = std::path::absolute("no-such-film/versions").unwrap();
+        assert!(check_project_folder(&versions, Some("no-such-film/cut.fcproj"), "cut").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chosen_folder_in_the_missing_folder_of_a_project_opened_through_a_link_is_refused() {
+        let (mut s, dir) = session("folder-away-link", |_| 0);
+        let films = dir.join("films");
+        fs::create_dir(&films).unwrap();
+        std::os::unix::fs::symlink(&films, dir.join("link")).unwrap();
+        assert!(check_project_folder(&films.join("film/versions"), dir.join("link/film/cut.fcproj").to_str(), "cut").is_err());
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn auto_save_to_a_folder_chosen_elsewhere_goes_on_without_the_project_folder() {
+        let (mut s, dir) = session("folder-away-scratch", |_| 0);
+        let (home, elsewhere) = (dir.join("film"), dir.join("versions"));
+        fs::create_dir_all(&home).unwrap();
+        s.execute("file.saveAs", json!({"path": home.join("cut.fcproj").to_string_lossy()})).unwrap();
+        s.execute("file.projectSettings.scratchDisks", json!({"autoSave": elsewhere.to_string_lossy()})).unwrap();
+        fs::rename(&home, dir.join("moved")).unwrap();
+        let saved = s.execute("file.autoSaveNow", json!({})).unwrap();
+        assert!(Path::new(saved["path"].as_str().unwrap()).starts_with(&elsewhere), "{saved}");
+        assert!(!home.exists(), "the folder of the project was made again");
         s.shutdown();
         fs::remove_dir_all(dir).unwrap();
     }
