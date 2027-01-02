@@ -77,7 +77,10 @@ pub fn go_to_edit(s: &mut Session, next: bool, any: bool) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let only = (!any && !tg.is_empty()).then_some(tg.as_slice());
     let edits = edits_on(seq, only);
-    let e = if next { edits.into_iter().find(|e| *e > t) } else { edits.into_iter().rev().find(|e| *e < t) };
+    // by frame: the playhead lands on the frame before an edge that stands between two
+    let rate = seq.settings.frame_rate;
+    let f = rate.frame_at(t);
+    let e = if next { edits.into_iter().find(|e| rate.frame_at(*e) > f) } else { edits.into_iter().rev().find(|e| rate.frame_at(*e) < f) };
     if let Some(e) = e {
         s.set_playhead(e);
     }

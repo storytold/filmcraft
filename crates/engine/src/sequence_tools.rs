@@ -371,7 +371,10 @@ fn go_to_gap(s: &mut Session, p: &Value, next: bool, in_track: bool) -> Result<V
         edit::through::sequence_gaps(q)
     };
     let starts = gaps.iter().map(|g| g.start);
-    let hit = if next { starts.filter(|g| *g > t).min() } else { starts.filter(|g| *g < t).max() };
+    // by frame: the playhead lands on the frame before a gap that begins between two
+    let rate = q.settings.frame_rate;
+    let f = rate.frame_at(t);
+    let hit = if next { starts.filter(|g| rate.frame_at(*g) > f).min() } else { starts.filter(|g| rate.frame_at(*g) < f).max() };
     match hit {
         Some(g) => {
             s.set_playhead(g);
