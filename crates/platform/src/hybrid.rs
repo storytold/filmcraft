@@ -32,6 +32,7 @@ pub struct HybridDecoder {
     entry: SampleEntry,
     info: StreamInfo,
     draft: bool,
+    drop_before: Option<i64>,
     /// Samples (and pts) since the last restart point; `None` once the bound was passed.
     log: Option<Vec<(Vec<u8>, i64)>>,
     log_bytes: usize,
@@ -66,6 +67,7 @@ impl HybridDecoder {
             entry,
             info,
             draft: false,
+            drop_before: None,
             log: Some(Vec::new()),
             log_bytes: 0,
             last_irap: 0,
@@ -198,6 +200,7 @@ impl HybridDecoder {
         drop(hw);
         let mut sw = filmcraft_codecs::software_video_decoder(&self.entry).map_err(|e| CodecError::Decode(format!("{err}; no software decoder: {e}")))?;
         sw.set_draft(self.draft);
+        sw.set_drop_output_before(self.drop_before);
         self.sw = Some(sw);
         let Some(log) = self.log.take() else {
             // Too far from a restart point to replay: the next seek restarts in software.
@@ -324,6 +327,26 @@ impl VideoDecoder for HybridDecoder {
         self.draft = on;
         if let Some(sw) = self.sw.as_mut() {
             sw.set_draft(on);
+        }
+    }
+
+    fn set_drop_output_before(&mut self, pts: Option<i64>) {
+        self.drop_before = pts;
+        if let Some(hw) = self.hw.as_mut() {
+            hw.set_drop_output_before(pts);
+        }
+        if let Some(sw) = self.sw.as_mut() {
+            sw.set_drop_output_before(pts);
+        }
+    }
+
+    fn take_dropped_pts(&mut self) -> Option<i64> {
+        if let Some(hw) = self.hw.as_mut() {
+            hw.take_dropped_pts()
+        } else if let Some(sw) = self.sw.as_mut() {
+            sw.take_dropped_pts()
+        } else {
+            None
         }
     }
 }

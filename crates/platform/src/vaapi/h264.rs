@@ -61,6 +61,12 @@ pub(crate) struct Front<A: Accel> {
     pending: Option<Pending>,
     /// Pictures made so far (decoding order of [`Surface::seq`]).
     seq: u64,
+    /// Round-robin cursor over `accel.surfaces()` to avoid immediately reusing a freshly freed surface.
+    next_surface: usize,
+    /// Skip GPU→CPU readback for output pictures with `pts < drop_before`.
+    drop_before: Option<i64>,
+    /// Highest `pts` of an output picture skipped by `drop_before` since the last poll.
+    dropped_max: Option<i64>,
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -88,6 +94,9 @@ impl<A: Accel> Front<A> {
             active_sps: None,
             pending: None,
             seq: 0,
+            next_surface: 0,
+            drop_before: None,
+            dropped_max: None,
         };
         f.load_parameter_sets(parameter_sets)?;
         Ok(f)
@@ -135,12 +144,25 @@ impl<A: Accel> Front<A> {
         self.prev_ref_frame_num = 0;
         self.active_sps = None;
         self.pending = None;
+        self.dropped_max = None;
+    }
+
+    pub fn set_drop_output_before(&mut self, pts: Option<i64>) {
+        self.drop_before = pts;
+    }
+
+    pub fn take_dropped_pts(&mut self) -> Option<i64> {
+        self.dropped_max.take()
     }
 
     /// Read back the pictures the DPB output, right away: a surface leaving the DPB is reused by
-    /// the next picture.
+    /// the next picture. Pictures strictly before `drop_before` skip synchronous GPU readback.
     fn read_out(&mut self, outs: Vec<Output<Surface>>, frames: &mut Vec<DecodedFrame>) -> Result<()> {
         for o in outs {
+            if self.drop_before.is_some_and(|cut| o.meta.pts < cut) {
+                self.dropped_max = Some(self.dropped_max.map_or(o.meta.pts, |m| m.max(o.meta.pts)));
+                continue;
+            }
             let frame = self.accel.read(o.frame.index).map_err(decode_err)?;
             frames.push(DecodedFrame { pts: o.meta.pts, frame, draft: false });
         }
@@ -173,17 +195,29 @@ impl<A: Accel> Front<A> {
     }
 
     fn handle_slice(&mut self, nal: &[u8], hdr: NalHeader, pts: i64, frames: &mut Vec<DecodedFrame>) -> Result<()> {
-        let rbsp = unescape_rbsp(nal.get(1..).unwrap_or_default());
+        let payload = nal.get(1..).unwrap_or_default();
         let (ppss, spss) = (&self.ppss, &self.spss);
-        let mut found: Option<(Arc<Pps>, Arc<Sps>)> = None;
-        let (sh, _, _) = SliceHeader::parse(&rbsp, hdr, |id| {
-            let missing = |what: String| craft_video::h264::decode::Error::MissingParameterSet(what);
-            let pps = ppss.get(id as usize).and_then(Option::as_ref).ok_or_else(|| missing(format!("PPS {id}")))?;
-            let sps = spss.get(pps.sps_id as usize).and_then(Option::as_ref).ok_or_else(|| missing(format!("SPS {}", pps.sps_id)))?;
-            found = Some((pps.clone(), sps.clone()));
-            Ok((&**pps, &**sps))
-        })
-        .map_err(decode_err)?;
+        let parse = |rbsp: &[u8]| {
+            let mut found: Option<(Arc<Pps>, Arc<Sps>)> = None;
+            let (sh, _, _) = SliceHeader::parse(rbsp, hdr, |id| {
+                let missing = |what: String| craft_video::h264::decode::Error::MissingParameterSet(what);
+                let pps = ppss.get(id as usize).and_then(Option::as_ref).ok_or_else(|| missing(format!("PPS {id}")))?;
+                let sps = spss.get(pps.sps_id as usize).and_then(Option::as_ref).ok_or_else(|| missing(format!("SPS {}", pps.sps_id)))?;
+                found = Some((pps.clone(), sps.clone()));
+                Ok((&**pps, &**sps))
+            })?;
+            Ok::<_, craft_video::h264::decode::Error>((sh, found))
+        };
+        const HEADER_PREFIX: usize = 512;
+        let (sh, found) = if payload.len() <= HEADER_PREFIX {
+            parse(&unescape_rbsp(payload)).map_err(decode_err)?
+        } else {
+            let prefix = unescape_rbsp(&payload[..HEADER_PREFIX]);
+            match parse(&prefix) {
+                Ok(parsed) if (parsed.0.header_bits / 8).saturating_add(4) < prefix.len() => parsed,
+                _ => parse(&unescape_rbsp(payload)).map_err(decode_err)?,
+            }
+        };
         let Some((pps, sps)) = found else { return Err(decode_err("slice without a PPS")) };
         sps.check_supported().map_err(decode_err)?;
         if pps.num_slice_groups > 1 {
@@ -262,8 +296,12 @@ impl<A: Accel> Front<A> {
         }
         self.read_out(outs, frames)?;
         let poc = self.poc_state.compute(sh, sps);
-        let target =
-            (0..self.accel.surfaces().len()).find(|&i| !self.dpb.entries.iter().any(|e| e.frame.index == i)).ok_or_else(|| decode_err("no free surface"))?;
+        let n = self.accel.surfaces().len();
+        let target = (0..n)
+            .map(|k| (self.next_surface + k) % n)
+            .find(|&i| !self.dpb.entries.iter().any(|e| e.frame.index == i))
+            .ok_or_else(|| decode_err("no free surface"))?;
+        self.next_surface = (target + 1) % n;
         self.pending = Some(Pending { target, sps: sps.clone(), pps: pps.clone(), first: sh.clone(), poc, pts, slices: Vec::new() });
         Ok(())
     }

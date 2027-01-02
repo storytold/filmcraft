@@ -1022,6 +1022,10 @@ pub(crate) struct Front<A: Accel> {
     slot_pts: [i64; NUM_REFS],
     /// Whether the slot holds a showable picture that has not been shown yet: a flush outputs it.
     slot_pending: [bool; NUM_REFS],
+    /// Skip GPU→CPU readback for output pictures with `pts < drop_before`.
+    drop_before: Option<i64>,
+    /// Highest `pts` of an output picture skipped by `drop_before` since the last poll.
+    dropped_max: Option<i64>,
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -1110,7 +1114,25 @@ impl<A: Accel> Front<A> {
             header: std::array::from_fn(|_| None),
             slot_pts: [0; NUM_REFS],
             slot_pending: [false; NUM_REFS],
+            drop_before: None,
+            dropped_max: None,
         })
+    }
+
+    pub fn set_drop_output_before(&mut self, pts: Option<i64>) {
+        self.drop_before = pts;
+    }
+
+    pub fn take_dropped_pts(&mut self) -> Option<i64> {
+        self.dropped_max.take()
+    }
+
+    fn should_read(&mut self, pts: i64) -> bool {
+        if self.drop_before.is_some_and(|cut| pts < cut) {
+            self.dropped_max = Some(self.dropped_max.map_or(pts, |m| m.max(pts)));
+            return false;
+        }
+        true
     }
 
     /// The sequence header of the configuration OBUs, when this front end can decode the stream
@@ -1215,8 +1237,10 @@ impl<A: Accel> Front<A> {
             let Some(surface) = self.slot_surfaces[slot] else {
                 return Err(decode_err("show_existing_frame references an empty slot"));
             };
-            let frame = self.accel.read(surface).map_err(decode_err)?;
-            frames.push(DecodedFrame { pts, frame, draft: false });
+            if self.should_read(pts) {
+                let frame = self.accel.read(surface).map_err(decode_err)?;
+                frames.push(DecodedFrame { pts, frame, draft: false });
+            }
             // This picture is shown now: a flush must not output it again (it may sit in
             // several slots at once).
             for s in 0..NUM_REFS {
@@ -1364,7 +1388,7 @@ impl<A: Accel> Front<A> {
         }
 
         // Output frames with show_frame=1 (hidden key frames stay as references only).
-        if frame_info.show_frame {
+        if frame_info.show_frame && self.should_read(pts) {
             let frame = self.accel.read(target).map_err(decode_err)?;
             frames.push(DecodedFrame { pts, frame, draft: false });
         }
@@ -1409,8 +1433,10 @@ impl<A: Accel> Front<A> {
         }
         let mut frames = Vec::with_capacity(held.len());
         for (_, surface, pts) in held {
-            let frame = self.accel.read(surface).map_err(decode_err)?;
-            frames.push(DecodedFrame { pts, frame, draft: false });
+            if self.should_read(pts) {
+                let frame = self.accel.read(surface).map_err(decode_err)?;
+                frames.push(DecodedFrame { pts, frame, draft: false });
+            }
         }
         self.slot_pending = [false; NUM_REFS];
         Ok(frames)
@@ -1426,6 +1452,7 @@ impl<A: Accel> Front<A> {
         self.slot_pending = [false; NUM_REFS];
         // The next run starts at a key frame, whose setup_past_independence resets these anyway.
         self.header = std::array::from_fn(|_| None);
+        self.dropped_max = None;
     }
 
     /// Find a surface index not currently used by any reference slot.

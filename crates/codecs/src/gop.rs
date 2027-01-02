@@ -226,6 +226,11 @@ struct State {
     /// Highest pts output in this run. Earlier pictures can still be in flight
     /// when a later disposable sample is skipped.
     out_max: i64,
+    /// Sync sample (`decode_start`) of the most recent intermediate picture dropped via
+    /// [`VideoDecoder::set_drop_output_before`] in this run. Kept bounded to the GOP of the
+    /// suppressed picture so full-readback recovery never replays arbitrarily old sequential
+    /// playback history.
+    dropped_start: Option<usize>,
     skipped: VecDeque<usize>,
     /// Decoded frames by presentation pts (bounded).
     frames: BTreeMap<i64, Arc<VideoFrame>>,
@@ -277,6 +282,7 @@ impl State {
             out.push(d);
         }
         self.next = usize::MAX;
+        self.dropped_start = None;
         out
     }
 
@@ -313,6 +319,19 @@ struct Taken {
     pts: i64,
     frame: Arc<VideoFrame>,
     raw: bool,
+}
+
+/// Parameters for one [`GopCache::decode_until_pass`] walk.
+#[derive(Clone, Copy)]
+struct DecodePass {
+    sample: usize,
+    want_pts: i64,
+    late_before: Option<i64>,
+    drop_before: Option<i64>,
+    draft: bool,
+    /// When recovering after dropped output, replay from the original run's start rather than
+    /// `decode_start(s, sample)` so fallback pictures from an earlier GOP are still restored.
+    force_start: Option<usize>,
 }
 
 thread_local! {
@@ -743,6 +762,7 @@ impl GopCache {
                 next: usize::MAX,
                 start: 0,
                 out_max: i64::MIN,
+                dropped_start: None,
                 skipped: VecDeque::new(),
                 frames: BTreeMap::new(),
                 drafts: Default::default(),
@@ -1082,8 +1102,45 @@ impl GopCache {
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
     fn decode_until(&self, st: &mut State, s: &dyn VideoSamples, i: usize, want_pts: i64, late_before: Option<i64>, draft: bool) -> crate::Result<Taken> {
+        // When catching up (not exact export), intermediate pictures strictly before `late`
+        // need not be downloaded from a hardware decoder: reference surfaces stay on the GPU
+        // while only wanted frames are synced and read back.
+        let drop_before = if filmcraft_media::cancel::exact() { None } else { late_before.map(|l| l.min(want_pts)) };
+        let prior_dropped = st.dropped_start.filter(|&start| start <= decode_start(s, i));
+        let pass = DecodePass { sample: i, want_pts, late_before, drop_before, draft, force_start: None };
+        let (taken, dropped_start) = self.decode_until_pass(st, s, pass)?;
+        if let Some(t) = taken {
+            return Ok(t);
+        }
+        // A damaged or quirky stream might not emit `want_pts` itself, so the nearest picture
+        // before it was dropped in this run (or an earlier cancelled catch-up pass): replay from
+        // the suppressed picture's GOP with full readback, widening to a prior dropped GOP only
+        // if that still produces no fallback.
+        let mut tried = None;
+        if let Some(start) = dropped_start {
+            tried = Some(start);
+            st.next = usize::MAX;
+            let (fallback, _) = self.decode_until_pass(st, s, DecodePass { drop_before: None, force_start: Some(start), ..pass })?;
+            if let Some(t) = fallback {
+                return Ok(t);
+            }
+        }
+        if let Some(prior) = prior_dropped.filter(|&p| tried.is_none_or(|t| p < t)) {
+            st.next = usize::MAX;
+            let (fallback, _) = self.decode_until_pass(st, s, DecodePass { drop_before: None, force_start: Some(prior), ..pass })?;
+            if let Some(t) = fallback {
+                return Ok(t);
+            }
+        }
+        Err(CodecError::Decode("frame not produced".into()))
+    }
+
+    /// One pass of [`Self::decode_until`]; returns the taken frame (if any) and the sync sample
+    /// of the most recent intermediate picture dropped before `pass.drop_before`.
+    fn decode_until_pass(&self, st: &mut State, s: &dyn VideoSamples, pass: DecodePass) -> crate::Result<(Option<Taken>, Option<usize>)> {
+        let DecodePass { sample: i, want_pts, late_before, drop_before, draft, force_start } = pass;
         let n = s.count();
-        let mut key = decode_start(s, i);
+        let mut key = force_start.unwrap_or_else(|| decode_start(s, i));
         // Continue the running decoder when it has passed the wanted sample's sync sample and
         // either has not reached the sample yet or has been fed it without outputting it yet
         // (a frame-threaded decoder holds many pictures in flight). Otherwise the frame was
@@ -1103,6 +1160,7 @@ impl GopCache {
             st.next = key;
             st.start = key;
             st.out_max = i64::MIN;
+            st.dropped_start = None;
             st.skipped.clear();
         }
         let limit = (i.max(st.next) + 64).min(n);
@@ -1111,6 +1169,8 @@ impl GopCache {
             return Err(CodecError::Decode("no video decoder".into()));
         };
         decoder.set_draft(draft);
+        decoder.set_drop_output_before(drop_before);
+        let _ = decoder.take_dropped_pts();
         // what this decode produced, kept apart from the cache: eviction may drop the only eligible fallback
         let mut mine: Option<Taken> = None;
         let keep = |mine: &mut Option<Taken>, t: Option<Taken>| {
@@ -1140,6 +1200,11 @@ impl GopCache {
                 return Err(CodecError::Decode("no video decoder".into()));
             };
             let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            if let Some(p) = decoder.take_dropped_pts() {
+                st.out_max = st.out_max.max(p);
+                let sync = s.sample_at(p).map_or_else(|| decode_start(s, k), |idx| decode_start(s, idx));
+                st.dropped_start = Some(st.dropped_start.map_or(sync, |prev| prev.max(sync)));
+            }
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
             keep(&mut mine, self.store_output(st, out, want_pts));
@@ -1148,18 +1213,37 @@ impl GopCache {
             }
         }
         if st.cached(want_pts, draft).is_none() {
-            let out = st.decoder.as_mut().map(|d| timed(|| d.flush())).unwrap_or_default();
+            let out = st
+                .decoder
+                .as_mut()
+                .map(|d| {
+                    let out = timed(|| d.flush());
+                    if let Some(p) = d.take_dropped_pts() {
+                        st.out_max = st.out_max.max(p);
+                        let sync = s.sample_at(p).map_or_else(|| decode_start(s, i), |idx| decode_start(s, idx));
+                        st.dropped_start = Some(st.dropped_start.map_or(sync, |prev| prev.max(sync)));
+                    }
+                    out
+                })
+                .unwrap_or_default();
             keep(&mut mine, self.store_output(st, out, want_pts));
             st.next = usize::MAX;
         }
+        // If `want_pts` was not produced and this run dropped intermediate frames (in this pass or
+        // an earlier cancelled catch-up pass), report `None` so the caller can restart from the
+        // suppressed picture's GOP with full readback instead of failing or returning a stale frame.
+        if st.dropped_start.is_some() && st.cached(want_pts, draft).is_none() && mine.as_ref().is_none_or(|m| m.pts < want_pts) {
+            return Ok((None, st.dropped_start));
+        }
         // nearest decoded frame at or before the wanted pts (robust to decoder pts quirks); a closer
         // frame of this decode beats an older cached one, and covers the cache having evicted it
-        match (st.at_or_before(want_pts, draft), mine) {
-            (Some(c), Some(m)) if m.pts > c.pts => Ok(m),
-            (Some(c), _) => Ok(c),
-            (None, Some(m)) => Ok(m),
-            (None, None) => Err(CodecError::Decode("frame not produced".into())),
-        }
+        let best = match (st.at_or_before(want_pts, draft), mine) {
+            (Some(c), Some(m)) if m.pts > c.pts => Some(m),
+            (Some(c), _) => Some(c),
+            (None, Some(m)) => Some(m),
+            (None, None) => None,
+        };
+        Ok((best, st.dropped_start))
     }
 
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,

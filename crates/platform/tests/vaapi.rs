@@ -491,3 +491,25 @@ fn decoder_moves_between_threads() {
     let out = std::thread::spawn(move || decode_all(hw.as_mut(), &samples[..30])).join().unwrap();
     assert_same("second thread", &out, &reference);
 }
+
+/// Skipping GPU→CPU readback for pictures before `target_pts` keeps every reference surface
+/// valid on the real VA-API driver (H.264, HEVC Main, HEVC Main 10) and returns the exact
+/// same target picture as full readback.
+#[test]
+fn drop_output_before_is_bit_exact_on_hardware() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    for name in ["h264_high.mp4", "hevc_main.mp4", "hevc_main10.mp4"] {
+        let Some(path) = named(&ff, name) else { continue };
+        let s = read_stream(&path);
+        let Some(mut hw) = hardware(&s) else { continue };
+        let target_pts = s.samples.iter().map(|(_, p)| *p).max().unwrap();
+        let full = decode_all(hw.as_mut(), &s.samples);
+        let expected: Vec<_> = full.into_iter().filter(|f| f.pts == target_pts).collect();
+        assert_eq!(expected.len(), 1, "{name}");
+
+        hw.reset();
+        hw.set_drop_output_before(Some(target_pts));
+        let skipped = decode_all(hw.as_mut(), &s.samples);
+        assert_same(&format!("drop_output_before {name}"), &skipped, &expected);
+    }
+}

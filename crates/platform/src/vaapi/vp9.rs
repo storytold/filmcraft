@@ -141,6 +141,10 @@ pub(crate) struct Front<A: Accel> {
     slot_surfaces: [Option<usize>; 8],
     /// Loop filter deltas and segmentation features, which VP9 carries between frames.
     header: HeaderState,
+    /// Skip GPU→CPU readback for output pictures with `pts < drop_before`.
+    drop_before: Option<i64>,
+    /// Highest `pts` of an output picture skipped by `drop_before` since the last poll.
+    dropped_max: Option<i64>,
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -562,7 +566,33 @@ impl<A: Accel> Front<A> {
     /// A front end for samples whose first key frame's uncompressed header declares `profile`,
     /// `size` and `bits`, decoding into `accel`'s surfaces.
     pub fn new(accel: A, profile: u8, size: (u32, u32), bits: u32, _parameter_sets: &[Vec<u8>]) -> Result<Self> {
-        Ok(Self { accel, profile, size, bits, refs: [ffi::VA_INVALID_SURFACE; 8], slot_surfaces: [None; 8], header: HeaderState::default() })
+        Ok(Self {
+            accel,
+            profile,
+            size,
+            bits,
+            refs: [ffi::VA_INVALID_SURFACE; 8],
+            slot_surfaces: [None; 8],
+            header: HeaderState::default(),
+            drop_before: None,
+            dropped_max: None,
+        })
+    }
+
+    pub fn set_drop_output_before(&mut self, pts: Option<i64>) {
+        self.drop_before = pts;
+    }
+
+    pub fn take_dropped_pts(&mut self) -> Option<i64> {
+        self.dropped_max.take()
+    }
+
+    fn should_read(&mut self, pts: i64) -> bool {
+        if self.drop_before.is_some_and(|cut| pts < cut) {
+            self.dropped_max = Some(self.dropped_max.map_or(pts, |m| m.max(pts)));
+            return false;
+        }
+        true
     }
 
     #[cfg(test)]
@@ -595,8 +625,10 @@ impl<A: Accel> Front<A> {
             let Some(surface) = self.slot_surfaces[slot] else {
                 return Err(decode_err("show_existing_frame references an empty slot"));
             };
-            let frame = self.accel.read(surface).map_err(decode_err)?;
-            frames.push(DecodedFrame { pts, frame, draft: false });
+            if self.should_read(pts) {
+                let frame = self.accel.read(surface).map_err(decode_err)?;
+                frames.push(DecodedFrame { pts, frame, draft: false });
+            }
             return Ok(());
         }
 
@@ -654,7 +686,7 @@ impl<A: Accel> Front<A> {
                 self.slot_surfaces[slot] = Some(target);
             }
         }
-        if info.show_frame {
+        if info.show_frame && self.should_read(pts) {
             let frame = self.accel.read(target).map_err(decode_err)?;
             frames.push(DecodedFrame { pts, frame, draft: false });
         }
@@ -671,6 +703,7 @@ impl<A: Accel> Front<A> {
         self.refs = [ffi::VA_INVALID_SURFACE; 8];
         self.slot_surfaces = [None; 8];
         self.header = HeaderState::default();
+        self.dropped_max = None;
     }
 
     /// Find a surface index not currently used by any reference slot.
