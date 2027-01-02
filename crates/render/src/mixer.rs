@@ -500,6 +500,7 @@ impl<'a> Plan<'a> {
                     }
                     if i.effect.effect == "fft_filter" {
                         i.effect.uses_linear_fft_hz().hash(&mut h);
+                        i.effect.uses_fft_spline().hash(&mut h);
                     }
                 }
             }
