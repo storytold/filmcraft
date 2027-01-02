@@ -177,7 +177,7 @@ pub struct Report {
     /// "software" for FilmCraft's own. `None` for exports without one (audio, image sequences, GIF).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoder: Option<String>,
-    /// A stable identifier of the encoder that wrote the stream: "software", "nvenc",
+    /// A stable identifier of the encoder that wrote the stream: "software", "nvenc", "amf",
     /// "videotoolbox", "media_foundation". A consumer compares this; `encoder` is the
     /// readable text. An image sequence, and every report that is not an export, leaves it
     /// empty.

@@ -210,6 +210,10 @@ impl AmfEncoder {
 }
 
 impl VideoEncoder for AmfEncoder {
+    fn id(&self) -> &'static str {
+        "amf"
+    }
+
     fn sample_entry(&self) -> SampleEntry {
         let (w, h) = (u16::try_from(self.w).unwrap_or(u16::MAX), u16::try_from(self.h).unwrap_or(u16::MAX));
         match self.session.codec() {
