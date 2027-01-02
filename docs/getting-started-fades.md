@@ -22,6 +22,8 @@ fade at a free edge brings one clip in or takes it out.
 
 1. Open FilmCraft and choose **File ▸ Import…**. Pick a video with sound, at least four
    seconds long, and confirm.
+   After a successful pick, a polite screen-reader announcement reports the number of media
+   items added. Cancelled or failed imports do not announce a successful addition.
 2. In the **Project** panel, right-click the imported clip and choose **New Sequence From Clip**.
    Its picture appears on a video track such as **V1**, and its sound on an audio track such as **A1**.
 3. Open **Window ▸ Effects** and **Window ▸ Effect Controls**. These are different panels:

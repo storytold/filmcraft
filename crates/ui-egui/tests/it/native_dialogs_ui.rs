@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::channel};
 
-use crate::support::{Drive, builder, demo_session, driver, start};
+use crate::support::{Drive, bars_and_subclip, builder, demo_session, driver, start};
 use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -35,9 +35,29 @@ impl Driver {
         self.app().session.project.items.len()
     }
 
+    fn media_items(&mut self) -> usize {
+        self.app().session.project.items.values().filter(|item| item.as_media().is_some()).count()
+    }
+
     fn answer(&mut self, picked: Picked) {
         assert!(self.files.answer(picked).is_some());
         self.frames(3);
+    }
+
+    fn announced_import(&self, text: &str) -> bool {
+        self.harness
+            .query_all_by_label_contains(text)
+            .any(|node| node.accesskit_node().role() == egui::accesskit::Role::Status && node.accesskit_node().live() == egui::accesskit::Live::Polite)
+    }
+
+    fn answer_and_hear_import(&mut self, picked: Picked, text: &str) -> bool {
+        assert!(self.files.answer(picked).is_some());
+        let mut heard = false;
+        for _ in 0..5 {
+            self.frames(1);
+            heard |= self.announced_import(text);
+        }
+        heard
     }
 
     fn close(&mut self) {
@@ -619,6 +639,70 @@ fn a_pick_through_the_native_file_service_is_answered() {
     assert!(!d.app().pending_pick(), "the pick was answered");
     assert_eq!(d.app().session.project.items.len(), before + 1, "and the picked file imported");
     assert!(d.app().session.project.items.values().any(|item| item.name == "tone.wav"));
+}
+
+#[test]
+fn file_import_announces_only_media_inserted_from_the_native_picker() {
+    let mut d = Driver::new();
+    let before = d.items();
+    let before_media = d.media_items();
+    let media_dir = tempfile::tempdir().unwrap();
+    let media = media_dir.path().join("picked.wav");
+    write_wav(&media);
+    let missing_dir = tempfile::tempdir().unwrap();
+    let missing = missing_dir.path().join("not-present.wav");
+
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.wait_until("the native import picker", |d| !d.files.requests().is_empty());
+    let focus_before = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert!(
+        d.answer_and_hear_import(Picked::Paths(vec![media, missing]), "Imported 1 media item"),
+        "the exact successful insertion count is announced politely"
+    );
+    assert_eq!(d.items(), before + 1, "the successful file was added despite the other path failing");
+    assert_eq!(d.media_items(), before_media + 1);
+    assert!(d.app().ui.status.contains("not-present.wav"), "the partial-import error remains available in the status line");
+    let focus_after = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert_eq!(focus_after, focus_before, "the announcement leaves keyboard focus where it was");
+
+    d.frames(30);
+    assert!(!d.announced_import("Imported "), "the one-frame announcement has cleared");
+    let before_cancel = d.items();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.wait_until("the next native import picker", |d| d.files.requests().len() >= 2);
+    assert!(!d.answer_and_hear_import(Picked::Cancelled, "Imported "), "cancel does not announce an import");
+    assert_eq!(d.items(), before_cancel, "cancel leaves the project unchanged");
+
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.wait_until("the final native import picker", |d| d.files.requests().len() >= 3);
+    assert!(!d.answer_and_hear_import(Picked::Paths(vec![missing_dir.path().join("also-missing.wav")]), "Imported "), "failure does not announce an import");
+    assert_eq!(d.items(), before_cancel, "a failed import adds no item");
+}
+
+#[test]
+fn file_import_announces_media_from_imported_native_project_reports() {
+    let mut d = Driver::new();
+    let before = d.items();
+    let before_media = d.media_items();
+    let (mut source, _, _) = bars_and_subclip((1920, 1080), (0, 100), false);
+    source.execute("file.newBarsAndTone", json!({"seconds": 4})).unwrap();
+    let source_media = source.project.items.values().filter(|item| item.as_media().is_some()).count();
+    let source_sequences = source.project.items.values().filter(|item| item.as_sequence().is_some()).count();
+    let source_other_items = source.project.items.values().filter(|item| item.as_media().is_none() && item.as_sequence().is_none()).count();
+    assert!(source_media >= 2 && source_sequences > 0 && source_other_items > 0, "the fixture includes media, a timeline sequence and a non-media item");
+
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("picked.wav");
+    write_wav(&media);
+    let project = dir.path().join("source.fcproj");
+    std::fs::write(&project, filmcraft_format::encode(&source.project, false)).unwrap();
+    let imported_media = source_media + 1;
+    let announcement = format!("Imported {imported_media} media items");
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.wait_until("the native project import picker", |d| !d.files.requests().is_empty());
+    assert!(d.answer_and_hear_import(Picked::Paths(vec![media, project]), &announcement), "direct and native-project media IDs are counted together");
+    assert_eq!(d.media_items(), before_media + imported_media);
+    assert!(d.items() - before > imported_media, "the native project sequence and subclip do not inflate the media count");
 }
 
 #[test]
