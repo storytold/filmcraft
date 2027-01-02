@@ -511,6 +511,40 @@ pub fn adts_split(frame: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     (end > h.header_length).then(|| (asc_bytes(h.object_type, h.sf_index, h.channel_config), &frame[h.header_length..end]))
 }
 
+/// Raw data blocks of an ADTS stream searched for its program config element, about five seconds.
+/// A stream may repeat the element in every frame or only now and then.
+const ADTS_PCE_SEARCH: usize = 256;
+
+/// The AudioSpecificConfig of an ADTS stream whose header says channel configuration 0, so that
+/// its layout is in a program config element inside the raw data blocks, which `units` lists from
+/// the start of the stream (#4258). `header` starts with any of its frames. `None` for another
+/// configuration, or when no block carries the element. The result starts with the two bytes
+/// [`adts_split`] gives such a frame.
+pub fn adts_pce_config(header: &[u8], units: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Option<Vec<u8>> {
+    let h = craft_audio::aac::AdtsHeader::parse(header).ok().filter(|h| h.channel_config == 0)?;
+    let mut dec = craft_audio::aac::Decoder::from_adts(&h).ok()?;
+    // a layout our decoder takes, not only one that parses
+    let reads = |asc: &Vec<u8>| craft_audio::aac::Decoder::new(asc).is_ok_and(|d| d.channels() > 0);
+    units.into_iter().take(ADTS_PCE_SEARCH).find_map(|au| {
+        let au = au.as_ref();
+        if dec.decode(au).is_ok() && dec.channels() > 0 {
+            return dec.config().to_bytes().ok().filter(reads);
+        }
+        // a block whose channel data is damaged can still carry an intact element, which the
+        // decoder drops along with the failed decode: read it on its own
+        let mut asc = h.to_asc();
+        asc.pce = Some(leading_pce(au)?);
+        asc.to_bytes().ok().filter(reads)
+    })
+}
+
+/// The program config element a raw data block opens with, if it does.
+fn leading_pce(block: &[u8]) -> Option<craft_audio::aac::ProgramConfig> {
+    const ID_PCE: u32 = 5;
+    let mut br = craft_media::bitstream::BitReader::new(block);
+    (br.read_bits(3).ok()? == ID_PCE).then(|| craft_audio::aac::ProgramConfig::parse(&mut br).ok()).flatten()
+}
+
 /// LOAS / LATM (AAC in MPEG transport streams): craft-audio reads the StreamMuxConfig and the
 /// payload of the single sub-frame.
 pub use craft_audio::aac::{LatmConfig, latm_config, latm_split};
@@ -790,6 +824,10 @@ fn adts_frame_len(b: &[u8]) -> Option<usize> {
     (h.frame_length > h.header_length && h.frame_length <= b.len()).then_some(h.frame_length)
 }
 
+fn adts_too_long() -> CodecError {
+    CodecError::Unsupported("AAC file too long to import as raw ADTS (over 4 GiB decoded): remux it to .m4a".into())
+}
+
 /// A raw ADTS stream (`.aac`) decoded with our AAC decoder: (output sample rate, planar samples).
 /// Frames follow each other from the first header (after an ID3v2 tag); damaged data is skipped
 /// up to the next header, frames with another configuration than the first are skipped, and a
@@ -797,24 +835,30 @@ fn adts_frame_len(b: &[u8]) -> Option<usize> {
 /// at its output rate. `Ok(None)` when no frame decodes.
 fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
     let mut frames: Vec<(Vec<u8>, &[u8])> = Vec::new();
+    let mut first = None;
     let mut p = id3v2_len(bytes);
     while let Some(rest) = bytes.get(p..).filter(|r| r.len() >= 7) {
         match adts_frame_len(rest).and_then(|len| Some((len, adts_split(rest.get(..len)?)?))) {
             Some((len, f)) => {
+                first.get_or_insert(rest);
                 frames.push(f);
                 p += len;
             }
             None => p += 1,
         }
     }
-    let Some(asc) = frames.first().map(|f| f.0.clone()) else { return Ok(None) };
+    let (Some(first), Some(asc)) = (first, frames.first().map(|f| f.0.clone())) else { return Ok(None) };
+    // frames of a stream with a program config element keep to its layout
+    let asc = adts_pce_config(first, frames.iter().map(|f| f.1)).unwrap_or(asc);
     let Some(rate) = aac_output_rate(&asc, frames.iter().take(8).map(|f| f.1)) else { return Ok(None) };
     let mut dec = PacketDecoder::aac(&asc, rate)?;
     let mut out: Vec<Vec<f32>> = Vec::new();
     let mut total = 0usize;
     let mut last = 0usize;
+    // frames before the first that decodes: silence of its length, once that is known
+    let mut lead = 0usize;
     for (cfg, payload) in frames {
-        if cfg != asc {
+        if !asc.starts_with(&cfg) {
             continue;
         }
         let decoded = match dec.decode(payload, 0) {
@@ -832,7 +876,15 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
         match decoded {
             Some(c) if out.is_empty() => {
                 last = c.first().map_or(0, Vec::len);
+                let silence = lead.saturating_mul(last);
+                total = silence.saturating_mul(c.len());
+                if total > MAX_ADTS_SAMPLES {
+                    return Err(adts_too_long());
+                }
                 out = c;
+                for o in out.iter_mut() {
+                    o.splice(0..0, std::iter::repeat_n(0.0, silence));
+                }
             }
             Some(c) => {
                 last = c.first().map_or(0, Vec::len);
@@ -840,6 +892,7 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
                     o.extend(s);
                 }
             }
+            None if out.is_empty() => lead += 1,
             None => {
                 for o in out.iter_mut() {
                     o.resize(o.len() + last, 0.0);
@@ -848,7 +901,7 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
         }
         total = total.saturating_add(last.saturating_mul(out.len()));
         if total > MAX_ADTS_SAMPLES {
-            return Err(CodecError::Unsupported("AAC file too long to import as raw ADTS (over 4 GiB decoded): remux it to .m4a".into()));
+            return Err(adts_too_long());
         }
     }
     Ok(out.first().is_some_and(|c| !c.is_empty()).then_some((rate, out)))
