@@ -52,6 +52,13 @@ fn monitor_guides_round_trip_without_overwriting_or_losing_existing_lines() {
     d.ok("ui.menu.invoke", request("export"));
     assert_eq!(d.call("ui.menu.invoke", request("export"))["ok"], false);
     d.menu("view.clearGuides");
+    d.ok("ui.menu.invoke", json!({"id":"view.addGuide","params":{"monitor":"program","orientation":"vertical","position":42}}));
+    let mut combined = d.program()["guides"].clone();
+    assert_eq!(combined.as_array().unwrap().len(), 1);
+    combined.as_array_mut().unwrap().extend_from_slice(expected.as_array().unwrap());
+    let expected = combined;
+    d.menu("view.showGuides");
+    assert_eq!(d.program()["show_guides"], false);
     d.ok("ui.menu.invoke", request("import"));
     assert_eq!(d.program()["guides"], expected);
     assert_eq!(d.program()["show_guides"], true);
