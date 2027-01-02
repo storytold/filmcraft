@@ -218,6 +218,20 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("unsharp_mask", vec![("amount", fl(150.0)), ("radius", fl(3.0)), ("threshold", fl(10.0))], true),
         ("unsharp_mask", vec![("radius", fl(0.1))], false),
         ("unsharp_mask", vec![("amount", fl(300.0)), ("radius", fl(250.0))], false),
+        ("drop_shadow", vec![("opacity", fl(75.0)), ("direction", fl(135.0)), ("distance", fl(12.0)), ("softness", fl(8.0))], false),
+        (
+            "drop_shadow",
+            vec![
+                ("color", col(0.2, 0.5, 0.9)),
+                ("opacity", fl(80.0)),
+                ("direction", fl(45.0)),
+                ("distance", fl(10.0)),
+                ("softness", fl(0.0)),
+                ("only", ParamValue::Bool(true)),
+            ],
+            false,
+        ),
+        ("drop_shadow", vec![("opacity", fl(50.0)), ("distance", fl(5.0)), ("softness", fl(120.0))], false),
         ("crop", vec![("left", fl(10.0)), ("top", fl(5.0)), ("right", fl(20.0)), ("bottom", fl(15.0))], false),
         ("crop", vec![("left", fl(10.0)), ("top", fl(5.0)), ("right", fl(20.0)), ("bottom", fl(15.0)), ("feather", fl(12.0))], false),
         ("crop", vec![("left", fl(12.0)), ("top", fl(5.0)), ("right", fl(20.0)), ("zoom", ParamValue::Bool(true))], false),
@@ -547,6 +561,10 @@ fn gpu_effect_chains_match_cpu() {
     let px = picture(w, h);
     let frame = VideoFrame::rgba_f32(w, h, px.clone());
     let chains: Vec<Vec<EffectInstance>> = vec![
+        vec![
+            effect("unsharp_mask", &[("amount", fl(200.0)), ("radius", fl(3.0))]),
+            effect("drop_shadow", &[("opacity", fl(75.0)), ("direction", fl(135.0)), ("distance", fl(8.0)), ("softness", fl(8.0))]),
+        ],
         vec![
             effect("brightness_contrast", &[("brightness", fl(20.0)), ("contrast", fl(30.0))]),
             effect("gaussian_blur", &[("blurriness", fl(8.0))]),

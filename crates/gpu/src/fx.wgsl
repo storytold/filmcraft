@@ -55,6 +55,8 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_SHADOW_PREP: u32 = 37u;
+const OP_SHADOW_OVER: u32 = 38u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -716,6 +718,24 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let d = o.rgb - bq.rgb;
             let sharpened = max(o.rgb + d * amount, vec3(0.0));
             return vec4(select(o.rgb, sharpened, abs(d) >= vec3(th * o.a)), o.a);
+        }
+        case OP_SHADOW_PREP: {
+            let uu = pc.x - u.p0.x;
+            let vv = pc.y - u.p0.y;
+            if uu < -1.0 || vv < -1.0 || uu > f32(s.x) + 1.0 || vv > f32(s.y) + 1.0 {
+                return vec4(0.0);
+            }
+            let a = sample_bilinear(uu, vv).a * u.p0.z;
+            return vec4(u.p1.xyz * a, a);
+        }
+        case OP_SHADOW_OVER: {
+            let sh = ld(p);
+            let orig = textureLoad(aux, p, 0);
+            if orig.a <= 0.0 {
+                return sh;
+            }
+            let inv = 1.0 - orig.a;
+            return vec4(orig.rgb + sh.rgb * inv, orig.a + sh.a * inv);
         }
         case OP_CROP: {
             let x0 = u.p0.x; let x1 = u.p0.y; let y0 = u.p0.z; let y1 = u.p0.w; let fe = u.p1.x;
