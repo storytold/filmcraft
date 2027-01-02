@@ -1403,6 +1403,13 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
+                // A drag cut off by another sequence opening: its strip is no longer in the active sequence, and taking
+                // the touch back needs only the strip's id.
+                if bool_p(p, "cancel").unwrap_or(false)
+                    && let (Some(id), Some(lane)) = (p.get("strip").and_then(Value::as_u64), str_p(p, "lane"))
+                {
+                    return Ok(cancel(s, TrackId(id), lane));
+                }
                 let id = strip_p(s, p, "mixer.release")?;
                 let lane = lane_p(s, p, id, "mixer.release")?;
                 if bool_p(p, "cancel").unwrap_or(false) {
