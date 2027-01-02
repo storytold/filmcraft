@@ -425,6 +425,106 @@ fn image_sequence_survives_save_and_reopen() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Put a sequence of `shot_0001…` at 12 fps and a still on a timeline, and export that as `<dir>/cut.otio`.
+fn otio_with_an_image_sequence(dir: &Path, numbers: &[u32]) -> (String, Vec<String>) {
+    let shot = write_frames(dir, "shot_", numbers, "png");
+    let title = write_frames(dir, "title_", &[9], "png");
+    let mut s = Session::default();
+    let sequence = item_of(&s.execute("file.importImageSequence", json!({"path": shot[0], "fps": 12.0})).unwrap());
+    let still = item_of(&s.execute("file.import", json!({"paths": title})).unwrap());
+    s.execute("file.newSequenceFromClip", json!({"items": [sequence.0]})).unwrap();
+    let end = s.active_sequence().unwrap().duration();
+    s.execute("timeline.place", json!({"item": still.0, "track": "V1", "time": end.0})).unwrap();
+    let document = dir.join("cut.otio").to_string_lossy().into_owned();
+    s.execute("file.exportInterchange", json!({"format": "otio", "path": document})).unwrap();
+    (document, shot)
+}
+
+/// The import's result for the document `path`, and the item of the file named `file`.
+fn import_document(s: &mut Session, path: &str, file: &str) -> (Value, ItemId) {
+    let r = s.execute("file.import", json!({"paths": [path]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let media = |m: &filmcraft_project::MediaClip| matches!(&m.media, filmcraft_project::MediaRef::File { path } if path.ends_with(file));
+    let id = s.project.items.values().find(|i| i.as_media().is_some_and(media)).unwrap_or_else(|| panic!("{file}: {r}")).id;
+    (r["documents"][0].clone(), id)
+}
+
+/// FilmCraft's own OTIO export says that a clip's media is an image sequence, but the import opened
+/// the file it names, the first picture, as a still: the clip showed that one picture all along.
+#[test]
+fn an_image_sequence_stays_one_through_otio() {
+    let dir = tempfile::tempdir().unwrap();
+    let (document, _) = otio_with_an_image_sequence(dir.path(), &[1, 2, 3, 4]);
+    let mut s = Session::default();
+    let (r, id) = import_document(&mut s, &document, "shot_0001.png");
+    let check = |s: &Session| {
+        let m = s.project.item(id).unwrap().as_media().unwrap();
+        let rate = FrameRate::new(12, 1);
+        assert_eq!((m.info.kind, m.info.frame_rate(), m.info.duration), (MediaKind::ImageSequence, rate, rate.tick_of(4)));
+        assert_eq!([0, 1, 2, 3].map(|frame| red_at(s, id, frame)), [10, 20, 30, 40]);
+        assert!(m.identity.is_some() && m.last_read.is_some(), "its first picture is recorded, as for any other import");
+    };
+    check(&s);
+    assert_eq!((&r["linkedMedia"], &r["offlineMedia"], &r["report"]), (&json!(2), &json!([]), &json!([])));
+    let still = s.project.items.values().find(|i| i.name == "title_0009.png").unwrap().as_media().unwrap();
+    assert_eq!(still.info.kind, MediaKind::Still, "a still stays a still");
+    // a save and open finds it as it was
+    let project = dir.path().join("cut.fcproj");
+    s.execute("file.saveAs", json!({"path": project.to_string_lossy()})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": project.to_string_lossy()})).unwrap();
+    check(&reopened);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.items.is_empty(), "the import is one undo step");
+}
+
+/// Pictures that are no longer as the OTIO document knew them are reported, and a sequence whose
+/// first picture is gone is offline: neither becomes a still.
+#[test]
+fn an_otio_import_says_what_an_image_sequence_lacks() {
+    let gap = "shot_0001.png: 1 of the image sequence's 4 pictures is missing; the one before it is shown";
+    let gaps = "shot_0001.png: 2 of the image sequence's 4 pictures are missing; the ones before them are shown";
+    let shorter = "shot_0001.png: the image sequence has 2 pictures here and 4 in the document";
+    let longer = "shot_0001.png: the image sequence has 5 pictures here and 4 in the document";
+    // the pictures at the import, how many the sequence then plays, and what the import says
+    for (left, frames, said) in [
+        (vec![1, 2, 4], 4, vec![gap]),
+        (vec![1, 4], 4, vec![gaps]),
+        (vec![1, 2], 2, vec![shorter]),
+        (vec![1], 1, vec!["shot_0001.png: the image sequence has 1 picture here and 4 in the document"]),
+        (vec![1, 2, 3, 4, 5], 5, vec![longer]),
+        (vec![1, 3, 4, 5], 5, vec![longer, "shot_0001.png: 1 of the image sequence's 5 pictures is missing; the one before it is shown"]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (document, shot) = otio_with_an_image_sequence(dir.path(), &[1, 2, 3, 4]);
+        for path in &shot {
+            std::fs::remove_file(path).unwrap();
+        }
+        write_frames(dir.path(), "shot_", &left, "png");
+        let mut s = Session::default();
+        let (r, id) = import_document(&mut s, &document, "shot_0001.png");
+        assert_eq!((&r["report"], &r["offlineMedia"]), (&json!(said), &json!([])), "{left:?}");
+        let logged: Vec<_> = s.log.entries.iter().filter(|e| e.source == "file.import").map(|e| e.message.as_str()).collect();
+        assert_eq!(logged, said, "{left:?}: the Events panel keeps it");
+        let info = &s.project.item(id).unwrap().as_media().unwrap().info;
+        assert_eq!((info.kind, info.duration), (MediaKind::ImageSequence, FrameRate::new(12, 1).tick_of(frames)), "{left:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (document, shot) = otio_with_an_image_sequence(dir.path(), &[1, 2, 3, 4]);
+    let first = std::fs::read(&shot[0]).unwrap();
+    std::fs::remove_file(&shot[0]).unwrap();
+    let mut s = Session::default();
+    let (r, id) = import_document(&mut s, &document, "shot_0001.png");
+    assert_eq!((r["offlineMedia"].as_array().map(Vec::len), &r["linkedMedia"]), (Some(1), &json!(1)), "{r}");
+    assert_eq!(s.project.item(id).unwrap().as_media().unwrap().info.kind, MediaKind::ImageSequence);
+    assert!(s.media.source_for(&s.project, id, &*s.services).is_none() || s.media.offline_status(id).is_some());
+    // with the picture back, the sequence is there again
+    std::fs::write(&shot[0], first).unwrap();
+    s.media.remove(id);
+    assert_eq!([0, 3].map(|frame| red_at(&s, id, frame)), [10, 40]);
+}
+
 /// With Import as Image Sequence on, a timeline document or caption file still goes to its own
 /// reader, not the still reader; one chosen with a frame is not dropped.
 #[test]
