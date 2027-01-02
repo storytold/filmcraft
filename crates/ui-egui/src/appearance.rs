@@ -240,8 +240,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(SectionHeaderLook::Row);
     // Production's prompts were message boxes apart from its form dialogs: the title at the start, roomier, wider.
     env.values.set(PromptLook::Message);
-    // Its save question (Save Project) was one of its form dialogs, the title on the centre (row 1582).
-    env.values.set(SaveQuestionLook::Dialog);
+    // The save question (Save Project) is a message box like the other prompts: its title at the start, the question
+    // under a rule, and Don't Save, Cancel and an accented Save at the end of the foot.
+    env.values.set(SaveQuestionLook::Prompt);
     // Its Revert question was a plain No beside an accented Yes, with nothing focused (row 1840).
     env.values.set(RevertAnswerLook::Accent);
     // A drag-opened tool flyout stays open when the press is released away from it, as production's.
