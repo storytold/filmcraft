@@ -110,6 +110,42 @@ fn flicker_holds_whole_frames_relative_to_the_start() {
 }
 
 #[test]
+fn vhs_static_cuts_between_sources_and_clears_the_incoming_picture() {
+    let a = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(W, H, [0.0, 0.0, 0.5, 0.5]);
+    let mut e = filmcraft_project::find_effect("vhs_damage").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("static_cut");
+    assert_eq!(apply(&old, &a, &b, 0.5), apply(&e, &a, &b, 0.5));
+
+    e.param_mut("static_cut").unwrap().value = ParamValue::Bool(true);
+    let before = apply(&e, &a, &b, 0.49);
+    let cut = apply(&e, &a, &b, 0.5);
+    // Each frame uses only its own shot, even under the static.
+    assert_eq!(before, apply(&e, &a, &a, 0.49));
+    assert_eq!(cut, apply(&e, &b, &b, 0.5));
+    let pixels = cut.px.as_chunks::<4>().0;
+    assert!(pixels.iter().all(|[r, g, b, a]| *a == 0.5 && r <= a && g <= a && b <= a));
+    assert!(pixels.iter().any(|[r, _, b, _]| b > r));
+    let static_rows = |image: &Image| {
+        image
+            .px
+            .chunks_exact(W * 4)
+            .filter(|row| {
+                let grey = row.as_chunks::<4>().0;
+                grey.iter().all(|[r, g, b, _]| (r - g).abs() < 1e-6 && (r - b).abs() < 1e-6) && grey.iter().any(|p| p[0] != grey[0][0])
+            })
+            .count()
+    };
+    assert!(static_rows(&cut) > static_rows(&apply(&e, &a, &b, 0.25)));
+    assert_eq!(apply(&e, &a, &b, 0.75), b);
+    assert_eq!(apply(&e, &a, &Image::new(W, H), 0.5), Image::new(W, H));
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(apply(&e, &a, &b, 0.49), a);
+    assert_eq!(apply(&e, &a, &b, 0.5), b);
+}
+
+#[test]
 fn vhs_desaturation_preserves_old_frames_and_adjusts_only_colour() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("vhs_damage").unwrap().instance();

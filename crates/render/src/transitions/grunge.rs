@@ -213,6 +213,7 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
                 add_light(c, glow, halo * 0.8)
             })
         }
+        "vhs_damage" if t.flag("static_cut") => vhs_static_cut(t),
         "vhs_damage" => {
             let amt = t.frac("amount");
             let desaturation = t.frac("desaturation") * amt * env;
@@ -232,6 +233,33 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             })
         }
         _ => return None,
+    })
+}
+
+/// Two tracking errors widen into static at the cut, then clear by the last quarter.
+fn vhs_static_cut(t: &Tx) -> Image {
+    let p = t.p;
+    let shot = if p < 0.5 { t.a } else { t.b };
+    let damage = t.frac("amount").clamp(0.0, 1.0) * smoothstep(0.0, 0.25, p) * (1.0 - smoothstep(0.5, 0.75, p));
+    if damage == 0.0 {
+        return shot.clone();
+    }
+    let seed = t.seed().wrapping_add((p * 30.0).floor() as u32);
+    let line = (2.0 * t.unit()).max(1.0);
+    let burst = smoothstep(0.25, 0.5, p);
+    let half_width = damage * (line + t.hf * 0.1 * burst);
+    let desaturation = t.frac("desaturation").clamp(0.0, 1.0) * damage * burst;
+    paint(t.w, t.h, |x, y| {
+        let row = (y / line).floor() as i32;
+        let distance = ((y / t.hf + p - 1.0).abs() - 0.17).abs() * t.hf;
+        let band = 1.0 - smoothstep(half_width, half_width + line, distance);
+        let shift = (hash(0, row, seed) - 0.5) * damage * band * t.wf * 0.25;
+        let c = shot.sample_bilinear_clamped(x + shift, y);
+        let l = super::luma(c);
+        let muted = mix(c, [l, l, l, c[3]], desaturation);
+        // Keep the sampled shot's coverage, including in the gaps of a transparent clip.
+        let noise = hash((x / (3.0 * line)) as i32, row, seed) * c[3];
+        mix(muted, [noise, noise, noise, c[3]], band * (2.0 * damage).min(1.0))
     })
 }
 

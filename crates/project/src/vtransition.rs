@@ -291,7 +291,13 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         tr("tv_power", "TV Power", GRUNGE, m, vec![colour("glow_color", "Glow Color", [0.85, 0.95, 1.0, 1.0]), num("line", "Line Thickness", 4.0, 50.0, "px")]),
         // Earlier projects used a fixed 40% desaturation at full Amount.
-        tr("vhs_damage", "VHS Damage", GRUNGE, m, vec![amount(60.0), seed(), num("desaturation", "Desaturation", 40.0, 100.0, "%")]),
+        tr(
+            "vhs_damage",
+            "VHS Damage",
+            GRUNGE,
+            m,
+            vec![amount(60.0), seed(), num("desaturation", "Desaturation", 40.0, 100.0, "%"), b("static_cut", "Cut Through Static", false)],
+        ),
         // ---- Immersive Video (flat equirectangular approximations; see the render crate) ----
         tr("vr_chroma_leaks", "VR Chroma Leaks", IMMERSIVE, m, vec![amount(70.0), seed()]),
         tr("vr_gradient_wipe", "VR Gradient Wipe", IMMERSIVE, m, vec![num("softness", "Softness", 20.0, 100.0, "%"), b("invert", "Invert Gradient", false)]),
