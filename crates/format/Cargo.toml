@@ -16,12 +16,12 @@ filmcraft-media = { workspace = true }
 log = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
+sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tempfile = "3.27"
 craft-docpath = { workspace = true }
 serde = { workspace = true }
-sha2 = "0.10"
 
 [dev-dependencies]
 filmcraft-time = { workspace = true }

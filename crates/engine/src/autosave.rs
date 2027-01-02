@@ -51,6 +51,10 @@ pub struct AutoSavePrefs {
     pub max_versions: u32,
     /// "Auto Save also saves the current project(s)".
     pub save_current_project: bool,
+    /// "Save Auto-Saves To": a folder that holds the auto-saves of every saved project, each in a folder
+    /// named after its project file. Empty keeps them in the `Auto-Save` folder next to the project; a
+    /// project's own Scratch Disks ▸ Project Auto Save folder still comes first.
+    pub location: String,
     /// Keep a crash-recovery journal of unsaved changes.
     pub recovery_journal: bool,
     /// Longest time (s) unsaved changes may stay out of the journal while edits keep coming.
@@ -68,6 +72,7 @@ impl Default for AutoSavePrefs {
             interval_minutes: 5,
             max_versions: 20,
             save_current_project: false,
+            location: String::new(),
             recovery_journal: true,
             recovery_interval_seconds: 5,
             scratch_folders: Vec::new(),
@@ -1329,18 +1334,12 @@ impl Worker {
 
     fn auto_save(&mut self) -> Result<PathBuf, String> {
         let Some(s) = &self.latest else { return Err("nothing to save".into()) };
-        let scratch = crate::project_tools::trusted_scratch(s.project.settings.scratch.auto_save.as_deref(), s.path.as_deref(), &self.prefs.scratch_folders);
-        let (dir, name) = match (&s.path, scratch) {
-            // Project Settings ▸ Scratch Disks ▸ Project Auto Save
-            (Some(p), Some(scratch)) => {
-                let p = Path::new(p);
-                (scratch, p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone()))
-            }
-            (Some(p), None) => {
-                let p = Path::new(p);
-                (names::auto_save_dir(p), p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone()))
-            }
-            (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
+        let (dir, name) = match &s.path {
+            Some(p) => (
+                crate::project_tools::saved_auto_save_dir(s.project.settings.scratch.auto_save.as_deref(), p, &self.prefs),
+                Path::new(p).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone()),
+            ),
+            None => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
         let unix = unix_now();
         let t0 = Instant::now();
