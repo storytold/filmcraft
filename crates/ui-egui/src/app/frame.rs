@@ -23,7 +23,7 @@ impl FilmcraftApp {
             match r {
                 Ok(r) => {
                     if let Some(n) = r["refreshed"].as_array().map(Vec::len).filter(|n| *n > 0) {
-                        self.status(format!("Refreshed {n} media item(s) changed on disk"));
+                        self.status(tlf!("Refreshed {n} media item(s) changed on disk", n));
                     }
                 }
                 Err(e) => self.status(e.to_string()),

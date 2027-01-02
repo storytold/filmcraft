@@ -663,7 +663,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                         let field = NumberField::new(tl!("Key Frame Distance"), Bind::given(Some(f64::from(*k))))
                             .range(1.0..=600.0)
                             .scrub_step(1.0)
-                            .unit("frames")
+                            .unit(tl!("frames"))
                             .fixed_decimals(0)
                             .automation_key("export.video.keyframe");
                         if let Some(frames) = edited(ui, field) {
@@ -708,7 +708,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                             let field = NumberField::new(tl!("Lookahead"), Bind::given(Some(f64::from((*la).min(max_la)))))
                                 .range(1.0..=f64::from(max_la))
                                 .scrub_step(1.0)
-                                .unit("frames")
+                                .unit(tl!("frames"))
                                 .fixed_decimals(0)
                                 .automation_key("export.video.lookaheadFrames");
                             if let Some(frames) = edited(ui, field) {
@@ -723,10 +723,10 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             // every machine without one keeps the built-in encoder.
             // H.265 and AV1 have only hardware encoders: choosing the format is the opt-in.
             if !hevc {
-                Field::new("Hardware Encoding").show(ui, |ui, _| {
+                Field::new(tl!("Hardware Encoding")).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         if let Some(on) = Checkbox::new(Bind::given(s.hardware_encoding == HardwareEncoding::Auto))
-                            .label("Use the hardware encoder when available")
+                            .label(tl!("Use the hardware encoder when available"))
                             .automation_key("export.video.hardwareEncoding")
                             .show(ui)
                             .value()

@@ -7,7 +7,7 @@ impl FilmcraftApp {
             log::warn!("GPU compositor disabled ({why}); compositing on the CPU");
             // Say so instead of letting the preview quietly crawl: "GPU 0 %, CPU 100 %" with no
             // explanation read like a renderer bug when the machine simply has no GPU access.
-            self.ui.status = format!("{} ({why})", tl!("GPU acceleration is unavailable; preview renders on the CPU"));
+            self.ui.status = format!("{} ({})", tl!("GPU acceleration is unavailable; preview renders on the CPU"), crate::i18n::t(&why));
             return;
         }
         self.install_gpu_compositor(rs);

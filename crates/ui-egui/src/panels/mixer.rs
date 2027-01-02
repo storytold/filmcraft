@@ -29,6 +29,7 @@ use filmcraft_time::format_time;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::i18n::{I18N, lang};
 
 pub(crate) mod show_hide;
 
@@ -208,18 +209,18 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 Stack::new().show(ui, |ui, _| {
                     let mut state = state.borrow_mut();
                     Disclosure::new(Bind::bound(&mut state.0.ui.mixer_fx_open))
-                        .label("Show/Hide Effects and Sends")
+                        .label(tl!("Show/Hide Effects and Sends"))
                         .automation_key("mixer.showEffects")
                         .show(ui);
-                    let opener = IconButton::new(IconId::new("menu")).label("Audio Track Mixer menu").automation_key("mixer.menu").show(ui);
-                    Menu::new("Audio Track Mixer menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    let opener = IconButton::new(IconId::new("menu")).label(tl!("Audio Track Mixer menu")).automation_key("mixer.menu").show(ui);
+                    Menu::new(tl!("Audio Track Mixer menu")).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
                         MenuItem::command("mixer.showHideTracks").automation_key("mixer.menu.showHide").show(ui);
                         MenuItem::command("mixer.meterInputOnly").automation_key("mixer.menu.meterInputOnly").show(ui);
                     });
                     show_hide::popover(state.0, ui, &opener);
                 });
                 Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
-                    StripRow::new("Track Mixer").show(ui, &ids, |ui, index| {
+                    StripRow::new(tl!("Track Mixer")).show(ui, &ids, |ui, index| {
                         let mut state = state.borrow_mut();
                         let (app, cx) = &mut *state;
                         strip(app, ui, cx, TrackId(ids[index]));
@@ -304,7 +305,9 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
         let effect = tr.effects.get(slot);
         let slot_key = format!("{key}.fx.{slot}");
         let name = effect
-            .map(|effect| format!("{}{}", if effect.post_fader { "> " } else { "" }, effect.def().map(|def| def.name).unwrap_or(&effect.effect)))
+            .map(|effect| {
+                format!("{}{}", if effect.post_fader { "> " } else { "" }, effect.def().map(|def| I18N.t(lang(), def.name)).unwrap_or(&effect.effect))
+            })
             .unwrap_or_else(|| tlf!("Effect slot {n}", n = slot + 1));
         // A bypassed effect stays in its slot and usable: its name reads in the faint ink (production's grey slot
         // text), and its description says why, so the ink is not the only signal.
@@ -344,7 +347,11 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
                 for folder in folders {
                     let mut items = |ui: &mut egui::Ui| {
                         for effect in effects.iter().filter(|effect| effect.category.get(1).copied().unwrap_or("") == folder) {
-                            if MenuItem::new(craft::keymap::mnemonic::literal(effect.name)).automation_key(format!("{slot_key}.{}", effect.id)).show(ui).ran {
+                            if MenuItem::new(craft::keymap::mnemonic::literal(I18N.t(lang(), effect.name)))
+                                .automation_key(format!("{slot_key}.{}", effect.id))
+                                .show(ui)
+                                .ran
+                            {
                                 cx.cmd("mixer.addInsert", json!({"strip": id.0, "effect": effect.id}));
                             }
                         }
@@ -352,7 +359,7 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
                     if folder.is_empty() {
                         items(ui);
                     } else {
-                        Menu::submenu_row_keyed(ui, folder, format!("{slot_key}.folder.{folder}"), true, None, |ui, _| items(ui));
+                        Menu::submenu_row_keyed(ui, I18N.t(lang(), folder), format!("{slot_key}.folder.{folder}"), true, None, |ui, _| items(ui));
                     }
                 }
             } else {
@@ -463,10 +470,11 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
             if master {
                 return;
             }
-            let inputs: Vec<_> = InputMap::ALL.iter().enumerate().map(|(i, map)| Entry::new(i as u32, map.label()).key(map.label())).collect();
+            let inputs: Vec<_> =
+                InputMap::ALL.iter().enumerate().map(|(i, map)| Entry::new(i as u32, I18N.tc(lang(), "audio.channel", map.label())).key(map.label())).collect();
             let input = InputMap::ALL.iter().position(|map| *map == tr.mixer.input_map).unwrap_or_default() as u32;
             if let Some(value) =
-                Select::new("Input channel mapping", Bind::given(input), &inputs).automation_key(format!("{key}.input")).show(ui).value().copied()
+                Select::new(tl!("Input channel mapping"), Bind::given(input), &inputs).automation_key(format!("{key}.input")).show(ui).value().copied()
                 && let Some(map) = InputMap::ALL.get(value as usize)
             {
                 state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "inputMap": map.label()}));
@@ -477,7 +485,7 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
             }
             let selected = tr.mixer.output.map_or(MASTER_STRIP.0, |output| output.0);
             if let Some(value) =
-                Select::new("Track output assignment", Bind::given(selected), &outputs).automation_key(format!("{key}.output")).show(ui).value().copied()
+                Select::new(tl!("Track output assignment"), Bind::given(selected), &outputs).automation_key(format!("{key}.output")).show(ui).value().copied()
             {
                 let output = if value == MASTER_STRIP.0 { json!("Mix") } else { json!(value) };
                 state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "output": output}));
@@ -496,10 +504,11 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
             }
         })
         .mode(|ui, _| {
-            let entries: Vec<_> = AutomationMode::ALL.iter().enumerate().map(|(i, mode)| Entry::new(i as u32, mode.label()).key(mode.label())).collect();
+            let entries: Vec<_> =
+                AutomationMode::ALL.iter().enumerate().map(|(i, mode)| Entry::new(i as u32, I18N.t(lang(), mode.label())).key(mode.label())).collect();
             let current = AutomationMode::ALL.iter().position(|mode| *mode == tr.mixer.mode).unwrap_or_default() as u32;
             if let Some(index) =
-                Select::new("Automation mode", Bind::given(current), &entries).live(live).automation_key(format!("{key}.mode")).show(ui).value().copied()
+                Select::new(tl!("Automation mode"), Bind::given(current), &entries).live(live).automation_key(format!("{key}.mode")).show(ui).value().copied()
                 && let Some(mode) = AutomationMode::ALL.get(index as usize)
             {
                 state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "mode": mode.label()}));
@@ -510,7 +519,7 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 return;
             }
             if let Some(value) = ToggleButton::new("M", Bind::given(muted))
-                .spoken("Mute Track".into())
+                .spoken(tl!("Mute Track").into())
                 .meaning(SwitchMeaning::Mute)
                 .automation_key(format!("{key}.mute"))
                 .show(ui)
@@ -527,7 +536,7 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 }
             }
             if let Some(value) = ToggleButton::new("S", Bind::given(tr.solo))
-                .spoken("Solo Track".into())
+                .spoken(tl!("Solo Track").into())
                 .meaning(SwitchMeaning::Solo)
                 .automation_key(format!("{key}.solo"))
                 .show(ui)
@@ -540,9 +549,9 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
             // A submix's third switch is Solo Safe, production's diamond glyph; a track's is the record arm's "R".
             let (part, field, on) = if submix { ("soloSafe", "soloSafe", tr.mixer.solo_safe) } else { ("record", "recordArm", tr.mixer.record_arm) };
             let third = if submix {
-                ToggleButton::new("Solo Safe", Bind::given(on)).icon(craft::behavior::IconId::new("diamond")).icon_only()
+                ToggleButton::new(tl!("Solo Safe"), Bind::given(on)).icon(craft::behavior::IconId::new("diamond")).icon_only()
             } else {
-                ToggleButton::new("R", Bind::given(on)).spoken("Enable Track for Recording".into()).meaning(SwitchMeaning::Record)
+                ToggleButton::new("R", Bind::given(on)).spoken(tl!("Enable Track for Recording").into()).meaning(SwitchMeaning::Record)
             };
             let third = third.automation_key(format!("{key}.{part}"));
             if let Some(value) = third.show(ui).value().copied() {
@@ -551,7 +560,7 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
         })
         .fader_meter(fader_meter(
             |ui| {
-                let output = fader("Volume", vol, format!("{key}.fader")).show(ui);
+                let output = fader(tl!("Volume"), vol, format!("{key}.fader")).show(ui);
                 for event in &output.events {
                     let mut state = state.borrow_mut();
                     let (_, cx) = &mut *state;
@@ -559,11 +568,11 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 }
             },
             |ui| {
-                MeterBridge::new("Meter", &levels).scale(meter_scale()).clip_light(-0.1).automation_key(format!("{key}.meter")).show(ui);
+                MeterBridge::new(tl!("Meter"), &levels).scale(meter_scale()).clip_light(-0.1).automation_key(format!("{key}.meter")).show(ui);
             },
         ))
         .value(|ui, _| {
-            let output = volume_field("Volume", vol, format!("{key}.value")).show(ui);
+            let output = volume_field(tl!("Volume"), vol, format!("{key}.value")).show(ui);
             for event in &output.edit.events {
                 let mut state = state.borrow_mut();
                 let (_, cx) = &mut *state;
@@ -633,7 +642,7 @@ fn pan51_panner(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, tr: &Tr
     let py = shown(app, tr, LANE_PAN51_Y, cx.now);
     let center = shown(app, tr, LANE_PAN51_CENTER, cx.now);
     let lfe = shown(app, tr, LANE_PAN51_LFE, cx.now);
-    let output = SurroundPanner::new("5.1 panner", Bind::given(Mixed::each([px, py])))
+    let output = SurroundPanner::new(tl!("5.1 panner"), Bind::given(Mixed::each([px, py])))
         .center(Bind::given(center))
         .lfe(Bind::given(lfe))
         .automation_key(format!("{ap}.pan51"))
@@ -685,7 +694,7 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
     let time = format_time(cx.now, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, seq.settings.sample_rate as i64);
     let duration = format_time(seq.duration(), seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, seq.settings.sample_rate as i64);
     let sample = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
-    let in_to_out = TransportButton::custom("playback.inToOut", craft::behavior::IconId::new("play_in_to_out"), "Play In to Out");
+    let in_to_out = TransportButton::custom("playback.inToOut", craft::behavior::IconId::new("play_in_to_out"), tl!("Play In to Out"));
     let buttons =
         [TransportButton::GoToIn, TransportButton::GoToOut, TransportButton::PlayStop, in_to_out.clone(), TransportButton::Loop, TransportButton::Record];
     let ids = [
@@ -702,7 +711,7 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
         ui,
         |overrides| overrides.words = Some(WordsOverride::Overlay(words)),
         |ui| {
-            TransportBar::new("Mixer transport", &buttons)
+            TransportBar::new(tl!("Mixer transport"), &buttons)
                 .playing(app.playback.playing)
                 .looping(app.playback.looping)
                 .recording(app.voiceover_shown_recording())
@@ -754,7 +763,7 @@ pub(crate) fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             ui,
             |overrides| overrides.size = Some(craft::theme::ControlSize::Sm),
             |ui| {
-                StripRow::new("Clip Mixer").share(true).show(ui, &ids, |ui, index| {
+                StripRow::new(tl!("Clip Mixer")).share(true).show(ui, &ids, |ui, index| {
                     clip_strip(app, ui, &acts, &seq.audio_tracks[index], index);
                 });
             },
@@ -807,7 +816,7 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
                 overrides.values.set(craft::ui::value_drag::DialSize::Small);
             };
             with_env(ui, clip_knob, |ui| {
-                let output = PanKnob::new("Clip pan", Bind::given(pan))
+                let output = PanKnob::new(tl!("Clip pan"), Bind::given(pan))
                     .decimals(1)
                     .captions_tone(craft::theme::variant::Tone::Accent)
                     .automation_key(format!("{key}.pan"))
@@ -822,18 +831,21 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
             });
         })
         .mode(|ui, _| {
-            let entries: Vec<_> = AutomationMode::ALL.iter().enumerate().map(|(i, mode)| Entry::new(i as u32, mode.label()).key(mode.label())).collect();
+            let entries: Vec<_> =
+                AutomationMode::ALL.iter().enumerate().map(|(i, mode)| Entry::new(i as u32, I18N.t(lang(), mode.label())).key(mode.label())).collect();
             let selected = AutomationMode::ALL.iter().position(|candidate| *candidate == mode).unwrap_or_default() as u32;
             if let Some(index) =
-                Select::new("Clip automation mode", Bind::given(selected), &entries).automation_key(format!("{key}.mode")).show(ui).value().copied()
+                Select::new(tl!("Clip automation mode"), Bind::given(selected), &entries).automation_key(format!("{key}.mode")).show(ui).value().copied()
                 && let Some(mode) = AutomationMode::ALL.get(index as usize)
             {
                 acts.borrow_mut().cmd("clipMixer.setMode", json!({"track": tr.id.0, "mode": mode.label()}));
             }
         })
         .switches(|ui, _| {
-            let switches =
-                [("M", "mute", tr.muted, "muted", "Mute Track", SwitchMeaning::Mute), ("S", "solo", tr.solo, "solo", "Solo Track", SwitchMeaning::Solo)];
+            let switches = [
+                ("M", "mute", tr.muted, "muted", tl!("Mute Track"), SwitchMeaning::Mute),
+                ("S", "solo", tr.solo, "solo", tl!("Solo Track"), SwitchMeaning::Solo),
+            ];
             for (face, name, on, field, spoken, meaning) in switches {
                 if let Some(value) = ToggleButton::new(face, Bind::given(on))
                     .spoken(spoken.into())
@@ -846,7 +858,7 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
                     acts.borrow_mut().cmd("mixer.setStrip", json!({"strip": tr.id.0, (field): value}));
                 }
             }
-            if let Some(on) = ToggleButton::new("Write keyframes", Bind::given(keyframes))
+            if let Some(on) = ToggleButton::new(tl!("Write keyframes"), Bind::given(keyframes))
                 .icon(IconId::new("key_linear"))
                 .icon_only()
                 .automation_key(format!("{key}.keyframe"))
@@ -865,7 +877,7 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
         .fader_meter(fader_meter(
             |ui| {
                 with_env(ui, live, |ui| {
-                    let output = bare_fader("Clip volume", vol, format!("{key}.fader")).show(ui);
+                    let output = bare_fader(tl!("Clip volume"), vol, format!("{key}.fader")).show(ui);
                     for event in &output.events {
                         volume_edit.apply(&mut acts.borrow_mut(), event);
                     }
@@ -873,12 +885,16 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
             },
             |ui| {
                 // The meter takes the strip's width past the fader, as production's Clip Mixer drew it.
-                MeterBridge::new("Meter", &levels).clip_light(-0.1).sizing(craft::ui::contract::Sizing::Fill).automation_key(format!("{key}.meter")).show(ui);
+                MeterBridge::new(tl!("Meter"), &levels)
+                    .clip_light(-0.1)
+                    .sizing(craft::ui::contract::Sizing::Fill)
+                    .automation_key(format!("{key}.meter"))
+                    .show(ui);
             },
         ))
         .value(|ui, _| {
             with_env(ui, live, |ui| {
-                let output = volume_field("Volume", vol, format!("{key}.value")).show(ui);
+                let output = volume_field(tl!("Volume"), vol, format!("{key}.value")).show(ui);
                 for event in &output.edit.events {
                     volume_edit.apply(&mut acts.borrow_mut(), event);
                 }
