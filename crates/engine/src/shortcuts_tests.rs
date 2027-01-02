@@ -147,6 +147,55 @@ fn compat_presets_map_other_editors() {
 }
 
 #[test]
+fn split_preset_maps_desktop_keys_and_exports_an_editable_copy() {
+    let name = shortcuts::SPLIT_PRESET;
+    for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+        let mut s = Session { shortcuts: Shortcuts::for_platform(platform), ..Session::default() };
+        s.shortcuts.register_external(vec![
+            CommandInfo::new("view.zoomIn", "Zoom In", &["View"], Some("=")),
+            CommandInfo::new("view.zoomOut", "Zoom Out", &["View"], Some("-")),
+            CommandInfo::new("mode.export", "Export", &["File", "Export"], Some("Cmd+M")),
+        ]);
+        let delete = if platform == Platform::Mac { "Backspace" } else { "Delete" };
+        let other = runs(&s.shortcuts, delete, Some("Script"), platform);
+        s.execute("shortcuts.loadPreset", json!({"name": name})).unwrap();
+        for (key, id) in [
+            ("Cmd+B", "sequence.addEdit"),
+            ("Cmd+Shift+B", "sequence.addEditAllTracks"),
+            ("Cmd+Shift+D", "edit.rippleDelete"),
+            (delete, "edit.clear"),
+            ("Q", "trim.ripplePrevious"),
+            ("W", "trim.rippleNext"),
+            ("Cmd+=", "view.zoomIn"),
+            ("Cmd+-", "view.zoomOut"),
+            ("Cmd+E", "mode.export"),
+        ] {
+            assert_eq!(runs(&s.shortcuts, key, Some("Timeline"), platform).as_deref(), Some(id), "{platform:?} {key}");
+        }
+        assert_eq!(runs(&s.shortcuts, delete, Some("Script"), platform), other);
+        for (key, id) in [("Left", "edit.undo"), ("Right", "edit.redo")] {
+            assert_eq!(runs(&s.shortcuts, key, Some("History"), platform).as_deref(), Some(id), "{platform:?} {key} in History");
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::default();
+    s.shortcuts.set_dir(dir.path());
+    s.execute("shortcuts.loadPreset", json!({"name":name})).unwrap();
+    s.execute("shortcuts.set", json!({"command":"sequence.addEdit","keys":"Cmd+Alt+B"})).unwrap();
+    s.execute("shortcuts.savePreset", json!({"name":"My split"})).unwrap();
+    let path = dir.path().join("edit.json");
+    s.execute("shortcuts.export", json!({"path":path})).unwrap();
+    let imported_dir = tempfile::tempdir().unwrap();
+    let mut imported = Session::default();
+    imported.shortcuts.set_dir(imported_dir.path());
+    imported.execute("shortcuts.import", json!({"path":path})).unwrap();
+    assert_eq!(imported.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Alt+B")));
+    assert_eq!(runs(&imported.shortcuts, "Cmd+Alt+B", Some("Timeline"), Platform::Mac).as_deref(), Some("sequence.addEdit"));
+    s.execute("shortcuts.loadPreset", json!({"name":name})).unwrap();
+    assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+B")));
+}
+
+#[test]
 fn edit_preset_switches_tools_and_source_edits_and_preserves_other_panels() {
     for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
         let mut s = Session { shortcuts: Shortcuts::for_platform(platform), ..Session::default() };

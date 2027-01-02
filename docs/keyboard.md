@@ -19,6 +19,37 @@ Tests: `crates/engine/src/keyboard_tests.rs` (no key used twice in one scope; be
 keyboard commands, with undo) and `crates/ui-egui/tests/it/keyboard_ui.rs` (no dangling ids in the
 tables, no conflicts in FilmCraft Default or the Premiere preset, keys pressed in the headless app).
 
+## Split (B, Q W)
+
+Choose **Edit ▸ Keyboard Shortcuts… ▸ Split (B, Q W)** for common CapCut desktop keys.
+Use New Set to keep changes as a custom preset. Export and Import use the same JSON format
+as the other presets. These mappings follow the [desktop guide](https://www.capcut.com/resource/capcut-desktop-tutorial)
+and the [Windows and macOS shortcut reference](https://hotkeylab.com/shortcuts/capcut).
+
+| Action | Windows and Linux | macOS |
+|---|---|---|
+| Selection and Razor tools | A and B | A and B |
+| Add Edit on selected clips or targeted tracks | Ctrl+B | Cmd+B |
+| Add Edit to All Tracks | Ctrl+Shift+B | Cmd+Shift+B |
+| Ripple trim previous or next edit | Q or W | Q or W |
+| Clear or ripple delete in Timeline | Delete or Ctrl+Shift+D | Backspace or Cmd+Shift+D |
+| Nudge one frame or one track | Alt+Left/Right or Ctrl+Up/Down | Option+Left/Right or Cmd+Up/Down |
+| Timeline zoom in, out and fit | Ctrl+=, Ctrl+−, Shift+Z | Cmd+=, Cmd+−, Shift+Z |
+| Import and Export | Ctrl+I and Ctrl+E | Cmd+I and Cmd+E |
+| Speed/Duration, new text and redo | Ctrl+R, Ctrl+T, Ctrl+Shift+Z | Cmd+R, Cmd+T, Cmd+Shift+Z |
+
+Space toggles playback. J, K and L shuttle. Left and Right step a frame, or five with Shift.
+I and O mark the range. N toggles snapping. Add Edit cuts only selected clips that span
+the playhead. When no selected clip spans it, Add Edit cuts targeted tracks, or all tracks
+if none are targeted. Add Edit to All Tracks ignores selection and targeting.
+
+Ctrl+Shift+D (Cmd+Shift+D on Mac) runs Ripple Delete in the Timeline. Elsewhere it keeps
+Apply Audio Transition. Ctrl+D (Cmd+D on Mac) still applies a video transition. This preset
+leaves out the shortcut for duplicating a clip.
+
+The magnetic main track and template library have no direct equivalents. Other shortcuts
+keep FilmCraft defaults unless a mapping above takes their key.
+
 ## Edit (A B T, F9 F10)
 
 Choose **Edit ▸ Keyboard Shortcuts… ▸ Edit (A B T, F9 F10)** for a layout based on
