@@ -129,6 +129,89 @@ fn a_candidate_checked_for_several_items_is_read_once() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The file system, counting the fingerprint reads of its readers: a fingerprint of a file under
+/// [`crate::relink::FINGERPRINT_SPAN`] reads its tail as an empty range at its end, which nothing
+/// else reads.
+struct CountingFs(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+struct CountingReader(filmcraft_media::SharedReader, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl filmcraft_media::ByteReader for CountingReader {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if buf.is_empty() && offset == self.0.len() {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.0.read_at(offset, buf)
+    }
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.0.modified()
+    }
+}
+
+impl crate::Services for CountingFs {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        crate::FsServices.file_size(path)
+    }
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_range(path, offset, len)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        let counts = self.0.clone();
+        crate::FsServices.reader(path).map(|r| r.map(|r| std::sync::Arc::new(CountingReader(r, counts)) as filmcraft_media::SharedReader))
+    }
+}
+
+/// Missing items of one file, which is in another folder: Auto Relink (by folder and by prefix)
+/// and Relink Others fingerprint it once for all of them, as the search does, and link them all.
+#[test]
+fn auto_relink_and_relink_others_read_a_shared_candidate_once() {
+    use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
+    let root = tmp_dir("relink-shared-read");
+    let (media, found) = (root.join("Media"), root.join("Found"));
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::create_dir_all(&found).unwrap();
+    let a = media.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    assert!(std::fs::metadata(&a).unwrap().len() < crate::relink::FINGERPRINT_SPAN as u64);
+    // three items of `a`, which then moves to `found`; the count starts at the link
+    let moved = || {
+        let (mut s, items, _) = session_with(&[&a, &a, &a]);
+        std::fs::rename(&a, found.join("a.mov")).unwrap();
+        let counts = Arc::new(AtomicUsize::new(0));
+        s.services = Arc::new(CountingFs(counts.clone()));
+        (s, items, counts)
+    };
+    let back = || std::fs::rename(found.join("a.mov"), &a).unwrap();
+
+    let (mut s, _, counts) = moved();
+    let r = s.execute("media.autoRelink", json!({"folder": found.to_string_lossy()})).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 3, "{r}");
+    assert_eq!(counts.load(Ordering::SeqCst), 1, "by folder: one fingerprint for the three items");
+    back();
+
+    let (mut s, _, counts) = moved();
+    let r = s.execute("media.autoRelink", json!({"from": media.to_string_lossy(), "to": found.to_string_lossy()})).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 3, "{r}");
+    assert_eq!(counts.load(Ordering::SeqCst), 1, "by prefix: one fingerprint for the three items");
+    back();
+
+    // the linked item's own check, then one read for the two others
+    let (mut s, items, counts) = moved();
+    let r = s.execute("media.relink", json!({"item": items[0].0, "path": found.join("a.mov").to_string_lossy()})).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 3, "{r}");
+    assert_eq!(counts.load(Ordering::SeqCst), 2, "relink others: one fingerprint for the item, one for the others");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.

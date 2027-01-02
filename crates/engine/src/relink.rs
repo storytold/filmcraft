@@ -243,8 +243,9 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     check_candidate_memo(s, item, path, o, &mut RecordMemo::new())
 }
 
-/// What reading a candidate file gave (its record, with the content fingerprint), by path: a
-/// search checks the stamp on each open and shares fingerprints for unchanged files.
+/// What reading a candidate file gave (its record, with the content fingerprint), by path: one
+/// command's checks (the search, Auto Relink, Relink Others) check the stamp on each open and share
+/// fingerprints for unchanged files.
 pub type RecordMemo = std::collections::HashMap<String, std::result::Result<filmcraft_project::FileRecord, String>>;
 
 /// [`check_candidate`] taking the reads of earlier checks from `memo`, and adding its own.
@@ -562,6 +563,8 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
     let remap = derive_remap(old, new);
     let new_dir = Path::new(new).parent().map(Path::to_path_buf);
     let mut out = Vec::new();
+    // a file several missing items name the same way is read once for all of them
+    let mut memo = RecordMemo::new();
     for m in scan(&s.project, &s.media, &*s.services) {
         let id = ItemId(m.item);
         if id == skip || m.status != "missing" {
@@ -580,7 +583,7 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
             if s.services.file_size(&p).is_err() {
                 continue;
             }
-            if let Ok(c) = check_candidate(s, id, &p, o)
+            if let Ok(c) = check_candidate_memo(s, id, &p, o, &mut memo)
                 && c.ok
             {
                 out.push(Plan { item: id, cand: c });
@@ -643,10 +646,12 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     let missing: Vec<Missing> = scan(&s.project, &s.media, &*s.services).into_iter().filter(|m| m.status == "missing").collect();
     let mut plans = Vec::new();
     let mut failed = Vec::new();
+    // a candidate checked for several missing items is read once for all of them
+    let mut memo = RecordMemo::new();
     if let (Some(from), Some(to)) = (str_p(p, "from"), str_p(p, "to")) {
         for m in &missing {
             let Some(np) = apply_remap(&m.path, from, to) else { continue };
-            match check_candidate(s, ItemId(m.item), &np, &o) {
+            match check_candidate_memo(s, ItemId(m.item), &np, &o, &mut memo) {
                 Ok(c) if c.ok => plans.push(Plan { item: ItemId(m.item), cand: c }),
                 Ok(c) => failed.push(json!({"item": m.item, "path": np, "problems": c.problems})),
                 Err(e) => failed.push(json!({"item": m.item, "path": np, "problems": [e.to_string()]})),
@@ -658,7 +663,7 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
             let key = m.file_name.to_ascii_lowercase();
             let mut best: Option<Candidate> = None;
             for cand in index.get(&key).into_iter().flatten() {
-                if let Ok(c) = check_candidate(s, ItemId(m.item), &cand.to_string_lossy(), &o)
+                if let Ok(c) = check_candidate_memo(s, ItemId(m.item), &cand.to_string_lossy(), &o, &mut memo)
                     && c.ok
                     && best.as_ref().is_none_or(|b| c.score > b.score)
                 {
