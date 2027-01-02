@@ -84,6 +84,11 @@ pub(crate) fn film_time_format(e: &EffectInstance) -> Option<TimeDisplay> {
     (e.effect == "metadata_burnin" && display != TimeDisplay::Timecode && matches!(chv(e, "source"), 0 | 1)).then_some(display)
 }
 
+/// Whether an effect is a Metadata & Timecode Burn-in of a name: the clip's, its file's or the sequence's.
+pub(crate) fn burns_in_name(e: &EffectInstance) -> bool {
+    e.effect == "metadata_burnin" && !matches!(chv(e, "source"), 0 | 1 | 4)
+}
+
 /// The text a Metadata & Timecode Burn-in shows.
 pub(crate) fn burnin_text(e: &EffectInstance, cx: &FxCtx) -> String {
     // Time Format applies to the two timecode sources; Timecode keeps the precomputed string

@@ -19,6 +19,9 @@
 //! Because positions are relative, a ripple edit that moves a segment along the timeline keeps
 //! its hash (and its preview); only the segments whose content changed get a new hash. Effects
 //! that print absolute sequence time (the Timecode effect) also hash the absolute start frame.
+//! An adjustment layer with Posterize Time or Echo shows the tracks under it at other times, and those
+//! may read any track (a matte, also on a track that is off). Its segments hash every video track, and
+//! the absolute start frame, as no frame comes before the sequence.
 //! The hash is computed from the serde JSON form of those values, so it is stable across
 //! save/load and across processes.
 //!
@@ -133,7 +136,10 @@ fn layers_at<'a>(seq: &'a Sequence, t: Tick) -> Vec<Layer<'a>> {
 /// Compute the render-bar segments of sequence `seq_id`.
 pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
     let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
+    let seq_name = project.item(seq_id).map_or("", |i| i.name.as_str());
     let rate = seq.settings.frame_rate;
+    // (the same for every segment that needs it: hashing the clips once per cut is slow in a long sequence)
+    let mut every_track = None;
     let mut cuts: Vec<i64> = Vec::new();
     for tr in seq.video_tracks.iter().filter(|t| t.enabled) {
         for it in &tr.items {
@@ -168,7 +174,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
             match l {
                 Layer::Item(ti, it) => {
                     h.json(&("item", ti));
-                    hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                    hash_item(&mut h, project, seq_name, it, t, TrackKind::Video, 0);
                     absolute |= prints_time(it);
                     clips.push(it.id);
                 }
@@ -182,7 +188,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                     for side in [a, b] {
                         match side {
                             Some(it) => {
-                                hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                                hash_item(&mut h, project, seq_name, it, t, TrackKind::Video, 0);
                                 absolute |= prints_time(it);
                                 clips.push(it.id);
                             }
@@ -191,6 +197,11 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                     }
                 }
             }
+        }
+        if shows_other_frames(project, &layers) {
+            absolute = true;
+            let all = every_track.get_or_insert_with(|| hash_every_track(project, seq, seq_name));
+            h.json(&("other frames", all.as_str()));
         }
         if absolute {
             h.json(&("absolute", fa));
@@ -229,6 +240,7 @@ pub struct AudioSegment {
 /// tails (delay, reverb) carried across a cut from the previous segment are not part of the hash.
 pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
+    let seq_name = project.item(seq_id).map_or("", |i| i.name.as_str());
     let sr = seq.settings.sample_rate.max(1) as i64;
     let ceil = |t: Tick| {
         let s = t.to_units_floor(sr);
@@ -279,7 +291,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
                 for side in [x.from, x.to] {
                     match side.and_then(|id| tr.item(id)).filter(|i| i.enabled) {
                         Some(it) => {
-                            hash_item(&mut h, project, it, t, TrackKind::Audio, 0);
+                            hash_item(&mut h, project, seq_name, it, t, TrackKind::Audio, 0);
                             heard = true;
                         }
                         None => h.json(&"none"),
@@ -287,7 +299,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
                 }
             } else if let Some(it) = tr.item_at(t).filter(|i| i.enabled) {
                 h.json(&("item", ti));
-                hash_item(&mut h, project, it, t, TrackKind::Audio, 0);
+                hash_item(&mut h, project, seq_name, it, t, TrackKind::Audio, 0);
                 heard = true;
             }
         }
@@ -298,13 +310,56 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Clips hashed on this thread, for the test that a long sequence hashes each only a few times.
+    pub(crate) static HASHED_ITEMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Hash of every video track of `seq`, for the segments that may show any frame of it. Times count from the
+/// start of the sequence; such a segment adds its own first frame.
+fn hash_every_track(project: &Project, seq: &Sequence, seq_name: &str) -> String {
+    let mut h = Fnv128::new();
+    for (ti, tr) in seq.video_tracks.iter().enumerate() {
+        h.json(&("track", ti, tr.enabled, tr.items.len()));
+        for it in &tr.items {
+            hash_item(&mut h, project, seq_name, it, Tick::ZERO, TrackKind::Video, 0);
+        }
+        for x in &tr.transitions {
+            let mut xc = x.clone();
+            xc.id = Default::default();
+            // (ids differ between copies of a project: the clips by their place instead)
+            let place = |id: Option<ClipId>| id.and_then(|id| tr.items.iter().position(|i| i.id == id));
+            h.json(&(place(x.from), place(x.to)));
+            xc.from = None;
+            xc.to = None;
+            h.json(&xc);
+        }
+    }
+    h.hex()
+}
+
+/// Whether an adjustment layer among `layers` shows other frames of the tracks under it.
+fn shows_other_frames(project: &Project, layers: &[Layer]) -> bool {
+    let shows = |it: &TrackItem| {
+        project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. }))
+            && it.effects.iter().any(|e| e.enabled && crate::vfx::shows_other_frames(&e.effect))
+    };
+    layers.iter().any(|l| match l {
+        Layer::Item(_, it) => shows(it),
+        Layer::Transition(_, _, a, b) => [a, b].into_iter().flatten().any(|i| shows(i)),
+    })
+}
+
 fn prints_time(it: &TrackItem) -> bool {
     it.effects.iter().any(|e| e.enabled && e.effect == "timecode")
 }
 
 /// Hash a clip and its source as heard (`kind` Audio) or seen (`kind` Video): a nested sequence
 /// contributes only the tracks of that kind, so editing its picture keeps its sound's previews.
-fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, kind: TrackKind, depth: u32) {
+fn hash_item(h: &mut Fnv128, project: &Project, seq_name: &str, it: &TrackItem, origin: Tick, kind: TrackKind, depth: u32) {
+    #[cfg(test)]
+    HASHED_ITEMS.with(|n| n.set(n.get() + 1));
     let mut c = it.clone();
     c.id = Default::default();
     c.start -= origin;
@@ -312,10 +367,23 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     c.markers.clear();
     c.link = None;
     c.group = None;
-    if !c.effects.iter().any(|e| e.effect == "clip_name") {
+    // (on an adjustment layer a file's name is the layer's own, so any of them counts all three)
+    let names = c.effects.iter().any(|e| e.enabled && crate::vfx::burns_in_name(e));
+    if !names && !c.effects.iter().any(|e| e.effect == "clip_name") {
         c.name.clear();
     }
     h.json(&c);
+    if names {
+        h.json(&("names", project.item(it.item).map(|i| &i.name), seq_name));
+    }
+    // a project LUT is named by its id, which says nothing of its contents or whether it is still there
+    for p in c.effects.iter().filter(|e| e.enabled).flat_map(|e| e.params.values()) {
+        if let filmcraft_project::ParamValue::Text(spec) = &p.value
+            && let Some(lut) = crate::luts::digest(project, spec)
+        {
+            h.json(&("lut", spec, lut));
+        }
+    }
     hash_source(h, project, it.item, kind, depth);
 }
 
@@ -351,7 +419,7 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
                 for (ti, tr) in s.audio_tracks.iter().enumerate() {
                     h.json(&("track", ti, tr.muted, tr.solo, tr.volume_db, tr.pan, tr.channels, &tr.effects, &tr.mixer, tr.items.len()));
                     for it in &tr.items {
-                        hash_item(h, project, it, Tick::ZERO, kind, depth + 1);
+                        hash_item(h, project, &pi.name, it, Tick::ZERO, kind, depth + 1);
                     }
                     for x in &tr.transitions {
                         let mut xc = x.clone();
@@ -366,7 +434,7 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
             for (ti, tr) in s.video_tracks.iter().enumerate() {
                 h.json(&("track", ti, tr.enabled, tr.items.len()));
                 for it in &tr.items {
-                    hash_item(h, project, it, Tick::ZERO, kind, depth + 1);
+                    hash_item(h, project, &pi.name, it, Tick::ZERO, kind, depth + 1);
                 }
                 for x in &tr.transitions {
                     let mut xc = x.clone();
@@ -538,20 +606,20 @@ fn native(project: &Project, seq: &Sequence, it: &TrackItem) -> bool {
 // ---------------------------------------------------------------- hashing
 
 /// 128-bit FNV-1a over the serde JSON form of values.
-struct Fnv128(u128);
+pub(crate) struct Fnv128(u128);
 
 impl Fnv128 {
     const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
     const PRIME: u128 = 0x0000000001000000000000000000013B;
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Self::OFFSET)
     }
-    fn json<T: Serialize + ?Sized>(&mut self, v: &T) {
+    pub(crate) fn json<T: Serialize + ?Sized>(&mut self, v: &T) {
         let _ = serde_json::to_writer(&mut *self, v);
         self.0 ^= 0xff; // value separator
         self.0 = self.0.wrapping_mul(Self::PRIME);
     }
-    fn hex(&self) -> String {
+    pub(crate) fn hex(&self) -> String {
         format!("{:032x}", self.0)
     }
 }

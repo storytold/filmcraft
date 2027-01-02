@@ -9,7 +9,8 @@
 //! Effects that need more than the current frame — Posterize Time and Echo (other frames), Track
 //! Matte Key / Compound Blur / Gradient Wipe (another track), Auto Reframe and Warp Stabilizer
 //! (frames for analysis, sequence geometry) — read it through [`FxEnv`]; without an environment
-//! (isolated tests, adjustment layers) they leave the image unchanged.
+//! (isolated tests) they leave the image unchanged. On an adjustment layer only Posterize Time and
+//! Echo have one ([`shows_other_frames`]).
 
 mod blur;
 pub(crate) use blur::bokeh;
@@ -39,7 +40,7 @@ use crate::image::Image;
 use crate::{RenderOptions, SourceProvider};
 
 pub use temporal::{StabilizerPath, analysis_usable, cached_stabilizer_path, clear_stabilizer_cache, stabilizer_path};
-pub(crate) use text::film_time_format;
+pub(crate) use text::{burns_in_name, film_time_format};
 
 /// What an effect may know about the clip beyond its own pixels.
 pub trait FxEnv: Sync {
@@ -94,6 +95,8 @@ pub(crate) struct ItemEnv<'a> {
     pub layer_size: (usize, usize),
     pub layer_to_output: Affine,
     pub tc: &'a str,
+    /// The video track of an adjustment layer, whose picture is the tracks under it.
+    pub below: Option<usize>,
 }
 
 fn resize(img: Image, w: usize, h: usize) -> Image {
@@ -109,6 +112,12 @@ pub fn is_temporal(id: &str) -> bool {
     matches!(id, "posterize_time" | "echo" | "warp_stabilizer" | "auto_reframe")
 }
 
+/// Effects that show other frames of what they are on, so their picture at one time also depends on
+/// the clips at another.
+pub(crate) fn shows_other_frames(id: &str) -> bool {
+    matches!(id, "posterize_time" | "echo")
+}
+
 /// Whether `item` has an enabled Auto Reframe on the sequence's aspect, with no mask. Rendering with
 /// effects then scales the picture to cover the frame ([`crate::reframe_cover`]), so the effect only
 /// picks the window. A masked one works inside the layer as before: a mask can't take back a zoom
@@ -122,15 +131,26 @@ pub fn reframes_to_sequence(item: &TrackItem) -> bool {
 impl FxEnv for ItemEnv<'_> {
     fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
         let t2 = self.t + Tick::from_seconds_f64(dt);
-        let base = crate::base_layer(self.project, self.seq, self.item, t2, self.opts, self.sources, self.want)?;
-        let mut img = resize(base, self.layer_size.0, self.layer_size.1);
-        let src = crate::source_size(self.project, self.item.item).unwrap_or((1, 1));
+        let (mut img, src) = match self.below {
+            // (nothing comes before the start of the sequence)
+            Some(_) if t2 < Tick::ZERO => return None,
+            // an adjustment layer works at the size of the sequence's frame
+            Some(track) => (crate::render_below(self.project, self.seq, t2, self.opts, self.sources, track), self.sequence_size()),
+            None => {
+                let base = crate::base_layer(self.project, self.seq, self.item, t2, self.opts, self.sources, self.want)?;
+                (resize(base, self.layer_size.0, self.layer_size.1), crate::source_size(self.project, self.item.item).unwrap_or((1, 1)))
+            }
+        };
+        let ss = &self.seq.settings;
+        let time = |display| format_time(t2, ss.frame_rate, ss.drop_frame, display, ss.sample_rate as i64);
+        // an adjustment layer's burn-in shows the time of the frame it is on
+        let own = self.below.map(|_| time(TimeDisplay::Timecode));
         let cx = FxCtx {
             t: self.item.effect_time_at(t2),
             px_scale: (img.w as f32 / src.0.max(1) as f32).min(crate::MAX_EFFECT_PX_SCALE),
             mask_scale: img.w as f32 / src.0.max(1) as f32,
             seconds: (t2 - self.item.start).seconds(),
-            timecode: self.tc,
+            timecode: own.as_deref().unwrap_or(self.tc),
             clip_name: &self.item.name,
             project: Some(self.project),
             env: None,
@@ -142,7 +162,10 @@ impl FxEnv for ItemEnv<'_> {
                 break;
             }
             if e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && !is_temporal(&e.effect) {
-                crate::mask::apply_effect(&mut img, e, &cx);
+                match film_time_format(e).filter(|_| self.below.is_some()) {
+                    Some(display) => crate::mask::apply_effect(&mut img, e, &FxCtx { timecode: &time(display), ..cx }),
+                    None => crate::mask::apply_effect(&mut img, e, &cx),
+                }
             }
         }
         Some(img)
@@ -252,6 +275,7 @@ pub fn analyze_stabilizer(
         layer_size: crate::output_size(seq, 1.0),
         layer_to_output: Affine::IDENTITY,
         tc: "",
+        below: None,
     };
     temporal::stabilizer_path_with(&env, 0.0, method, detailed, on_frame)
 }

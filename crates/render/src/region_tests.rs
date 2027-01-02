@@ -256,7 +256,7 @@ fn which_layers_take_a_shortcut() {
     // alone, it stays that frame up to the monitor's bytes; under a banner it is converted
     let canvas = |specs: &[Spec]| {
         let (p, seq, map) = scene(specs);
-        seq_canvas(&p, p.sequence(seq).expect("sequence"), t, opts, &map, None).frame.is_some()
+        seq_canvas(&p, p.sequence(seq).expect("sequence"), t, opts, &map, Tracks::All).frame.is_some()
     };
     assert!(canvas(&[Spec::new(camera(W, H))]));
     assert!(!canvas(&[Spec::new(camera(W, H)), Spec::new(banner(W, H, (0, H - 9, W, H)))]));

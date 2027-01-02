@@ -5,7 +5,7 @@ use filmcraft_media::{DemoScene, Generator, MediaSource};
 use filmcraft_project::{ClipId, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
-use crate::preview::{Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
+use crate::preview::{HASHED_ITEMS, Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
 
 fn add_gen(p: &mut Project, g: GeneratorSource) -> ItemId {
     let info = g.info().clone();
@@ -320,4 +320,164 @@ fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
     }
     let s = std::thread::Builder::new().stack_size(256 << 10).spawn(move || video_segments(&p, seq).len()).unwrap().join().unwrap();
     assert_eq!(s, 1);
+}
+
+#[test]
+fn a_layer_showing_other_frames_depends_on_the_clips_at_those_frames() {
+    for id in ["posterize_time", "echo", "invert"] {
+        let (mut p, matte, ocean, seq) = setup();
+        let before = place(&mut p, seq, 0, ocean, 0, 48);
+        place(&mut p, seq, 0, matte, 48, 48);
+        let r = FrameRate::FPS_24;
+        let a = p.add_item("a", Label::Iris, ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) }, None);
+        let adj = place(&mut p, seq, 1, a, 0, 96);
+        let plain = by_frame(&video_segments(&p, seq), 60);
+        add_fx(&mut p, seq, adj, id);
+        let first = by_frame(&video_segments(&p, seq), 60);
+        assert_ne!(first, plain);
+        add_fx(&mut p, seq, before, "invert");
+        assert_eq!(by_frame(&video_segments(&p, seq), 60) != first, id != "invert", "{id}: an earlier clip under the layer");
+    }
+}
+
+#[test]
+fn a_layer_showing_other_frames_hashes_every_clip_once() {
+    let hashed = |cuts: i64| {
+        let (mut p, matte, _, seq) = setup();
+        for i in 0..cuts {
+            place(&mut p, seq, 0, matte, i * 10, 10);
+        }
+        let r = FrameRate::FPS_24;
+        let length = r.tick_of(cuts * 10);
+        let a = p.add_item("a", Label::Iris, ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: length }, None);
+        let adj = place(&mut p, seq, 1, a, 0, cuts * 10);
+        add_fx(&mut p, seq, adj, "posterize_time");
+        HASHED_ITEMS.with(|n| n.set(0));
+        assert_eq!(video_segments(&p, seq).len() as i64, cuts);
+        HASHED_ITEMS.with(|n| n.get()) as i64
+    };
+    // the clip and the layer of each segment, and once every clip and the layer
+    assert_eq!(hashed(50), 50 * 3 + 1);
+    assert_eq!(hashed(100), 100 * 3 + 1);
+}
+
+/// The project of the tests below: a clip, then another, under a layer with Echo.
+fn echo_layer(start: i64) -> (Project, ItemId, ClipId, ClipId) {
+    let (mut p, matte, ocean, seq) = setup();
+    let first = place(&mut p, seq, 0, ocean, start, 48);
+    place(&mut p, seq, 0, matte, start + 48, 48);
+    let r = FrameRate::FPS_24;
+    let a = p.add_item("a", Label::Iris, ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) }, None);
+    let adj = place(&mut p, seq, 1, a, start, 96);
+    add_fx(&mut p, seq, adj, "echo");
+    let other = place(&mut p, seq, 2, matte, start, 48);
+    (p, seq, first, other)
+}
+
+#[test]
+fn an_echo_near_the_start_of_the_sequence_depends_on_where_it_is() {
+    // no frame comes before the sequence, while a gap before the clip is an empty one
+    let (p, seq, ..) = echo_layer(0);
+    let (q, seq2, ..) = echo_layer(24);
+    assert_ne!(by_frame(&video_segments(&p, seq), 0), by_frame(&video_segments(&q, seq2), 24));
+}
+
+#[test]
+fn an_echo_depends_on_a_matte_on_a_track_that_is_off() {
+    let (mut p, seq, first, other) = echo_layer(0);
+    add_fx(&mut p, seq, first, "track_matte");
+    p.sequence_mut(seq).unwrap().video_tracks[2].enabled = false;
+    let before = by_frame(&video_segments(&p, seq), 60);
+    add_fx(&mut p, seq, other, "invert");
+    assert_ne!(by_frame(&video_segments(&p, seq), 60), before);
+}
+
+/// An earlier clip with a burn-in of `source` under an Echo. Returns whether its own preview and the later
+/// one change when the clip, its file and the sequence are renamed.
+fn renames(source: u32, adjustment: bool) -> [[bool; 2]; 3] {
+    let (mut p, seq, first, _) = echo_layer(0);
+    add_fx(&mut p, seq, first, "metadata_burnin");
+    let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap();
+    it.effects.last_mut().unwrap().params.get_mut("source").unwrap().value = ParamValue::Choice(source);
+    let item = it.item;
+    let kind = &mut p.items.get_mut(&item).unwrap().kind;
+    if adjustment {
+        let r = FrameRate::FPS_24;
+        *kind = ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) };
+    } else if let ItemKind::Media(m) = kind {
+        // (a generator's own name always counts, as it may draw it)
+        m.media = MediaRef::File { path: "a.mov".into() };
+    }
+    [0, 1, 2].map(|what| {
+        let hashes = |p: &Project| [0, 60].map(|f| by_frame(&video_segments(p, seq), f));
+        let before = hashes(&p);
+        match what {
+            0 => p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap().1.name = "renamed".into(),
+            1 => p.items.get_mut(&item).unwrap().name = "renamed".into(),
+            _ => p.items.get_mut(&seq).unwrap().name = "renamed".into(),
+        }
+        let after = hashes(&p);
+        [0, 1].map(|i| after[i] != before[i])
+    })
+}
+
+#[test]
+fn previews_depend_on_burned_in_names_and_an_echo_on_earlier_ones() {
+    // Clip Name, File Name and Sequence Name, each also on an adjustment layer, where File Name is the layer's
+    for source in [2, 3, 5] {
+        for adjustment in [false, true] {
+            assert_eq!(renames(source, adjustment), [[true; 2]; 3], "source {source}, adjustment layer: {adjustment}");
+        }
+    }
+    // the timecodes and the frame count
+    for source in [0, 1, 4] {
+        assert_eq!(renames(source, false), [[false; 2]; 3], "source {source}");
+    }
+}
+
+#[test]
+fn previews_depend_on_the_contents_of_the_project_luts_in_use() {
+    for param in ["input_lut", "look_lut"] {
+        let (mut p, seq, first, _) = echo_layer(0);
+        add_fx(&mut p, seq, first, "lumetri");
+        let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap();
+        it.effects.last_mut().unwrap().params.get_mut(param).unwrap().value = ParamValue::Text("lib:lut1".into());
+        let lut = |id: &str, text: &str| filmcraft_project::ProjectLut {
+            id: id.into(),
+            name: id.into(),
+            source_path: None,
+            format: "cube".into(),
+            text: text.into(),
+        };
+        // the clip's own preview, and the later one that echoes it
+        let hashes = |p: &Project| [0, 60].map(|f| by_frame(&video_segments(p, seq), f));
+        let missing = hashes(&p);
+        p.luts.push(lut("lut1", "one"));
+        let one = hashes(&p);
+        p.luts.push(lut("lut2", "unused"));
+        assert_eq!(hashes(&p), one, "{param}: a LUT no clip uses");
+        p.luts[0].text = "two".into();
+        let two = hashes(&p);
+        for i in [0, 1] {
+            assert!(missing[i] != one[i] && one[i] != two[i] && two[i] != missing[i], "{param}, segment {i}");
+        }
+        p.luts[0].text = "one".into();
+        assert_eq!(hashes(&p), one, "{param}: the same contents again");
+    }
+}
+
+#[test]
+fn previews_depend_on_which_of_a_clips_luts_is_missing() {
+    let (mut p, seq, first, _) = echo_layer(0);
+    add_fx(&mut p, seq, first, "lumetri");
+    let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(first).unwrap();
+    let params = &mut it.effects.last_mut().unwrap().params;
+    params.get_mut("input_lut").unwrap().value = ParamValue::Text("lib:a".into());
+    params.get_mut("look_lut").unwrap().value = ParamValue::Text("lib:b".into());
+    // the same contents under either id
+    let [a, b] = ["a", "b"].map(|id| {
+        p.luts = vec![filmcraft_project::ProjectLut { id: id.into(), name: id.into(), source_path: None, format: "cube".into(), text: "one".into() }];
+        by_frame(&video_segments(&p, seq), 0)
+    });
+    assert_ne!(a, b);
 }
