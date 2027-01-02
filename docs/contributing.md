@@ -234,6 +234,12 @@ in `params` for a radial reveal centred on a 1280 × 720 sequence. **Linear** us
 instead. Reset Tile Count restores eight without clearing the other settings. Randomize Colors
 changes enabled tint and outline colors in one edit. Transition parameters are static.
 
+For **Whip (Legacy)** (`whip_legacy`), new transitions start with **Trailing Blur**.
+The shaded join moves across the frame with a blur along the direction of travel.
+**Eased** keeps the original acceleration and horizontal blur. Projects saved without
+`style` still use Eased. To switch an existing transition, pass
+`{"style":"Trailing Blur"}` in the `params` of `sequence.setTransition`.
+
 ### A codec or container crate
 
 1. **Spec first.** Work only from the public specification (ITU-T, ISO/IEC, IETF RFCs, SMPTE,
