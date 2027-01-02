@@ -61,3 +61,34 @@ fn the_interface_zoom_steps_are_view_commands() {
     d.frames(2);
     assert!(d.harness.ctx.zoom_factor() < larger, "Decrease Interface Zoom scales it back down");
 }
+
+/// The Timeline's waveforms are drawn in device pixels, not points: on a display with two pixels a
+/// point their columns are half a point wide.
+#[test]
+fn timeline_waveforms_have_one_column_per_device_pixel() {
+    let mut d = Driver::open(demo_session(), builder().with_step_dt(1.0 / 60.0).with_pixels_per_point(2.0));
+    let clip = d.app().session.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let id = format!("timeline.clip.{clip}");
+    let elements = d.ok("ui.elements", json!({"prefix": id}));
+    let rect: Vec<f32> = elements.as_array().unwrap().iter().find(|e| e["id"] == id.as_str()).unwrap()["rect"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap() as f32)
+        .collect();
+    let clip = egui::Rect::from_min_size(egui::pos2(rect[0], rect[1]), egui::vec2(rect[2], rect[3])).expand(1.0);
+    // a waveform is an untextured mesh of rectangles inside its clip
+    let narrowest = |d: &Driver| {
+        let column = |s: &egui::Shape| match s {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() && clip.contains_rect(mesh.calc_bounds()) => mesh
+                .vertices
+                .chunks(4)
+                .map(|quad| quad.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max) - quad.iter().map(|v| v.pos.x).fold(f32::MAX, f32::min))
+                .reduce(f32::min),
+            _ => None,
+        };
+        d.harness.output().shapes.iter().filter_map(|c| column(&c.shape)).reduce(f32::min)
+    };
+    d.wait_until("the audio clip's waveform", |d| narrowest(d).is_some());
+    assert_eq!(narrowest(&d), Some(0.5), "one device pixel a column");
+}
