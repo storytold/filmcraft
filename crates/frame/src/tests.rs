@@ -58,6 +58,32 @@ fn cropping_cuts_every_plane_at_the_same_place() {
 }
 
 #[test]
+fn mirroring_reverses_the_rows_of_every_plane() {
+    let px: Vec<u8> = (0..8u8).flat_map(|i| [i, 0, 0, 255]).collect();
+    let m = VideoFrame { par: (4, 3), ..VideoFrame::rgba8(4, 2, px) }.mirrored();
+    assert_eq!((m.width, m.height, m.par), (4, 2, (4, 3)));
+    assert_eq!(m.to_rgba8().chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [3, 2, 1, 0, 7, 6, 5, 4]);
+
+    let f = VideoFrame {
+        width: 4,
+        height: 2,
+        data: PixelData::Yuv16 {
+            planes: [Arc::new((0..8).collect()), Arc::new(vec![10, 20]), Arc::new(vec![30, 40])],
+            chroma: Chroma::C420,
+            bits: 10,
+            alpha: Some(Arc::new((8..16).collect())),
+        },
+        color: ColorInfo::REC709,
+        par: (1, 1),
+        pts: Tick::ZERO,
+    };
+    let PixelData::Yuv16 { planes, chroma, bits, alpha } = f.mirrored().data else { panic!() };
+    assert_eq!((chroma, bits, &planes[0][..]), (Chroma::C420, 10, &[3, 2, 1, 0, 7, 6, 5, 4][..]));
+    assert_eq!((&planes[1][..], &planes[2][..]), (&[20, 10][..], &[40, 30][..]));
+    assert_eq!(alpha.unwrap()[..], [11, 10, 9, 8, 15, 14, 13, 12]);
+}
+
+#[test]
 fn rotation_turns_every_plane_clockwise() {
     // 4x2 RGBA8 with distinct pixels 0..8
     let px: Vec<u8> = (0..8u8).flat_map(|i| [i, 0, 0, 255]).collect();

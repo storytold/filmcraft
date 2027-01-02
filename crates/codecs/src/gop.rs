@@ -613,7 +613,9 @@ pub struct GopCache {
     explicit_color: Option<ColorInfo>,
     /// Clockwise quarter turns from the container's display matrix, applied to every frame.
     rotation: u8,
-    /// The container's clean aperture, cut from every frame before the rotation.
+    /// Whether the container's display matrix mirrors every frame left to right, before the rotation.
+    mirror: bool,
+    /// The container's clean aperture, cut from every frame before the mirroring and the rotation.
     crop: Option<Region>,
     budget: usize,
     inherited_budget: usize,
@@ -759,7 +761,7 @@ impl GopCache {
         });
         pool.register(&shared);
         let global = pool.cache_budget_val.load(Ordering::Relaxed);
-        Self { shared, explicit_color, rotation: 0, crop: None, budget: global, inherited_budget: global }
+        Self { shared, explicit_color, rotation: 0, mirror: false, crop: None, budget: global, inherited_budget: global }
     }
 
     /// Turn every decoded frame clockwise by `quarter_turns` × 90° (the container's display
@@ -767,6 +769,19 @@ impl GopCache {
     pub fn with_rotation(mut self, quarter_turns: u8) -> Self {
         self.rotation = quarter_turns % 4;
         self
+    }
+
+    /// Mirror every decoded frame left to right before the rotation (a front camera's video can
+    /// be stored unmirrored, with a display matrix that flips it).
+    pub fn with_mirror(mut self, mirror: bool) -> Self {
+        self.mirror = mirror;
+        self
+    }
+
+    /// Whether frames are cut or mirrored, which only [`Self::finish`] does: a caller that takes
+    /// them raw is left no more than the rotation.
+    fn reshapes(&self) -> bool {
+        self.crop.is_some() || self.mirror
     }
 
     /// Cut every decoded frame to `region` (the container's clean aperture, in stored picture
@@ -777,11 +792,14 @@ impl GopCache {
     }
 
     /// Colour signalled by the container wins over the bitstream's (YUV frames only); the
-    /// container's clean aperture and then its display rotation are applied.
+    /// container's clean aperture and then its display matrix are applied.
     fn finish(&self, f: VideoFrame) -> VideoFrame {
         let mut f = self.colored(f);
         if let Some(r) = self.crop {
             f = f.cropped(r);
+        }
+        if self.mirror {
+            f = f.mirrored();
         }
         if self.rotation != 0 { f.rotated(self.rotation) } else { f }
     }
@@ -803,7 +821,7 @@ impl GopCache {
     /// Returns the stored picture as a request would take it, which the caller keeps even when
     /// the cache evicts it again to meet the budget.
     fn store(&self, st: &mut State, pts: i64, f: VideoFrame, draft: bool) -> Taken {
-        if self.crop.is_none() && self.rotation == 0 {
+        if !self.reshapes() && self.rotation == 0 {
             let frame = self.store_finished(st, pts, self.finish(f), draft);
             return Taken { pts, frame, raw: false };
         }
@@ -986,10 +1004,10 @@ impl GopCache {
     pub fn frame_late_unturned(&self, s: &dyn VideoSamples, target: i64, late_before: Option<i64>) -> crate::Result<(Arc<VideoFrame>, u8)> {
         let r = self.frame_late_locked(s, target, late_before).and_then(|t| {
             let wants_gpu = filmcraft_frame::wants_resident_nv12();
-            if self.crop.is_none() && wants_gpu {
+            if !self.reshapes() && wants_gpu {
                 return Ok((t.frame, if t.raw { self.rotation } else { 0 }));
             }
-            if !t.raw || self.crop.is_some() {
+            if !t.raw || self.reshapes() {
                 return self.finished(t, s, target).map(|frame| (frame, 0));
             }
             let frame = if matches!(t.frame.data, filmcraft_frame::PixelData::Nv12(_)) {

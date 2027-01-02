@@ -432,7 +432,7 @@ fn clean_aperture_crops_frames_and_reported_size() {
 fn mirrored_or_scaled_matrices_are_not_mistaken_for_rotations() {
     const ONE: i32 = 0x10000;
     const W: i32 = 0x4000_0000;
-    // horizontal mirror: not a pure rotation, so the frame is left as stored
+    // horizontal mirror: not a rotation, so the frame keeps its size and its rows
     let s = Mp4Source::open("mirror.mov", rotated_mov([-ONE, 0, 0, 0, ONE, 0, 64 * ONE, 0, W])).expect("open");
     let (w, h, top, bottom) = halves(&s);
     assert_eq!((w, h), (64, 32));
@@ -443,6 +443,37 @@ fn mirrored_or_scaled_matrices_are_not_mistaken_for_rotations() {
     // a scaled quarter turn is still a quarter turn
     let s = Mp4Source::open("cw2.mov", rotated_mov([0, 2 * ONE, 0, -2 * ONE, 0, 0, 64 * ONE, 0, W])).expect("open");
     assert_eq!(s.info().video.as_ref().map(|v| (v.width, v.height)), Some((32, 64)));
+}
+
+/// A front camera's video can be stored unmirrored, with a display matrix that flips it as well as
+/// turning it: it used to come in as stored, a portrait one sideways.
+#[test]
+fn a_mirrored_display_matrix_flips_the_frames() {
+    const ONE: i32 = 0x10000;
+    const W: i32 = 0x4000_0000;
+    // where the bright half, stored on the left, is shown
+    for (name, [a, b, c, d], size, bright) in [
+        ("left to right", [-ONE, 0, 0, ONE], (64, 32), "right"),
+        ("top to bottom", [ONE, 0, 0, -ONE], (64, 32), "left"),
+        ("and 90° clockwise", [0, -ONE, -ONE, 0], (32, 64), "bottom"),
+        ("and 270° clockwise", [0, ONE, ONE, 0], (32, 64), "top"),
+    ] {
+        let s = Mp4Source::open("mirror.mov", rotated_mov([a, b, 0, c, d, 0, 0, 0, W])).expect("open");
+        assert_eq!(s.info().video.as_ref().map(|v| (v.width, v.height)), Some(size), "{name}");
+        let request = FrameRequest::full(Tick::ZERO);
+        // a caller that turns frames itself gets this one ready, as it only knows how to turn
+        let (unturned, turns) = s.video_frame_unturned(request).expect("frame");
+        assert_eq!(turns, 0, "{name}");
+        for f in [s.video_frame(request).expect("frame"), unturned] {
+            assert_eq!((f.width, f.height), size, "{name}");
+            let l = f.luma8();
+            let (w, h) = (size.0 as usize, size.1 as usize);
+            let at = |x: usize, y: usize| l[y * w + x] > 128;
+            let shown = [("left", at(4, h / 2)), ("right", at(w - 5, h / 2)), ("top", at(w / 2 + 4, 4)), ("bottom", at(w / 2 + 4, h - 5))];
+            let sides = if bright == "left" || bright == "right" { &shown[..2] } else { &shown[2..] };
+            assert_eq!(sides.iter().filter(|s| s.1).map(|s| s.0).collect::<Vec<_>>(), [bright], "{name}");
+        }
+    }
 }
 
 #[test]

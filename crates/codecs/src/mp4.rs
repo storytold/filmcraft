@@ -56,6 +56,20 @@ fn nominal_rate(timescale: u32, samples: &[Sample]) -> Option<FrameRate> {
     Some(FrameRate::from_f64_within(f64::from(timescale) / mean, STANDARD_RATE_TOLERANCE).sane())
 }
 
+/// How the track's `tkhd` matrix shows its pictures: whether it mirrors them left to right (a front
+/// camera's video), and the clockwise quarter turns after that. As they are for any other matrix.
+/// ISO/IEC 14496-12 §8.3.2: a point (p, q) shows at (a·p + c·q + x, b·p + d·q + y), y pointing down.
+fn display_orientation(t: &filmcraft_isobmff::Track) -> (bool, u8) {
+    let [a, b, _, c, d, ..] = t.matrix;
+    match (a.signum(), b.signum(), c.signum(), d.signum()) {
+        (-1, 0, 0, 1) => (true, 0),
+        (0, -1, -1, 0) => (true, 1),
+        (1, 0, 0, -1) => (true, 2),
+        (0, 1, 1, 0) => (true, 3),
+        _ => (false, t.display_rotation().unwrap_or(0)),
+    }
+}
+
 struct AudioState {
     decoder: Option<PacketDecoder>,
     /// Decoded packets by sample index.
@@ -263,7 +277,7 @@ impl Mp4Source {
         let mut color = ColorInfo::REC709;
         let mut explicit_color = None;
         // display rotation from the track matrix (portrait phone video is stored landscape)
-        let rotation = vtrack.and_then(|i| file.tracks[i].display_rotation()).unwrap_or(0);
+        let (mirror, rotation) = vtrack.map_or((false, 0), |i| display_orientation(&file.tracks[i]));
         // the clean aperture ('clap') cut from every frame, before the rotation
         let mut aperture = None;
         let video = vtrack.map(|i| -> crate::Result<Option<VideoStreamInfo>> {
@@ -470,7 +484,7 @@ impl Mp4Source {
             bytes,
             file,
             vtrack,
-            video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture),
+            video: GopCache::new(explicit_color).with_mirror(mirror).with_rotation(rotation).with_crop(aperture),
             snap,
             audios,
             video_held,

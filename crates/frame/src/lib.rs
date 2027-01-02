@@ -377,6 +377,30 @@ impl VideoFrame {
         VideoFrame { width, height, data, color: self.color, par, pts: self.pts }
     }
 
+    /// The frame mirrored left to right (a container's display matrix can flip as well as turn).
+    pub fn mirrored(&self) -> VideoFrame {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let data = match &self.data {
+            PixelData::Nv12(_) => {
+                return self.cpu_pixels().map_or_else(|_| Self::transparent_f32(self.width, self.height), |cpu| cpu.mirrored());
+            }
+            PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(mirror_plane(d, w, h, 4))),
+            PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(mirror_plane(d, w, h, 4))),
+            PixelData::Yuv8 { planes, chroma, alpha } => PixelData::Yuv8 {
+                planes: mirror_planes(planes, *chroma, w, h),
+                chroma: *chroma,
+                alpha: alpha.as_ref().map(|a| Arc::new(mirror_plane(a, w, h, 1))),
+            },
+            PixelData::Yuv16 { planes, chroma, bits, alpha } => PixelData::Yuv16 {
+                planes: mirror_planes(planes, *chroma, w, h),
+                chroma: *chroma,
+                bits: *bits,
+                alpha: alpha.as_ref().map(|a| Arc::new(mirror_plane(a, w, h, 1))),
+            },
+        };
+        VideoFrame { width: self.width, height: self.height, data, color: self.color, par: self.par, pts: self.pts }
+    }
+
     /// Convert to premultiplied linear RGBA f32 (the compositor's working format).
     pub fn to_linear_f32(&self) -> Vec<f32> {
         self.to_linear_f32_decimated(1).2
@@ -1025,6 +1049,27 @@ fn rotate_plane<T: Copy + Default + Send + Sync>(src: &[T], w: usize, h: usize, 
         }
     });
     out
+}
+
+/// A `w`×`h` plane of `n`-element pixels mirrored left to right.
+fn mirror_plane<T: Copy + Default + Send + Sync>(src: &[T], w: usize, h: usize, n: usize) -> Vec<T> {
+    let mut out = vec![T::default(); w * h * n];
+    if w == 0 || h == 0 || src.len() < w * h * n {
+        return out;
+    }
+    out.par_chunks_mut(w * n).zip(src.par_chunks(w * n)).for_each(|(row, from)| {
+        for (to, px) in row.chunks_exact_mut(n).zip(from.chunks_exact(n).rev()) {
+            to.copy_from_slice(px);
+        }
+    });
+    out
+}
+
+/// The luma and chroma planes of a `w`×`h` picture mirrored left to right.
+fn mirror_planes<T: Copy + Default + Send + Sync>(planes: &[Arc<Vec<T>>; 3], chroma: Chroma, w: usize, h: usize) -> [Arc<Vec<T>>; 3] {
+    let (sx, sy) = chroma.shifts();
+    let (cw, ch) = (w.div_ceil(1 << sx), h.div_ceil(1 << sy));
+    [Arc::new(mirror_plane(&planes[0], w, h, 1)), Arc::new(mirror_plane(&planes[1], cw, ch, 1)), Arc::new(mirror_plane(&planes[2], cw, ch, 1))]
 }
 
 /// The two chroma planes of a `w`×`h` picture turned by `q` quarter turns, and their new format.
