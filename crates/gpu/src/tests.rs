@@ -448,7 +448,7 @@ fn gpu_mask_coverage_matches_cpu() {
         let masks = test_masks(scale);
         let (w, h) = ((320.0 * scale) as usize, (180.0 * scale) as usize);
         let cpu = filmcraft_render::mask::coverage(&masks, w, h).unwrap();
-        let gpu = g.coverage(&masks, w, h).expect("gpu coverage");
+        let gpu = g.coverage(&masks, w, h).done().expect("gpu coverage");
         let worst = cpu.iter().zip(&gpu).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
         eprintln!("mask coverage @{scale}: max |cpu − gpu| = {worst:e}");
         assert!(worst < 2e-4, "scale {scale}: {worst}");
@@ -468,13 +468,27 @@ fn gpu_masked_mix_matches_cpu() {
     let original = filmcraft_render::Image { w, h, px: (0..w * h * 4).map(|i| ((i * 37) % 101) as f32 / 100.0).collect() };
     let mut effected = original.clone();
     effected.px.iter_mut().for_each(|v| *v = 1.0 - *v * 0.5);
-    let gpu = g.mix(&masks, w, h, &original.px, &effected.px).expect("gpu mix");
+    let gpu = g.mix(&masks, w, h, &original.px, &effected.px).done().expect("gpu mix");
     let cov = filmcraft_render::mask::coverage(&masks, w, h).unwrap();
     let mut cpu = effected.clone();
     filmcraft_render::mask::mix(&mut cpu, &original, &cov);
     let worst = cpu.px.iter().zip(&gpu).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
     eprintln!("masked mix: max |cpu − gpu| = {worst:e}");
     assert!(worst < 2e-4, "{worst}");
+}
+
+#[test]
+fn gpu_mask_over_budget_is_not_no_masks() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let g = crate::GpuMask::new(&dev, &q);
+    let masks = test_masks(1.0);
+    assert_eq!(g.coverage(&masks, 1 << 20, 1 << 20), crate::MaskRun::OverBudget);
+    assert_eq!(g.mix(&masks, 1 << 20, 1 << 20, &[], &[]), crate::MaskRun::OverBudget);
+    assert_eq!(g.coverage(&[], 320, 180), crate::MaskRun::NoMasks);
+    assert_eq!(g.coverage(&masks, 0, 180), crate::MaskRun::NoMasks);
 }
 
 /// A 4:4:4 grey picture with an alpha plane that ramps from transparent (left) to opaque (right).
