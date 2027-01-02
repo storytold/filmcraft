@@ -1045,7 +1045,11 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "noise_legacy",
             "Noise (Legacy)",
             LEGACY,
-            vec![pct("amount", "Amount of Noise", 0.0), b("color", "Use Color Noise", true), b("clip", "Clipping", true)],
+            vec![
+                pct("amount", "Amount of Noise", 0.0),
+                ParamDef { animatable: true, ..b("color", "Use Color Noise", true) },
+                ParamDef { animatable: true, ..b("clip", "Clipping", true) },
+            ],
         ),
         video(
             "twirl_legacy",

@@ -140,6 +140,38 @@ fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
     }
 }
 
+#[test]
+fn legacy_noise_switch_keys_are_selectable_and_have_no_easing() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let (mut d, clip) = Driver::demo();
+    let effect = "noise_legacy";
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": effect}));
+    d.seek(0.5);
+    for param in ["color", "clip"] {
+        d.exec("effects.setParam", json!({"clip": clip.id, "effect": effect, "param": param, "value": true, "keyframe": true}));
+    }
+    let color = "effectControls.noise_legacy.color";
+    d.seek(1.5);
+    d.reveal(color);
+    d.click(color);
+    assert_eq!(d.parameter(&clip, effect, "color").keyframes[1].value.as_bool(), Some(false));
+    assert_eq!(d.parameter(&clip, effect, "clip").keyframes.len(), 1);
+    d.exec("edit.undo", json!({}));
+    let restored = d.parameter(&clip, effect, "color");
+    assert_eq!(restored.keyframes.len(), 1);
+    let it = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+    let index = it.effects.iter().position(|e| e.effect == effect).unwrap();
+    let key = filmcraft_ui_egui::state::KeyframeRef { clip: clip.id, effect: index, mask: None, param: "color".into(), time: restored.keyframes[0].time };
+    select_keys(&mut d, std::slice::from_ref(&key));
+    let target = key_id(&mut d, &key);
+    d.right_click(&target);
+    assert_eq!(d.find_element("effectControls.keyframeMenu.easeIn").unwrap()["enabled"], false);
+    assert_eq!(d.find_element("effectControls.keyframeMenu.clear").unwrap()["enabled"], true);
+    assert!(d.harness.get_by_label("Ease In").accesskit_node().is_disabled());
+    d.shot("legacy-noise-keyframe-menu");
+}
+
 /// Cycle length stays visible while inactive. Its field and keys become editable together.
 #[test]
 fn cycle_length_follows_cycle_evolution_without_losing_keys() {
