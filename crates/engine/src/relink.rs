@@ -223,7 +223,9 @@ pub struct Candidate {
     /// The file as the check read it: where it was, its stamp and its identity, from the one open
     /// [`Self::source`] reads (`MediaPool::open_input`). Linking records it as the item's record of
     /// its original, so the record is of the candidate that passed the checks, whatever its path
-    /// names by the time the link is made.
+    /// names by the time the link is made. A check given a [`RecordMemo`] may take it from an
+    /// earlier open of an unchanged file instead, so a candidate that is linked is checked without
+    /// one.
     #[serde(skip)]
     pub record: Option<FileRecord>,
     #[serde(skip)]
@@ -240,6 +242,17 @@ impl Candidate {
 /// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
 /// timecode and metadata) is skipped when a cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
+    check_candidate_memo(s, item, path, o, &mut RecordMemo::new())
+}
+
+/// What reading a candidate file gave (its record, with the content fingerprint), by path: the
+/// checks of one command that only lists or ranks candidates (the search, the choice among
+/// candidates of Auto Relink by folder) check the stamp on each open and share fingerprints for
+/// unchanged files. A candidate that is linked is not taken from it (see [`Candidate::record`]).
+pub type RecordMemo = std::collections::HashMap<String, std::result::Result<filmcraft_project::FileRecord, String>>;
+
+/// [`check_candidate`] taking the reads of earlier checks from `memo`, and adding its own.
+pub fn check_candidate_memo(s: &Session, item: ItemId, path: &str, o: &MatchOptions, memo: &mut RecordMemo) -> Result<Candidate> {
     let it = s.project.item(item).ok_or_else(|| bad("media.relink", format!("no item {}", item.0)))?;
     let m = it.as_media().ok_or_else(|| bad("media.relink", format!("item {} is not media", item.0)))?;
     let old = match &m.media {
@@ -258,8 +271,18 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         c.problems.push(format!("extension differs (.{ne} vs .{oe})"));
     }
     // one open of the file gives its identity for the check, its record and, past the checks, the
-    // source the item reads
-    let read = crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)));
+    // source the item reads; with a memo of an unchanged file, its identity and record come from
+    // the earlier open (see `RecordMemo`)
+    let read = crate::media_pool::Input::open(path, &*s.services)
+        .and_then(|input| {
+            let record = match memo.get(path) {
+                Some(Ok(record)) if input.matches_record(record) => record.clone(),
+                _ => input.record(crate::media_pool::Identify::Required)?,
+            };
+            Ok((record, input))
+        })
+        .map_err(|e| e.to_string());
+    memo.insert(path.to_string(), read.as_ref().map(|(record, _)| record.clone()).map_err(Clone::clone));
     let input = match read {
         Ok((record, input)) => {
             if let (Some(want), Some(id)) = (m.identity, record.identity) {
@@ -649,20 +672,32 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
         }
     } else if let Some(folder) = str_p(p, "folder") {
         let index = index_folder(Path::new(folder), 20_000);
+        // Each file of the folder is read once for all the items that name it, to choose among the
+        // candidates. What is linked is checked anew (below): the record a link stores has to
+        // come from the open its source comes from, not from an earlier open of the path.
+        let mut memo = RecordMemo::new();
         for m in &missing {
+            let item = ItemId(m.item);
             let key = m.file_name.to_ascii_lowercase();
-            let mut best: Option<Candidate> = None;
+            let mut best: Option<(Candidate, bool)> = None;
             for cand in index.get(&key).into_iter().flatten() {
-                if let Ok(c) = check_candidate(s, ItemId(m.item), &cand.to_string_lossy(), &o)
+                let path = cand.to_string_lossy();
+                let reused = matches!(memo.get(&*path), Some(Ok(_)));
+                if let Ok(c) = check_candidate_memo(s, item, &path, &o, &mut memo)
                     && c.ok
-                    && best.as_ref().is_none_or(|b| c.score > b.score)
+                    && best.as_ref().is_none_or(|(b, _)| c.score > b.score)
                 {
-                    best = Some(c);
+                    best = Some((c, reused));
                 }
             }
-            match best {
-                Some(c) => plans.push(Plan { item: ItemId(m.item), cand: c }),
-                None => failed.push(json!({"item": m.item, "path": m.path, "problems": ["no matching file found"]})),
+            let Some((c, reused)) = best else {
+                failed.push(json!({"item": m.item, "path": m.path, "problems": ["no matching file found"]}));
+                continue;
+            };
+            match if reused { check_candidate(s, item, &c.path, &o) } else { Ok(c) } {
+                Ok(c) if c.ok => plans.push(Plan { item, cand: c }),
+                Ok(c) => failed.push(json!({"item": m.item, "path": c.path, "problems": c.problems})),
+                Err(e) => failed.push(json!({"item": m.item, "path": m.path, "problems": [e.to_string()]})),
             }
         }
     } else {
@@ -727,6 +762,7 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
     };
     let index = index_folder(Path::new(folder), 20_000);
     let mut out = Vec::new();
+    let mut memo = RecordMemo::new();
     for id in items {
         let Some(MediaRef::File { path }) = s.project.item(id).and_then(|i| i.as_media()).map(|m| m.media.clone()) else { continue };
         let fname = file_name(&path).to_ascii_lowercase();
@@ -738,7 +774,7 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                 continue;
             }
             for f in paths {
-                if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
+                if let Ok(mut c) = check_candidate_memo(s, id, &f.to_string_lossy(), &o, &mut memo) {
                     // results are listed, not played: holding every candidate's decoder (and a
                     // decoded still for each alias of one image) kept them all in memory;
                     // relinking reopens the chosen file
