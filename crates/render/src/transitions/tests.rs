@@ -641,6 +641,33 @@ fn changed(def: &filmcraft_project::ParamDef) -> Option<ParamValue> {
 }
 
 #[test]
+fn combined_luma_fade_uses_both_shots_and_keeps_saved_sources() {
+    let red = Image::filled(1, 1, [1.0, 0.0, 0.0, 1.0]);
+    let blue = Image::filled(1, 1, [0.0, 0.0, 1.0, 1.0]);
+    let mut e = filmcraft_project::find_effect("luma_fade").unwrap().instance();
+    let at = |e: &EffectInstance, p| apply(e, &red, &blue, p).get(0, 0);
+    assert!(at(&e, 0.25)[0] > at(&e, 0.25)[2]);
+    assert!(at(&e, 0.5)[2] > at(&e, 0.5)[0]);
+    e.param_mut("invert").unwrap().value = ParamValue::Bool(true);
+    assert!(at(&e, 0.5)[0] > at(&e, 0.5)[2]);
+
+    // Reversing time and swapping the pictures leaves the combined mask's result unchanged.
+    let (a, b) = (frame_a(), frame_b());
+    for p in [0.25, 0.45, 0.5, 0.75] {
+        assert!(mean_abs(&apply(&e, &a, &b, p), &apply(&e, &b, &a, 1.0 - p)) < 1e-6);
+    }
+    let mut saved = e.clone();
+    saved.params.clear();
+    e.param_mut("invert").unwrap().value = ParamValue::Bool(false);
+    e.param_mut("softness").unwrap().value = ParamValue::Float(20.0);
+    e.param_mut("source").unwrap().value = ParamValue::Choice(0);
+    assert_eq!(apply(&saved, &a, &b, 0.5), apply(&e, &a, &b, 0.5));
+    assert!(at(&saved, 0.5)[0] > at(&saved, 0.5)[2]);
+    e.param_mut("source").unwrap().value = ParamValue::Choice(1);
+    assert!(at(&e, 0.5)[2] < at(&saved, 0.5)[2]);
+}
+
+#[test]
 fn saved_burn_alpha_without_its_colour_keeps_the_old_orange() {
     // #6369: new Burn Alphas start black; one stored without `burn_color` burns as it did before
     let (a, b) = (frame_a(), frame_b());

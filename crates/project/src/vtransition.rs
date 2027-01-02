@@ -188,7 +188,11 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Luma Fade",
             DISSOLVE,
             m,
-            vec![ch("source", "Luma Source", &["Outgoing", "Incoming"], 0), num("softness", "Softness", 20.0, 100.0, "%"), b("invert", "Invert", false)],
+            vec![
+                ch("source", "Luma Source", &["Outgoing", "Incoming", "Combined"], 2),
+                num("softness", "Softness", 25.0, 100.0, "%"),
+                b("invert", "Invert", false),
+            ],
         ),
         tr("morph_cut", "Morph Cut", DISSOLVE, m, vec![]),
         tr(
