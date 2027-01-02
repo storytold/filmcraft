@@ -18,11 +18,11 @@ use craft_video::hevc::decode::slice::{NalHeader, SliceHeader, SliceType, nal_ty
 use filmcraft_bitstream::{length_prefixed_nals, unescape_rbsp};
 use filmcraft_codecs::{CodecError, DecodedFrame, Result};
 
-use super::Accel;
 use super::ffi::{
     self, VAIQMatrixBufferHEVC, VAPictureHEVC, VAPictureParameterBufferHEVC, VASliceParameterBufferHEVC, hevc_pic_bits, hevc_slice_bits,
     hevc_slice_parsing_bits,
 };
+use super::{Accel, MAX_SAMPLE_OUTPUT_BYTES};
 
 /// A picture in the DPB: its surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +69,8 @@ pub(crate) struct Front<A: Accel> {
     first_picture: bool,
     skip_rasl: bool,
     after_eos: bool,
+    /// Bytes of the pictures read back for the sample being decoded (or the flush).
+    out_bytes: usize,
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -98,6 +100,7 @@ impl<A: Accel> Front<A> {
             first_picture: true,
             skip_rasl: false,
             after_eos: false,
+            out_bytes: 0,
         };
         let mut frames = Vec::new();
         for nal in parameter_sets {
@@ -109,6 +112,7 @@ impl<A: Accel> Front<A> {
     /// Decode one access unit; pictures that left the DPB come back in output order.
     pub fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         let nals = length_prefixed_nals(sample, self.length_size).map_err(decode_err)?;
+        self.out_bytes = 0;
         let mut frames = Vec::new();
         for nal in nals {
             self.handle_nal(nal, pts, &mut frames)?;
@@ -120,6 +124,7 @@ impl<A: Accel> Front<A> {
     /// Output every picture still held for reordering; what follows starts like a new stream
     /// (a CRA's RASL pictures are left out), as in software.
     pub fn flush(&mut self) -> Result<Vec<DecodedFrame>> {
+        self.out_bytes = 0;
         let mut frames = Vec::new();
         self.submit_pending(&mut frames)?;
         let mut outs = Vec::new();
@@ -141,9 +146,14 @@ impl<A: Accel> Front<A> {
     }
 
     /// Read back the pictures the DPB output, right away: a surface leaving the DPB is reused.
+    /// One sample (or flush) may hand back at most [`MAX_SAMPLE_OUTPUT_BYTES`] of pictures.
     fn read_out(&mut self, outs: Vec<Output<Surface>>, frames: &mut Vec<DecodedFrame>) -> Result<()> {
         for o in outs {
             let frame = self.accel.read(o.frame.index).map_err(decode_err)?;
+            self.out_bytes = self.out_bytes.saturating_add(frame.byte_size());
+            if self.out_bytes > MAX_SAMPLE_OUTPUT_BYTES {
+                return Err(decode_err("one sample decoded to more pictures than the output limit allows"));
+            }
             frames.push(DecodedFrame { pts: o.meta.pts, frame, draft: false });
         }
         Ok(())

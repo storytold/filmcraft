@@ -35,6 +35,10 @@ pub(crate) use linux::{stream_info, vp9_driver_supports};
 
 use filmcraft_frame::VideoFrame;
 
+/// Most bytes of decoded pictures one sample may hand back (a real sample holds one picture, or a few
+/// after a reorder, of at most a few hundred MiB at 16K); the H.264 and HEVC front ends refuse more.
+const MAX_SAMPLE_OUTPUT_BYTES: usize = 1 << 30;
+
 /// The hardware a front end ([`h264::Front`], [`hevc::Front`], [`vp8::Front`], [`vp9::Front`],
 /// [`av1::Front`]) drives: a fixed set of surfaces, picture decoding into one of them, and reading
 /// one back or filling it.
