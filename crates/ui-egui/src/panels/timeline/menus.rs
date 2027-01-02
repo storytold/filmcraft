@@ -7,8 +7,10 @@ use craft::ui::contract::{Bind, ShowContainer as _};
 use craft::ui::menu::Menu;
 
 use super::FilmcraftApp;
+use super::clip_lane::{self, item_lane, lane_of};
 use super::model::{KEYFRAMES, track_label};
 use crate::i18n::{I18N, lang};
+use crate::panels::effect_controls::rows::param_label;
 use filmcraft_project::{ClipId, MarkerId, Sequence, TrackId, TrackItem, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -206,9 +208,9 @@ fn key_nodes(app: &FilmcraftApp, owner: LineOwner, at: Tick) -> Vec<Node> {
     let (line, command, params) = match owner {
         LineOwner::Clip(clip) => {
             let clip = ClipId(clip.0);
-            let Some(it) = app.session.active_sequence().and_then(|seq| seq.find_item(clip)).map(|(_, it)| it) else { return Vec::new() };
-            let Some(&(media, _)) = crate::panels::timeline_volume::keys_at(it, &[at]).first() else { return Vec::new() };
-            let params = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": media.0});
+            let Some((it, lane)) = item_lane(app, clip) else { return Vec::new() };
+            let Some(&(media, _)) = crate::panels::timeline_volume::keys_at(it, &lane, &[at]).first() else { return Vec::new() };
+            let params = json!({"clip": clip.0, "effect": lane.index, "param": lane.param.id, "mediaTime": media.0});
             (super::lines::clip_line(app, clip), "effects.deleteKeyframe", params)
         }
         LineOwner::Track(track) => {
@@ -267,6 +269,7 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
         ("Multi-Camera", "clip.multicam"),
     ],
     &[("Label", "edit.label")],
+    &[("Clip Keyframes", "timeline.clipKeyframes")],
     &[("Add Marker", "markers.add")],
     &[("Speed/Duration…", "clip.speedDuration"), ("Scene Edit Detection…", "clip.sceneEditDetection")],
     &[
@@ -299,6 +302,7 @@ fn clip_nodes(app: &FilmcraftApp, clip: Option<ClipId>) -> Vec<Node> {
                 .map(|&(label, cmd)| match cmd {
                     "edit.label" => label_node(app, label, any),
                     "clip.multicam" => multicam_nodes(app, label, &picked),
+                    "timeline.clipKeyframes" => keyframes_node(app, label, clip, &picked),
                     _ => {
                         let key = format!("timeline.clipMenu.{cmd}");
                         let enabled = any && app.session.is_enabled(cmd);
@@ -344,6 +348,40 @@ fn label_node(app: &FilmcraftApp, label: &str, enabled: bool) -> Node {
     let params = json!({"clips": sel.iter().map(|id| id.0).collect::<Vec<_>>(), "items": [], "sequence": app.session.state.active_sequence.map(|id| id.0)});
     children.extend(crate::panels::custom_colors::items(app, &params, "timeline.clipMenu.label"));
     Node::submenu(I18N.t(lang(), label).to_string(), children).keyed("timeline.clipMenu.edit.label").enabled(enabled)
+}
+
+/// The Clip Keyframes submenu (#2213): the parameters of the right-clicked `clip`, or of the first selected one, by
+/// effect. A pick shows that parameter on the line of every selected clip that has it. None, offered when a selected
+/// clip shows no line by itself, takes the lines of those clips away and leaves the audio clips' Volume lines.
+fn keyframes_node(app: &FilmcraftApp, label: &str, clip: Option<ClipId>, picked: &[&TrackItem]) -> Node {
+    let listed = picked.iter().copied().find(|it| Some(it.id) == clip).or_else(|| picked.first().copied());
+    let lanes = listed.map(clip_lane::lanes).unwrap_or_default();
+    let shown = listed.and_then(|it| lane_of(&app.ui.timeline, it)).map(|lane| lane.key());
+    let row = |clips: &[u64], lane: Option<String>, label: String, on: bool| {
+        let key = format!("timeline.clipMenu.clipKeyframes.{}", lane.as_deref().unwrap_or("none"));
+        Node::from(Item::new(CommandRef::with_params("timeline.clipKeyframes", json!({"clips": clips, "param": lane})), label).radio(on).key(key))
+    };
+    let mut children = Vec::new();
+    let without: Vec<u64> = picked.iter().filter(|it| clip_lane::usual(it).is_none()).map(|it| it.id.0).collect();
+    if !without.is_empty() {
+        children.extend([row(&without, None, tl!("None").to_string(), shown.is_none()), Node::Separator]);
+    }
+    let all: Vec<u64> = picked.iter().map(|it| it.id.0).collect();
+    for of_effect in lanes.chunk_by(|a, b| a.index == b.index) {
+        let first = &of_effect[0];
+        let name = I18N.t(lang(), first.effect.name);
+        let name = if first.nth == 0 { name.to_string() } else { format!("{name} ({})", first.nth + 1) };
+        let rows = of_effect
+            .iter()
+            .map(|lane| {
+                let key = lane.key();
+                let on = shown.as_ref() == Some(&key);
+                row(&all, Some(key), param_label(lane.param), on)
+            })
+            .collect();
+        children.push(Node::submenu(name, rows).keyed(format!("timeline.clipMenu.clipKeyframes.{}", first.effect_key())));
+    }
+    Node::submenu(I18N.t(lang(), label).to_string(), children).keyed("timeline.clipMenu.timeline.clipKeyframes").enabled(!lanes.is_empty())
 }
 
 /// The Multi-Camera submenu: Enable, Flatten, and the cameras of the first selected nested sequence.

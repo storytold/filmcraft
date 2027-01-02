@@ -1,6 +1,6 @@
 //! Audio of video clips (#223): a selected video clip shows the Volume, Channel Volume and Panner
 //! of the audio linked to it as well, as in Premiere, and the Volume line on audio clips in the
-//! timeline can be dragged and keyframed.
+//! timeline can be dragged and keyframed, like the line Clip Keyframes puts on any clip (#2213).
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
@@ -393,4 +393,128 @@ fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
     let by = d.level(clips[1]).0 - still;
     let moved: Vec<f64> = keys(&d).iter().zip(&before).map(|(a, b)| a - b).collect();
     assert!(by < -1.0 && moved.iter().zip([0.0, by, by]).all(|(a, b)| (a - b).abs() < 1e-6), "{moved:?}, the other clip by {by}");
+}
+
+/// The clip's parameter `effect`/`param`: its value and its keyframes (media time, value).
+fn param_of(it: &TrackItem, effect: &str, param: &str) -> (f64, Vec<(i64, f64)>) {
+    let p = it.effect(effect).unwrap().param(param).unwrap();
+    (p.value.as_f64().unwrap(), p.keyframes.iter().map(|k| (k.time.0, k.value.as_f64().unwrap())).collect())
+}
+
+impl Driver {
+    /// Right-clicks the top of `clip`, away from its line, and opens the menu's Clip Keyframes.
+    fn keyframes_menu(&mut self, clip: u64) {
+        let r = self.rect(&format!("timeline.clip.{clip}"));
+        self.ok("ui.click", json!({"x": r[0] + r[2] * 0.5, "y": r[1] + 8.0, "button": "right"}));
+        self.frames(3);
+        self.click("timeline.clipMenu.timeline.clipKeyframes");
+    }
+    /// Clip Keyframes ▸ `effect` ▸ `param` in the menu of `clip`.
+    fn pick_keyframes(&mut self, clip: u64, effect: &str, param: &str) {
+        self.keyframes_menu(clip);
+        self.click(&format!("timeline.clipMenu.clipKeyframes.{effect}"));
+        self.click(&format!("timeline.clipMenu.clipKeyframes.{effect}/{param}"));
+    }
+}
+
+/// #2213: the clip menu's Clip Keyframes picks the parameter a clip's line shows. A video clip then gets a line for
+/// Opacity that drags and keyframes like the Volume line, and an audio clip can show its Panner.
+#[test]
+fn clip_keyframes_picks_the_line_of_a_clip() {
+    let (mut d, pair) = Driver::demo(&[]);
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 90}}));
+    d.frames(3);
+    let line = format!("timeline.clip.{}.keyframes", pair.video);
+    assert!(d.find(&line).is_none(), "video clips show no line until a parameter is picked");
+
+    d.exec("sequence.linkedSelection", json!({"on": false}));
+    let clip = d.rect(&format!("timeline.clip.{}", pair.video));
+    d.pick_keyframes(pair.video, "opacity#0", "opacity");
+    let at = d.rect(&line);
+    let (x, y) = centre(at);
+    assert!(y < clip[1] + clip[3] * 0.5, "100 % sits at the top of the clip: {at:?} in {clip:?}");
+    let hit = d.ok("ui.timeline.hit", json!({"x": x, "y": y}));
+    assert_eq!((hit["clip"].as_u64(), hit["kind"].as_str()), (Some(pair.video), Some("keyframes")), "{hit}");
+
+    // dragging it down lowers the opacity, in one undo step
+    d.drag(centre(at), (0.0, 25.0));
+    let (op, keys) = param_of(&d.item(pair.video), "opacity", "opacity");
+    assert!(op < 90.0 && keys.is_empty(), "{op}");
+    let moved = d.rect(&line);
+    assert!(moved[1] > at[1] + 10.0, "the line went down with the pointer: {at:?} → {moved:?}");
+    d.shot("clip-keyframes-opacity");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(param_of(&d.item(pair.video), "opacity", "opacity").0, 100.0);
+
+    // the Pen tool keyframes it, a keyframe drags in time and value, right-click ▸ Delete deletes it
+    d.ok("ui.set", json!({"tool": "Pen"}));
+    for f in [0.3, 0.7] {
+        d.ok("ui.click", json!({"x": clip[0] + clip[2] * f, "y": y}));
+        d.frames(3);
+    }
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    let (_, keys) = param_of(&d.item(pair.video), "opacity", "opacity");
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    let k = d.rect(&format!("{line}.kf.1"));
+    d.drag(centre(k), (40.0, 20.0));
+    let (_, moved) = param_of(&d.item(pair.video), "opacity", "opacity");
+    assert_eq!(moved[0], keys[0]);
+    assert!(moved[1].0 > keys[1].0 && moved[1].1 < keys[1].1, "{keys:?} → {moved:?}");
+    d.ok("ui.click", json!({"id": format!("{line}.kf.0"), "button": "right"}));
+    d.frames(3);
+    d.click(&format!("{line}.kf.0.delete"));
+    assert_eq!(param_of(&d.item(pair.video), "opacity", "opacity").1, moved[1..]);
+    assert!(d.level(pair.audio).1.is_empty(), "the audio clip's Volume is untouched");
+
+    // an audio clip shows Volume until Panner ▸ Balance is picked
+    let volume = format!("timeline.clip.{}.volume", pair.audio);
+    let (level, _) = d.level(pair.audio);
+    d.rect(&volume);
+    d.keyframes_menu(pair.audio);
+    assert!(d.find("timeline.clipMenu.clipKeyframes.none").is_none(), "an audio clip always shows a line");
+    d.click("timeline.clipMenu.clipKeyframes.panner#0");
+    d.click("timeline.clipMenu.clipKeyframes.panner#0/balance");
+    assert!(d.find(&volume).is_none());
+    let pan = d.rect(&format!("timeline.clip.{}.keyframes", pair.audio));
+    d.drag(centre(pan), (0.0, -10.0));
+    assert!(param_of(&d.item(pair.audio), "panner", "balance").0 > 1.0, "dragging up pans right");
+    assert_eq!(d.level(pair.audio).0, level);
+}
+
+/// None takes a video clip's line away. With Linked Selection on, its default, the linked audio clip is selected with
+/// it and keeps its Volume line.
+#[test]
+fn clip_keyframes_none_leaves_the_linked_audio_clips_volume_line() {
+    let (mut d, pair) = Driver::demo(&[]);
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 90}}));
+    d.frames(3);
+    let volume = format!("timeline.clip.{}.volume", pair.audio);
+    let line = format!("timeline.clip.{}.keyframes", pair.video);
+    d.exec("timeline.select", json!({"clips": [pair.video, pair.audio]}));
+    d.pick_keyframes(pair.video, "opacity#0", "opacity");
+    d.rect(&line);
+    d.rect(&volume);
+    d.keyframes_menu(pair.video);
+    d.click("timeline.clipMenu.clipKeyframes.none");
+    assert!(d.find(&line).is_none(), "None takes the video clip's line away");
+    d.rect(&volume);
+}
+
+/// With an audio clip right-clicked and first in a mixed selection, None is still offered for the video clip in it and
+/// takes only that clip's line away.
+#[test]
+fn clip_keyframes_none_is_offered_with_an_audio_clip_first_in_the_selection() {
+    let (mut d, pair) = Driver::demo(&[]);
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 90}}));
+    d.frames(3);
+    let line = format!("timeline.clip.{}.keyframes", pair.video);
+    d.pick_keyframes(pair.video, "opacity#0", "opacity");
+    d.rect(&line);
+    d.exec("timeline.select", json!({"clips": [pair.audio, pair.video]}));
+    let order: Vec<u64> = d.harness.state().session.state.selection.iter().map(|c| c.0).collect();
+    assert_eq!(order.first(), Some(&pair.audio), "{order:?}");
+    d.keyframes_menu(pair.audio);
+    d.click("timeline.clipMenu.clipKeyframes.none");
+    assert!(d.find(&line).is_none(), "None takes the video clip's line away");
+    d.rect(&format!("timeline.clip.{}.volume", pair.audio));
 }

@@ -12,11 +12,12 @@ use filmcraft_project::{ClipId, ItemKind, Sequence, TrackId, TrackKind, Transiti
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
+use super::clip_lane::item_lane;
 use super::preview::shift_track;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
-use crate::panels::timeline_volume::VolumesDrag;
+use crate::panels::timeline_volume::{VolumesDrag, keys_at};
 use crate::state::Tool;
 
 /// Applies the edits of one pass, in the order the user made them.
@@ -432,7 +433,7 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
 
 /// A drag of a clip's Volume line, or of one of its keyframes, that began with Shift held (`shift`) on one of several
 /// selected audio clips: their levels move together by the decibels the pointer moved, as one undo step. Whether `event`
-/// is of such a drag.
+/// is of such a drag. The line of another parameter picked for the clip moves alone.
 fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>, shift: bool) -> bool {
     use craft::behavior::Mixed;
     let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
@@ -442,6 +443,7 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
     };
     if let (LineOwner::Clip(clip), true, EditEvent::Begin { id, before: Mixed::Same(edit), .. }) = (owner, shift, event)
         && let Some(from) = position(edit)
+        && item_lane(app, ClipId(clip.0)).is_some_and(|(_, lane)| lane.is_volume())
     {
         app.volumes_drag = VolumesDrag::begin(&app.session, *id, ClipId(clip.0), db(from));
     }
@@ -477,28 +479,19 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
 
 /// A value line's gesture: the engine command that sets what the line shows, as one undo step.
 fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
-    let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
     match (owner, event) {
         // a drag between two keyframes moves both by the change of the level under the pointer
         (
             LineOwner::Clip(clip),
             EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::Level { between: Some((a, b)), position, .. }), .. },
         ) => {
-            let keys = app
-                .session
-                .active_sequence()
-                .and_then(|seq| seq.find_item(ClipId(clip.0)))
-                .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*a, *b]));
-            app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
+            let grabbed = item_lane(app, ClipId(clip.0)).map(|(it, lane)| (lane.value(*position), keys_at(it, &lane, &[*a, *b])));
+            app.line_grabs.insert(*id, grabbed.unwrap_or_default());
         }
         // a dragged key: the media time it sits at now, which each update moves on from
         (LineOwner::Clip(clip), EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::MoveKey { from, position, .. }), .. }) => {
-            let keys = app
-                .session
-                .active_sequence()
-                .and_then(|seq| seq.find_item(ClipId(clip.0)))
-                .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*from]));
-            app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
+            let grabbed = item_lane(app, ClipId(clip.0)).map(|(it, lane)| (lane.value(*position), keys_at(it, &lane, &[*from])));
+            app.line_grabs.insert(*id, grabbed.unwrap_or_default());
         }
         // a track's segment or keyframe: the lane's keys it grabbed, at their times (sequence ticks) and values
         (
@@ -536,11 +529,12 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
     let gesture = |key: String| event.id().map_or(key.clone(), |id| format!("{key}:{id:?}"));
     if let (LineOwner::Clip(clip), ValueLineEdit::Level { between: Some(_), position, .. }) = (owner, edit) {
         let Some((from, keys)) = event.id().and_then(|id| app.line_grabs.get(&id)).cloned() else { return };
+        let Some((_, lane)) = item_lane(app, ClipId(clip.0)) else { return };
         let key = gesture(format!("line:clip:{}", clip.0));
-        let delta = db(*position) - from;
+        let delta = lane.value(*position) - from;
         for (time, level) in keys {
-            let value = (level + delta).clamp(*FADER_RANGE.start(), *FADER_RANGE.end());
-            let params = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": time.0, "value": value});
+            let value = lane.clamp(level + delta);
+            let params = json!({"clip": clip.0, "effect": lane.index, "param": lane.param.id, "mediaTime": time.0, "value": value});
             if let Err(error) = crate::value_edit::run(app, event, "effects.setKeyframe", params, &key) {
                 app.ui.status = error;
                 break;
@@ -552,14 +546,14 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
     if let LineOwner::Clip(clip) = owner
         && let ValueLineEdit::MoveKey { from: shown, .. } | ValueLineEdit::DeleteKey { at: shown, .. } = edit
     {
-        let Some((_, it)) = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))) else { return };
+        let Some((it, lane)) = item_lane(app, ClipId(clip.0)) else { return };
         let grabbed = event.id().and_then(|id| app.line_grabs.get(&id)).and_then(|(_, keys)| keys.first().copied());
-        let Some((now, _)) = grabbed.or_else(|| crate::panels::timeline_volume::keys_at(it, &[*shown]).first().copied()) else { return };
-        let base = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": now.0});
+        let Some((now, was)) = grabbed.or_else(|| keys_at(it, &lane, &[*shown]).first().copied()) else { return };
+        let base = json!({"clip": clip.0, "effect": lane.index, "param": lane.param.id, "mediaTime": now.0});
         let (command, params, moved) = match edit {
             ValueLineEdit::MoveKey { to, position, .. } => {
-                let to = it.moving_source_time_at(*to);
-                ("effects.moveKeyframe", with(base, json!({"to": to.0, "value": db(*position)})), Some((to, db(*position))))
+                let (to, value) = (it.moving_source_time_at(*to), lane.dragged(was, *position));
+                ("effects.moveKeyframe", with(base, json!({"to": to.0, "value": value})), Some((to, value)))
             }
             _ => ("effects.deleteKeyframe", base, None),
         };
@@ -579,11 +573,15 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
     let Some(seq) = app.session.active_sequence() else { return };
     let (command, params, key) = match owner {
         LineOwner::Clip(clip) => {
-            let base = json!({"clip": clip.0, "effect": "volume", "param": "level"});
+            let Some((it, lane)) = item_lane(app, ClipId(clip.0)) else { return };
+            let base = json!({"clip": clip.0, "effect": lane.index, "param": lane.param.id});
             let key = format!("line:clip:{}", clip.0);
             match edit {
-                ValueLineEdit::Level { between: None, position, .. } => ("effects.setParam", with(base, json!({"value": db(*position)})), key),
-                ValueLineEdit::AddKey { at, position, .. } => ("effects.addKeyframe", with(base, json!({"time": at.0, "value": db(*position)})), key),
+                ValueLineEdit::Level { between: None, position, .. } => ("effects.setParam", with(base, json!({"value": lane.value(*position)})), key),
+                ValueLineEdit::AddKey { at, position, .. } => {
+                    let value = lane.added(lane.value_at(it, *at), *position);
+                    ("effects.addKeyframe", with(base, json!({"time": at.0, "value": value})), key)
+                }
                 _ => return,
             }
         }

@@ -58,7 +58,9 @@ pub(super) struct Storage {
     audio_dest: Option<TrackId>,
 }
 
-struct AudioSlot {
+/// A clip that can have a line: every audio clip, and a video clip a parameter was picked for.
+struct LineSlot {
+    kind: filmcraft_project::TrackKind,
     track: usize,
     item: usize,
     line: OnceLock<Option<LineData>>,
@@ -72,9 +74,10 @@ pub(super) struct ClipIndex {
     language: u64,
     show_names: (bool, bool),
     lanes: BTreeMap<u64, String>,
+    clip_lanes: BTreeMap<u64, String>,
     names: HashMap<u64, String>,
     track_lines: HashMap<u64, LineData>,
-    audio: HashMap<u64, AudioSlot>,
+    lines: HashMap<u64, LineSlot>,
     ends: HashMap<TrackId, Vec<Tick>>,
 }
 
@@ -119,19 +122,26 @@ impl ClipIndex {
             && index.language == language
             && index.show_names == show_names
             && index.lanes == view.track_lanes
+            && index.clip_lanes == view.clip_lanes
         {
             return index.clone();
         }
         let lanes = view.track_lanes.clone();
         let track_lines: HashMap<u64, LineData> = lanes.keys().filter_map(|k| track_line(app, TrackId(*k)).map(|l| (*k, l))).collect();
-        let mut audio = HashMap::new();
+        let clip_lanes = view.clip_lanes.clone();
+        let mut lines = HashMap::new();
         for (track, tr) in seq.audio_tracks.iter().enumerate().filter(|(_, t)| !track_lines.contains_key(&t.id.0)) {
             for (item, it) in tr.items.iter().enumerate() {
-                audio.insert(it.id.0, AudioSlot { track, item, line: OnceLock::new() });
+                lines.insert(it.id.0, LineSlot { kind: tr.kind, track, item, line: OnceLock::new() });
+            }
+        }
+        for (track, tr) in seq.video_tracks.iter().enumerate() {
+            for (item, it) in tr.items.iter().enumerate().filter(|(_, it)| clip_lanes.contains_key(&it.id.0)) {
+                lines.insert(it.id.0, LineSlot { kind: tr.kind, track, item, line: OnceLock::new() });
             }
         }
         let ends = seq.all_tracks().filter_map(|tr| Some((tr.id, prefix_ends(&tr.items)?))).collect();
-        let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, ends });
+        let index = Arc::new(Self { project, sequence, language, show_names, lanes, clip_lanes, names: clip_names(app, seq), track_lines, lines, ends });
         *slot = Some(index.clone());
         index
     }
@@ -550,9 +560,10 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
-        let slot = self.storage.index.audio.get(&clip.0)?;
+        let slot = self.storage.index.lines.get(&clip.0)?;
         let make = || {
-            let item = self.seq.audio_tracks.get(slot.track)?.items.get(slot.item)?;
+            let tracks = if slot.kind == filmcraft_project::TrackKind::Video { &self.seq.video_tracks } else { &self.seq.audio_tracks };
+            let item = tracks.get(slot.track)?.items.get(slot.item)?;
             item_line(self.app, item)
         };
         let line = match self.storage.live_lines.get(&clip.0) {
@@ -725,7 +736,7 @@ mod tests {
         let mut app = FilmcraftApp::new(s, &egui::Context::default());
         let seq = app.session.active_sequence().unwrap();
         let storage = Storage::new(&app, seq);
-        let sampled = || storage.index.audio.values().filter(|slot| slot.line.get().is_some()).count();
+        let sampled = || storage.index.lines.values().filter(|slot| slot.line.get().is_some()).count();
         let visible = TimeRange::new(Tick(1999 * 4000), Tick(4000));
         let model = SequenceModel::new(&app, seq, &storage);
         let last = ct::ClipId(11_999);

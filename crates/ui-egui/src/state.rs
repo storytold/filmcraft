@@ -224,6 +224,10 @@ pub struct TimelineView {
     /// (`volume`, `pan`, `mute`, `send.<i>.level`, `fx.<slot>.<param>`).
     #[serde(default)]
     pub track_lanes: std::collections::BTreeMap<u64, String>,
+    /// Clips whose line shows another parameter than Volume: clip id → `<effect id>#<n>/<parameter id>`, the `n`-th
+    /// effect of that kind on the clip from 0. A clip not listed shows its Volume when it has one, else no line.
+    #[serde(default)]
+    pub clip_lanes: std::collections::BTreeMap<u64, String>,
 }
 
 /// How the user set the Timeline up, whatever the project: kept in [`TimelineSetup::FILE`] beside the preferences, so it
@@ -329,6 +333,7 @@ impl Default for TimelineView {
             show_audio_names: true,
             follow: true,
             track_lanes: Default::default(),
+            clip_lanes: Default::default(),
         }
     }
 }

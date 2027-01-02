@@ -11,6 +11,7 @@ use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackItem, TrackKind,
 use filmcraft_time::Tick;
 use serde_json::Value;
 
+use super::clip_lane::item_lane;
 use crate::FilmcraftApp;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE, FLOOR_LABEL};
 use crate::panels::timeline_volume::VolumesDrag;
@@ -188,15 +189,20 @@ impl LineGesture {
 }
 
 /// The tip of a drag on `owner`'s line at `position`: the value there, in the line's own mapping. A clip's volume line
-/// and a track's level lanes (volume, sends) read in dB with two decimals and the fader's floor label; a track's other
-/// lanes read the lane's value with two decimals, as production's lane tip did.
+/// and a track's level lanes (volume, sends) read in dB with two decimals and the fader's floor label; a clip's other
+/// parameters read as Effect Controls shows them, and a track's other lanes read the lane's value with two decimals, as
+/// production's lane tip did.
 fn line_tip(app: &FilmcraftApp, owner: LineOwner, position: f32) -> Option<String> {
     let level = |db: f64| {
         let db = if db <= FADER_MIN_DB { FLOOR_LABEL.to_owned() } else { format!("{db:+.2}") };
         tlf!("{db} dB", db)
     };
     match owner {
-        LineOwner::Clip(_) => Some(level(FADER_SCALE.value_at(&FADER_RANGE, f64::from(position)))),
+        LineOwner::Clip(clip) => {
+            let (_, lane) = item_lane(app, app_clip(clip))?;
+            let value = lane.value(position);
+            Some(lane.text(value).unwrap_or_else(|| level(value)))
+        }
         LineOwner::Track(track) => {
             let tr = app.session.active_sequence()?.track(TrackId(track.0))?;
             let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_owned());

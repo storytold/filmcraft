@@ -1,11 +1,11 @@
-//! Volume and automation lines of the Timeline.
+//! The clips' lines (Volume or a picked parameter) and the automation lines of the Timeline.
 
 use craft::timeline::{ValueKey, ValueLineInfo};
 use filmcraft_project::{ClipId, TrackId};
 use filmcraft_time::Tick;
 
+use super::clip_lane::lane_of;
 use crate::FilmcraftApp;
-use crate::i18n::{I18N, lang};
 use crate::panels::{timeline_automation, timeline_volume};
 
 /// The most points one line is sampled at: a damaged file with thousands of keyframes must not size the line.
@@ -77,31 +77,32 @@ pub(in crate::panels) fn sampled(mut anchors: Vec<Tick>, mut at: impl FnMut(Tick
     points
 }
 
-/// The volume line of clip `clip`: the previewed clip where a running gesture shows it, else the clip of the active
-/// sequence. A clip without a Volume effect has no line.
+/// The line of clip `clip`: the previewed clip where a running gesture shows it, else the clip of the active
+/// sequence. It shows the clip's Volume or the parameter picked for it; a clip with neither has no line.
 pub(crate) fn clip_line(app: &FilmcraftApp, clip: ClipId) -> Option<LineData> {
     let it = match app.tl.preview.item(clip) {
         Some(it) => it,
         None => app.session.active_sequence()?.find_item(clip)?.1,
     };
-    volume_line(app, clip, it)
+    shown_line(app, clip, it)
 }
 
 /// The timeline already has the source item. Searching the sequence again for
 /// every audio item makes a pass quadratic. A live trim still takes priority.
 pub(super) fn item_line(app: &FilmcraftApp, item: &filmcraft_project::TrackItem) -> Option<LineData> {
-    volume_line(app, item.id, app.tl.preview.item(item.id).unwrap_or(item))
+    shown_line(app, item.id, app.tl.preview.item(item.id).unwrap_or(item))
 }
 
-fn volume_line(app: &FilmcraftApp, clip: ClipId, it: &filmcraft_project::TrackItem) -> Option<LineData> {
-    let mut line = timeline_volume::clip_line(it)?;
+fn shown_line(app: &FilmcraftApp, clip: ClipId, it: &filmcraft_project::TrackItem) -> Option<LineData> {
+    let lane = lane_of(&app.ui.timeline, it)?;
+    let mut line = timeline_volume::clip_line(it, &lane)?;
     let preview = &app.tl.preview;
     if !preview.copying()
         && let Some((start, duration, _)) = preview.span(clip)
     {
         line.carry((it.start, it.duration), (start, duration));
     }
-    line.name = Some(I18N.t(lang(), "Volume").to_owned());
+    line.name = Some(lane.name());
     Some(line)
 }
 

@@ -19,6 +19,7 @@ use crate::FilmcraftApp;
 use crate::panels::labels;
 use crate::state::Tool;
 
+mod clip_lane;
 mod clips;
 mod drops;
 pub(crate) use drops::numbered;
@@ -33,6 +34,9 @@ mod toolbar;
 mod waveforms;
 
 #[cfg(test)]
+pub(crate) use clip_lane::usual;
+pub(crate) use clip_lane::{Lane, choose};
+#[cfg(test)]
 pub(crate) use menus::{CLIP_MENU, EDIT_POINT_TYPES};
 pub(crate) use probe::{hit_json, locate};
 pub(crate) use waveforms::request_peaks;
@@ -46,8 +50,10 @@ pub struct TlState {
     /// Retain only the last sequence's render spans, without keeping the project alive.
     bar_project: std::sync::Weak<filmcraft_project::Project>,
     bar: craft_preview_policy::snapshot::Snapshot<(ItemId, u64), filmcraft_engine::previews::BarSpan>,
-    /// The active sequence's clip metadata and lazily sampled volume lines.
+    /// The active sequence's clip metadata and lazily sampled lines.
     clip_index: std::cell::RefCell<Option<std::sync::Arc<model::ClipIndex>>>,
+    /// The `document_epoch` of the project the clips' picked parameters belong to.
+    lanes_epoch: u64,
     waveforms: std::cell::RefCell<waveforms::Meshes>,
     /// The cached waveform peaks.
     pub peaks: waveforms::PeakCache,
@@ -262,6 +268,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
     app.tl.preview.keep_for(app.session.state.active_sequence);
+    clip_lane::keep_for_document(app);
     let Some((seq_id, seq)) = app.session.state.active_sequence.and_then(|id| Some((id, project.sequence(id)?))) else {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| empty::show(app, ui));
         return;

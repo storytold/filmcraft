@@ -36,6 +36,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("colors.manageColors", "Manage Colors…", [], None),
     uic!("markers.properties", "Marker Properties…", [], None),
     uic!("timeline.linkClip", "Link Clip", [], None),
+    uic!("timeline.clipKeyframes", "Clip Keyframes", [], None),
     uic!("timeline.videoThumbnails", "Show Video Thumbnails", [], None),
     uic!("timeline.audioWaveforms", "Show Audio Waveforms", [], None),
     uic!("timeline.videoNames", "Show Video Names", [], None),
@@ -1203,6 +1204,8 @@ fn route_command(
             *field = params.get("on").and_then(Value::as_bool).unwrap_or(!*field);
             return Ok(json!({"on": *field}));
         }
+        // The Timeline clip menu's Clip Keyframes: the parameter the clips' lines show (#2213)
+        "timeline.clipKeyframes" => return crate::panels::timeline::choose(app, &params),
         // The Timeline clip menu's Link / Unlink of the selection, right-clicked on `clip`. After an Unlink only the
         // right-clicked clip stays selected (#220), so it can be dragged away from the others: not the first clip of
         // each link that Cmd+L keeps, which may be the other one (#1296). Grouped partners do not come back and the

@@ -12,6 +12,7 @@ use egui::Pos2;
 use filmcraft_project::ClipId;
 use serde_json::{Value, json};
 
+use super::clip_lane::lane_of;
 use crate::FilmcraftApp;
 
 /// The protocol's name of a trim kind; `None` for the kinds a press at an edge never starts.
@@ -86,15 +87,17 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
         };
         return json!({"hit": "transition", "track": row.track.0, "transition": id, "edge": edge.map(edge_name)});
     }
-    // A press on a clip's volume line edits the clip's volume.
+    // A press on a clip's line edits what the line shows: the clip's volume or the parameter picked for it.
     let on_line = winner.and_then(|p| match line_part_owner(p.key, p.index?)? {
         LineOwner::Clip(clip) => Some(ClipId(clip.0)),
         _ => None,
     });
     if let Some(clip) = on_line
-        && let Some((tid, _)) = seq.find_item(clip)
+        && let Some((tid, it)) = seq.find_item(clip)
     {
-        return json!({"hit": "clip", "track": tid.0, "clip": clip.0, "edge": Value::Null, "kind": "volume", "time": time.map(|t| t.0)});
+        let volume = lane_of(&app.ui.timeline, it).is_none_or(|lane| lane.is_volume());
+        let kind = if volume { "volume" } else { "keyframes" };
+        return json!({"hit": "clip", "track": tid.0, "clip": clip.0, "edge": Value::Null, "kind": kind, "time": time.map(|t| t.0)});
     }
     let clip = winner.filter(|p| p.key == CLIP || p.key == CLIP_START || p.key == CLIP_END).and_then(|p| Some((p.key, ClipId(p.index?))));
     let Some((key, clip)) = clip else {
