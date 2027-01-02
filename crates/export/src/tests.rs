@@ -249,6 +249,42 @@ fn an_export_to_a_file_with_two_names_updates_both_or_neither() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The export takes the earlier file's place, so it keeps who may read it: a private file stays
+/// private, and the staging file is no more open while it is rendered (#2793).
+#[cfg(unix)]
+#[test]
+fn an_export_keeps_the_permissions_of_the_file_it_replaces() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (p, seq, m) = project();
+    let dir = std::path::PathBuf::from(tmp("permissions-2793"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.mov");
+    let mut s = ExportSettings { format: Format::Mjpeg, path: path.to_string_lossy().to_string(), scale: 0.25, ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(4)));
+    // 0666 is more open than the usual umask gives a new file, 0600 less
+    for mode in [0o600, 0o640, 0o666] {
+        std::fs::write(&path, b"earlier export").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let group = std::fs::metadata(&path).unwrap().gid();
+        let staged_modes = std::sync::Mutex::new(Vec::new());
+        let sources = |item| {
+            if let Ok(meta) = std::fs::metadata(dir.join(".out.part.mov")) {
+                staged_modes.lock().unwrap().push(meta.mode() & 0o777);
+            }
+            m.source(item)
+        };
+        export(&p, seq, &s, &sources, &Progress::default()).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(std::fs::read(&path).unwrap() != b"earlier export", "the export did not replace the earlier file");
+        assert_eq!(meta.mode() & 0o777, mode, "the export changed the permissions {mode:o}");
+        assert_eq!(meta.gid(), group, "the export changed the group");
+        let staged_modes = staged_modes.into_inner().unwrap();
+        assert!(!staged_modes.is_empty() && staged_modes.iter().all(|&m| m == mode), "staged with other permissions than {mode:o}: {staged_modes:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A red picture and a -6 dB tone that both start at 0.5 s on the timeline (black and silence
 /// before), for checking where an export puts the picture relative to the sound.
 fn project_starting_at_half_a_second() -> (Arc<Project>, ItemId, SourceMap) {

@@ -212,7 +212,8 @@ impl Drop for StagingGuard<'_> {
 /// rendered, as opening it in place did. A destination that is a link is replaced where it leads,
 /// as writing through the link did, so the link stays a link; a link that leads nowhere yet is
 /// written through in place. A destination with more than one name is overwritten in place once
-/// the render is finished ([`publish`]).
+/// the render is finished ([`publish`]). The staging file has the group and permissions of the file
+/// it replaces ([`create_staging`]).
 fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs::File, std::path::PathBuf)>> {
     if cfg!(target_arch = "wasm32")
         || settings.sink.is_some()
@@ -231,11 +232,11 @@ fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs:
         },
         _ => std::path::PathBuf::from(&settings.path),
     };
-    match std::fs::OpenOptions::new().write(true).open(&destination) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+    let earlier = match std::fs::OpenOptions::new().write(true).open(&destination).and_then(|f| f.metadata()) {
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(ExportError::Io(format!("{}: {e}", settings.path))),
-    }
+    };
     let path = destination.as_path();
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return Ok(None) };
     let (stem, ext) = match name.rsplit_once('.') {
@@ -245,13 +246,37 @@ fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs:
     for n in 0..64u32 {
         let tag = if n == 0 { String::new() } else { n.to_string() };
         let staged = path.with_file_name(format!(".{stem}.part{tag}{ext}")).to_string_lossy().into_owned();
-        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&staged) {
+        match create_staging(&staged, earlier.as_ref()) {
             Ok(file) => return Ok(Some((staged, file, path.to_path_buf()))),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(ExportError::Io(format!("{staged}: {e}"))),
         }
     }
     Err(ExportError::Io(format!("{}: too many unfinished exports beside it (.{stem}.part*{ext})", settings.path)))
+}
+
+/// Creates the staging file at `staged`, where no file may be yet. It takes the place of the
+/// `earlier` file, if there is one, so it gets that file's group and permissions, which writing in
+/// place kept: an export over a private file must not open it to others. It starts closed to
+/// everyone else, and stays so if the permissions can't be set. Where the group can't be kept, the
+/// staging file's own group gets no access. Access control lists and the owner are not carried over.
+#[cfg(unix)]
+fn create_staging(staged: &str, earlier: Option<&std::fs::Metadata>) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    let Some(earlier) = earlier else { return options.open(staged) };
+    let file = options.mode(0o600).open(staged)?;
+    let same_group = file.metadata().is_ok_and(|m| m.gid() == earlier.gid()) || fchown(&file, None, Some(earlier.gid())).is_ok();
+    let mode = earlier.mode() & if same_group { 0o777 } else { 0o707 };
+    // some file systems have no permissions to set: the export goes on with the file as created
+    let _ = file.set_permissions(std::fs::Permissions::from_mode(mode));
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn create_staging(staged: &str, _: Option<&std::fs::Metadata>) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(staged)
 }
 
 fn export_pooled(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
